@@ -186,6 +186,19 @@ class FunctionParser:
         return FunctionParser.local_block_specs_from_serialized(data, function_manager, project), None
 
     @staticmethod
+    def size_info_from_serialized(data: bytes) -> tuple[int, int] | None:
+        """
+        Get the size and the cyclomatic complexity of a serialized function.
+
+        :return: None for a legacy angrDb v1 record.
+        """
+        fields = function_pb2.FunctionGraphFields()
+        fields.ParseFromString(data)
+        if fields.graph_blob:
+            return FunctionGraph.size_info_from_bytes(fields.graph_blob)
+        return None
+
+    @staticmethod
     def _serialize_prototype(proto: SimTypeFunction | None, libname: str | None) -> bytes:
         if proto is None:
             return b""

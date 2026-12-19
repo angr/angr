@@ -524,6 +524,19 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 )
         raise KeyError(addr)
 
+    def spilled_size_info(self, addr: K) -> tuple[int, int] | None:
+        """
+        Get the size and the cyclomatic complexity of a spilled function from its record in LMDB without loading the
+        function.
+
+        :return: None if the function is not spilled or its record is a legacy angrDb v1 record.
+        """
+        if addr not in self._spilled_keys or self._funcsdb is None:
+            return None
+        with self._db_load_lock, self.rtdb.begin_txn(self._funcsdb) as txn:
+            value = txn.get(str(addr).encode("utf-8"))
+        return None if value is None else FunctionParser.size_info_from_serialized(value)
+
     def read_graphs(self, addrs: list[K]) -> list[tuple[FunctionGraph, bool]]:
         """
         For each function, get its graph and whether the function is a SimProcedure, a syscall or a PLT stub. A
@@ -1237,10 +1250,14 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             return None
         info = self._index.size_info(addr)
         if info is None:
-            func = function_map.get(addr, None, meta_only=True)
-            if func is None:
-                return None
-            info = func.size, func.cyclomatic_complexity
+            if isinstance(function_map, SpillingFunctionDict):
+                info = function_map.spilled_size_info(addr)
+            if info is None:
+                # A legacy record does not have a graph blob, so we load the function
+                func = function_map.get(addr, None)
+                if func is None:
+                    return None
+                info = func.size, func.cyclomatic_complexity
             self._index.set_size_info(addr, *info)
         return info
 

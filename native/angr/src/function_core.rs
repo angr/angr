@@ -65,7 +65,7 @@ pub struct FunctionCore {
     pub meta_only: bool,
     #[pyo3(get, set)]
     pub evicted: bool,
-    #[pyo3(get, set, name = "_graph")]
+    /// A meta-only function does not have a graph. Use `checked_graph` to read the graph for Python callers.
     pub graph: Option<Py<FunctionGraph>>,
 }
 
@@ -122,6 +122,29 @@ impl FunctionCore {
         self.is_alignment = rec.is_alignment;
         self.returning = rec.returning;
         self.graph = Some(rec.graph);
+    }
+
+    /// Returns the graph. Raises AngrMetaOnlyFunctionError for a meta-only function.
+    pub fn checked_graph(&self, py: Python<'_>) -> PyResult<Option<&Py<FunctionGraph>>> {
+        if self.meta_only {
+            return Err(self.meta_only_error(py));
+        }
+        Ok(self.graph.as_ref())
+    }
+
+    fn meta_only_error(&self, py: Python<'_>) -> PyErr {
+        let msg = format!(
+            "Function {} ({:#x}) was loaded with meta_only=True and has no graph. Load it with \
+             kb.functions.get_by_addr({:#x}) to access its blocks, edges, endpoints or call sites.",
+            self.name, self.addr, self.addr
+        );
+        let cls = py
+            .import(intern!(py, "angr.errors"))
+            .and_then(|m| m.getattr(intern!(py, "AngrMetaOnlyFunctionError")));
+        match cls.and_then(|cls| cls.call1((msg,))) {
+            Ok(exc) => PyErr::from_value(exc),
+            Err(e) => e,
+        }
     }
 }
 
@@ -186,6 +209,20 @@ impl FunctionCore {
     fn __clear__(&mut self) {
         self.graph = None;
         self.previous_names = None;
+    }
+
+    #[getter(_graph)]
+    fn get_graph(&self, py: Python<'_>) -> PyResult<Option<Py<FunctionGraph>>> {
+        Ok(self.checked_graph(py)?.map(|g| g.clone_ref(py)))
+    }
+
+    #[setter(_graph)]
+    fn set_graph(&mut self, py: Python<'_>, graph: Option<Py<FunctionGraph>>) -> PyResult<()> {
+        if self.meta_only {
+            return Err(self.meta_only_error(py));
+        }
+        self.graph = graph;
+        Ok(())
     }
 
     #[getter]
@@ -297,8 +334,10 @@ impl FunctionCore {
         }
     }
 
-    /// The core fields as a dict keyed by the former slot names (pickling).
+    /// The core fields as a dict keyed by the former slot names (pickling). Raises AngrMetaOnlyFunctionError
+    /// for a meta-only function.
     fn _core_state<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let graph = self.checked_graph(py)?.map(|g| g.clone_ref(py));
         let d = PyDict::new(py);
         d.set_item(intern!(py, "addr"), self.addr)?;
         d.set_item(intern!(py, "_name"), &self.name)?;
@@ -319,7 +358,7 @@ impl FunctionCore {
         d.set_item(intern!(py, "_dirty"), self.dirty)?;
         d.set_item(intern!(py, "meta_only"), self.meta_only)?;
         d.set_item(intern!(py, "evicted"), self.evicted)?;
-        d.set_item(intern!(py, "_graph"), &self.graph)?;
+        d.set_item(intern!(py, "_graph"), graph)?;
         Ok(d)
     }
 
