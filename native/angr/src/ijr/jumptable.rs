@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::cvm::cvm_table;
 use super::effects::{Effect, JtInfo};
 use super::fcp::FcpTable;
-use super::si::{MAX_ENTRIES, Ranges, Si, SiEval, gcd, path_ranges};
+use super::si::{RESERVE_CAP, Ranges, Si, SiEval, gcd, path_ranges};
 use super::symex::{Arena, BinOp, ConvKind, Id, Node, PathState, Step, SymArch};
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver};
 use crate::cfg_scan::Snapshot;
@@ -489,6 +489,8 @@ struct Job<'a> {
     thunks: Rc<FxHashSet<u64>>,
     /// Accept a table address with a single value when the paths are the jump block alone.
     single_ok: bool,
+    /// `indirect_jump_target_limit`. A table with more entries is declined.
+    target_limit: u64,
 }
 
 /// Whether the predecessors of the jump block lack the shape of a bounds check (jumptable.py
@@ -993,7 +995,7 @@ impl Job<'_> {
     }
 
     fn bounded_by(&self, e: Id, ranges: &Ranges) -> Option<Si> {
-        SiEval::new(&self.ar, ranges, self.snap()).eval(e, 0)
+        SiEval::new(&self.ar, ranges, self.snap(), self.target_limit as u128).eval(e, 0)
     }
 
     fn try_paths(
@@ -1027,7 +1029,13 @@ impl Job<'_> {
             if cls == Shape::FieldOfLoad && load_parts(&self.ar, lds[0]).0 <= 16 {
                 cls = Shape::ByteIndex;
             }
-            let ranges = path_ranges(&self.ar, &out.guards, self.sym.amd64, &self.snap);
+            let ranges = path_ranges(
+                &self.ar,
+                &out.guards,
+                self.sym.amd64,
+                &self.snap,
+                self.target_limit as u128,
+            );
             if tracing() {
                 let guards: Vec<String> = out
                     .guards
@@ -1175,13 +1183,13 @@ impl Job<'_> {
             });
         }
         let n = a.count();
-        if n > MAX_ENTRIES {
+        if n > self.target_limit as u128 {
             return Ok(Try::Fail {
                 why: "too_many",
                 stop: true,
             });
         }
-        let mut targets = Vec::with_capacity(n as usize);
+        let mut targets = Vec::with_capacity((n as usize).min(RESERVE_CAP));
         for i in 0..n {
             let Ok(at) = u64::try_from(a.lo + i * a.st) else {
                 return Ok(Try::Fail {
@@ -1284,12 +1292,12 @@ impl Job<'_> {
         let (iw, _, ibe) = load_parts(&self.ar, inner);
         let isz = (iw / 8) as u128;
         let n1 = (hi - lo) / isz + 1;
-        if n1 > MAX_ENTRIES {
+        if n1 > self.target_limit as u128 {
             return Ok(None);
         }
         let osz = (lw / 8) as usize;
         let mut raw: FxHashMap<u64, u64> = FxHashMap::default();
-        let mut targets = Vec::with_capacity(n1 as usize);
+        let mut targets = Vec::with_capacity((n1 as usize).min(RESERVE_CAP));
         for i in 0..n1 {
             let Ok(at) = u64::try_from(lo + i * isz) else {
                 return fail("unmapped");
@@ -1320,10 +1328,10 @@ impl Job<'_> {
             return fail("table2_below_base");
         }
         let n2 = (max_oa - base2) / osz as u64 + 1;
-        if n2 as u128 > MAX_ENTRIES {
+        if n2 > self.target_limit {
             return fail("too_many");
         }
-        let mut raw2 = Vec::with_capacity(n2 as usize);
+        let mut raw2 = Vec::with_capacity((n2 as usize).min(RESERVE_CAP));
         for i in 0..n2 {
             let Some(r) = self
                 .snap()
@@ -1629,6 +1637,7 @@ impl JumpTableResolver {
             pic,
             thunks: self.thunks.clone(),
             single_ok: false,
+            target_limit: self.target_limit,
         };
         let Some(r0) = job.run_path(cx, &[node], None)? else {
             return decline("lift");

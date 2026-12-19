@@ -3056,6 +3056,19 @@ class TestJumpTableResolver(unittest.TestCase):
             checks = [r.check_tables_in_run for r in resolvers if isinstance(r, JumpTableResolver)]
             assert checks == [expected]
 
+    def test_indirect_jump_target_limit(self):
+        p = angr.Project(os.path.join(test_location, "x86_64", "cfg_switches"), auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(normalize=True)
+        assert sorted(cfg.model.jump_tables) == [0x40053A, 0x4005BC, 0x40065A, 0x4006E1]
+        # the smallest table has 6 entries
+        cfg = p.analyses[CFGFast].prep()(normalize=True, indirect_jump_target_limit=5)
+        assert not cfg.model.jump_tables
+
+    def test_amd64_jumptable_with_5000_entries(self):
+        p = angr.Project(os.path.join(test_location, "x86_64", "jumptable_5000"), auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(normalize=True)
+        assert len(cfg.model.jump_tables[0x401028].jumptable_entries) == 5000
+
     def test_amd64_rust_jumptable_single_block_no_overbound_check(self):
         p = angr.Project(
             os.path.join(test_location, "x86_64", "1cbbf108f44c8f4babde546d26425ca5340dccf878d306b90eb0fbec2f83ab51"),

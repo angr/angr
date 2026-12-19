@@ -1042,8 +1042,6 @@ class JumpTableResolver(IndirectJumpResolver):
     table cannot be determined, a *guess* will be made based on how many entries in the table *appear* valid.
     """
 
-    MAX_TABLE_ENTRIES = 4096
-
     def __init__(
         self,
         project,
@@ -1052,11 +1050,11 @@ class JumpTableResolver(IndirectJumpResolver):
     ):
         """
         :param resolve_calls:       Resolve indirect calls through call tables too.
-        :param check_tables:        Check tables as the Rust resolver does: reject more than MAX_TABLE_ENTRIES entries;
-                                    a table that runs past the next referenced data with a target that does not decode
-                                    is cut at that data when every entry before it decodes and the bound is at most
-                                    twice the kept entries, and rejected otherwise. Vtables are exempt. None: on in a
-                                    CFGFast run where the Rust JumpTableResolver answers first, off otherwise.
+        :param check_tables:        Check tables as the Rust resolver does: a table that runs past the next referenced
+                                    data with a target that does not decode is cut at that data when every entry
+                                    before it decodes and the bound is at most twice the kept entries, and rejected
+                                    otherwise. Vtables are exempt. None: on in a CFGFast run where the Rust
+                                    JumpTableResolver answers first, off otherwise.
         """
         super().__init__(project, timeless=False)
 
@@ -3071,8 +3069,6 @@ class JumpTableResolver(IndirectJumpResolver):
 
         :param targets: The table's targets when they are its entries one to one (truncation is possible), else None.
         """
-        if len(entries) > self.MAX_TABLE_ENTRIES:
-            return "too_many"
         next_ref = cfg.kb.xrefs.get_next_xref_addr_by_dst(table_addr + 1)
         if next_ref is None or table_addr + len(entries) * entry_size <= next_ref:
             return None

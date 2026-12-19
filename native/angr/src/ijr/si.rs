@@ -5,7 +5,8 @@ use rustc_hash::FxHashMap;
 use super::symex::{Arena, BinOp, CmpKind, ConvKind, Id, Node, UnOp, mask};
 use crate::cfg_scan::Snapshot;
 
-pub const MAX_ENTRIES: u128 = 4096;
+/// The most elements that a vector reserves before the entries of a table are read.
+pub const RESERVE_CAP: usize = 4096;
 
 /// A strided interval `{lo, lo + st, ..., hi}`; `st == 0` iff `lo == hi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,12 +422,13 @@ fn differences(
     ar: &Arena,
     ranges: &Ranges,
     snap: &Snapshot,
+    max_entries: u128,
     x: Id,
     y: Id,
     strict: bool,
 ) -> Vec<(Id, u128, u128)> {
     let mut out = Vec::new();
-    let mut ev = SiEval::new(ar, ranges, snap);
+    let mut ev = SiEval::new(ar, ranges, snap, max_entries);
     let (Some(sx), Some(sy)) = (ev.eval(x, 0), ev.eval(y, 0)) else {
         return out;
     };
@@ -469,7 +471,13 @@ fn differences(
 }
 
 /// The guards of a path as ranges.
-pub fn path_ranges(ar: &Arena, guards: &[(Id, bool)], amd64: bool, snap: &Snapshot) -> Ranges {
+pub fn path_ranges(
+    ar: &Arena,
+    guards: &[(Id, bool)],
+    amd64: bool,
+    snap: &Snapshot,
+    max_entries: u128,
+) -> Ranges {
     let mut cons = Vec::new();
     let mut pieces = Vec::new();
     for &(g, t) in guards {
@@ -495,7 +503,7 @@ pub fn path_ranges(ar: &Arena, guards: &[(Id, bool)], amd64: bool, snap: &Snapsh
         let mut changed = false;
         // differences of related values: (x + c) - y with x < y is c + (x - y), at most c - 1
         for &(x, y, strict, _) in &rels {
-            for (id, lo, hi) in differences(ar, &ranges, snap, x, y, strict) {
+            for (id, lo, hi) in differences(ar, &ranges, snap, max_entries, x, y, strict) {
                 if ranges
                     .get(&id)
                     .is_none_or(|&(clo, chi)| lo > clo || hi < chi)
@@ -508,7 +516,7 @@ pub fn path_ranges(ar: &Arena, guards: &[(Id, bool)], amd64: bool, snap: &Snapsh
         // x < y (or x <= y): x is at most y's largest value, y at least x's smallest
         for &(x, y, strict, w) in &rels {
             let s = strict as u128;
-            let mut ev = SiEval::new(ar, &ranges, snap);
+            let mut ev = SiEval::new(ar, &ranges, snap, max_entries);
             let (sx, sy) = (ev.eval(x, 0), ev.eval(y, 0));
             if let Some(sy) = sy
                 && sy.hi >= s
@@ -529,7 +537,7 @@ pub fn path_ranges(ar: &Arena, guards: &[(Id, bool)], amd64: bool, snap: &Snapsh
             // the operand's value from its own inputs, and the other guards on it
             let mut without = ranges.clone();
             let own = without.remove(&x);
-            let fwd = SiEval::new(ar, &without, snap)
+            let fwd = SiEval::new(ar, &without, snap, max_entries)
                 .eval(x, 0)
                 .map(|si| (si.lo, si.hi));
             let (klo, khi) = match (fwd, own) {
@@ -576,15 +584,18 @@ pub struct SiEval<'a> {
     pub ar: &'a Arena,
     pub ranges: &'a Ranges,
     pub snap: &'a Snapshot,
+    /// `indirect_jump_target_limit`. A larger table is not read.
+    max_entries: u128,
     memo: FxHashMap<Id, Option<Si>>,
 }
 
 impl<'a> SiEval<'a> {
-    pub fn new(ar: &'a Arena, ranges: &'a Ranges, snap: &'a Snapshot) -> Self {
+    pub fn new(ar: &'a Arena, ranges: &'a Ranges, snap: &'a Snapshot, max_entries: u128) -> Self {
         SiEval {
             ar,
             ranges,
             snap,
+            max_entries,
             memo: FxHashMap::default(),
         }
     }
@@ -744,14 +755,14 @@ impl<'a> SiEval<'a> {
                 let size = (w / 8) as u128;
                 let st = if a.st != 0 { a.st } else { size };
                 let n = a.count();
-                if n > MAX_ENTRIES || size == 0 {
+                if n > self.max_entries || size == 0 {
                     return None;
                 }
                 let lo64 = u64::try_from(a.lo).ok()?;
                 if !read_only(self.snap, lo64, ((n - 1) * st + size) as u64) {
                     return None;
                 }
-                let mut vals = Vec::with_capacity(n as usize);
+                let mut vals = Vec::with_capacity((n as usize).min(RESERVE_CAP));
                 for i in 0..n {
                     let at = u64::try_from(a.lo + i * st).ok()?;
                     vals.push(self.snap.load_word_endian(at, size as usize, be)? as u128);
@@ -918,7 +929,7 @@ mod tests {
 
     fn eval(ar: &Arena, ranges: &Ranges, e: Id) -> Option<Si> {
         let snap = crate::cfg_scan::Snapshot::empty_for_tests();
-        SiEval::new(ar, ranges, &snap).eval(e, 0)
+        SiEval::new(ar, ranges, &snap, 4096).eval(e, 0)
     }
 
     #[test]
@@ -980,11 +991,11 @@ mod tests {
                 SignedRange::Two((0, i64::MAX as u128), (neg64, u64::MAX as u128))
             ))
         );
-        assert!(!path_ranges(&ar, &[(lt, false)], true, &snap).contains_key(&x));
+        assert!(!path_ranges(&ar, &[(lt, false)], true, &snap, 4096).contains_key(&x));
         // x <s 0 on the same path leaves the negative interval, so x + 0x40 is in [0, 0x3f]
         let z = ar.konst(0, 64);
         let neg = ar.cmp(CmpKind::Lts, 64, x, z);
-        let ranges = path_ranges(&ar, &[(lt, false), (neg, true)], true, &snap);
+        let ranges = path_ranges(&ar, &[(lt, false), (neg, true)], true, &snap, 4096);
         assert_eq!(ranges.get(&x), Some(&(neg64, u64::MAX as u128)));
         let k = ar.konst(0x40, 64);
         let idx = ar.bin(BinOp::Add, 64, x, k);
@@ -1002,7 +1013,7 @@ mod tests {
         let masked = ar.bin(BinOp::And, 64, r, m);
         let c16 = ar.konst(0x10, 64);
         let lt16 = ar.cmp(CmpKind::Lts, 64, masked, c16);
-        let ranges = path_ranges(&ar, &[(lt16, true)], true, &snap);
+        let ranges = path_ranges(&ar, &[(lt16, true)], true, &snap, 4096);
         assert_eq!(ranges.get(&masked), Some(&(0, 0xf)));
     }
 
@@ -1016,7 +1027,7 @@ mod tests {
         let ctz = ar.un(UnOp::Ctz, 64, mask16);
         let z = ar.konst(0, 64);
         let nz = ar.cmp(CmpKind::Eq, 64, mask16, z);
-        let ranges = path_ranges(&ar, &[(nz, false)], true, &snap);
+        let ranges = path_ranges(&ar, &[(nz, false)], true, &snap, 4096);
         assert_eq!(
             eval(&ar, &ranges, ctz),
             Some(Si {
@@ -1030,7 +1041,7 @@ mod tests {
         // cmp rdx, r8; jb not taken: r8 <= bsf, so r8 is below 16
         let r8 = ar.reg(80, 64);
         let jb = ar.cmp(CmpKind::Ltu, 64, ctz, r8);
-        let ranges = path_ranges(&ar, &[(nz, false), (jb, false)], true, &snap);
+        let ranges = path_ranges(&ar, &[(nz, false), (jb, false)], true, &snap, 4096);
         assert_eq!(ranges.get(&r8), Some(&(0, 15)));
         // x < y, both below 16: (x + 15) - y is in [0, 14]
         let (x, y) = (ar.reg(16, 64), ar.reg(24, 64));
@@ -1039,7 +1050,7 @@ mod tests {
         let lt = ar.cmp(CmpKind::Ltu, 64, mx, my);
         let sum = ar.bin(BinOp::Add, 64, mx, f);
         let idx = ar.bin(BinOp::Sub, 64, sum, my);
-        let ranges = path_ranges(&ar, &[(lt, true)], true, &snap);
+        let ranges = path_ranges(&ar, &[(lt, true)], true, &snap, 4096);
         assert_eq!(
             eval(&ar, &ranges, idx),
             Some(Si {
@@ -1079,6 +1090,7 @@ mod tests {
             &[(lt80, true), (lt40, false), (lt20, false)],
             true,
             &snap,
+            4096,
         );
         assert_eq!(ranges.get(&x), Some(&(0x60, 0x7f)));
         let m60 = ar.konst((-0x60i64) as u64, 64);
