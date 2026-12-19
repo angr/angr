@@ -20,6 +20,7 @@ from angr import ailment
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.reaching_definitions import ReachingDefinitionsAnalysis, get_all_definitions
 from angr.calling_conventions import (
+    GO_REGISTER_CC,
     SimCC,
     SimCCMicrosoftThiscall,
     SimCCReturnFacts,
@@ -33,7 +34,9 @@ from angr.calling_conventions import (
 )
 from angr.code_location import ExternalCodeLocation
 from angr.codenode import BlockNode
+from angr.enums import Flavors
 from angr.errors import SimTranslationError
+from angr.go.sim_type import GoSimTypeSlice
 from angr.knowledge_plugins.functions import Function, PrototypeSource
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
@@ -2105,6 +2108,50 @@ class CallingConventionAnalysis(Analysis):
             node = succs[0] if vex.jumpkind == "Ijk_Boring" and len(succs) == 1 else None
         return False
 
+    def _passes_through_go_slice(self, cc: SimCC) -> bool:
+        """Can a declared slice argument reach a return in its original three registers?"""
+        assert self._function is not None
+        if (
+            self._flavor not in (None, Flavors.DEFAULT_FLAVOR)
+            or type(cc) is not GO_REGISTER_CC.get(self.project.arch.name)
+            or self._function.returning is False
+            or self._function.startpoint is None
+        ):
+            return False
+
+        sigs = self.kb.go_signatures
+        sigs.load_sources()
+        proto = sigs.prototype(self._function.name) or sigs.prototype_at(self._function.addr)
+        if (
+            proto is None
+            or not proto.args
+            or not isinstance(proto.args[0], GoSimTypeSlice)
+            or proto.returnty != proto.args[0]
+        ):
+            return False
+
+        # A path through a call needs evidence about that callee's results, even if the types match.
+        offsets = {self.project.arch.registers[r][0] for r in cc.ARG_REGS[:3]}
+        graph = self._function.graph
+        pending = [self._function.startpoint]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if node in seen or not isinstance(node, BlockNode) or not node.size:
+                continue
+            seen.add(node)
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                continue
+            if any(isinstance(stmt, Put) and stmt.offset in offsets for stmt in vex.statements):
+                continue
+            if vex.jumpkind == "Ijk_Ret":
+                return True
+            if vex.jumpkind == "Ijk_Boring":
+                pending.extend(graph.successors(node))
+        return False
+
     def _guess_retval_type(self, cc: SimCC, ret_val_size: int | None) -> SimType:
         assert self._function is not None
 
@@ -2344,8 +2391,14 @@ class CallingConventionAnalysis(Analysis):
                 return SimTypeInt()
             if 5 <= ret_val_size <= 8:
                 return SimTypeLongLong()
-            # Go returns two-word values (strings, slices, interfaces, (T, error) pairs) in RAX:RBX
+            # Go strings and interfaces fit in two words. A slice also has a capacity in the third register,
+            # which the endpoint scan misses when the input slice passes through in the same registers.
             if (self.project.is_rust_binary or self.project.is_go_binary) and 9 <= ret_val_size <= 16:
+                if self._passes_through_go_slice(cc):
+                    # The signature confirms this is a result even if callers ignore it. Pack the three words
+                    # together so the call defines them all in pseudocode.
+                    self._retval_incidental = False
+                    return SimTypeNum(3 * self.project.arch.bits, signed=False)
                 return SimTypeInt128()
 
         # If the CC has a real FP return register (not x87 stack) and the function
