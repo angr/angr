@@ -54,6 +54,7 @@ from angr.go.optimization_passes.prototype_inference import (
     _ResultEvidence,
 )
 from angr.go.optimization_passes.prototypes import receiver_type_from_name
+from angr.go.signature import GoFuncSignature, GoParam, GoSignatureSet
 from angr.go.sim_type import GoSimType, GoSimTypeFunction, GoSimTypeInterface, go_type_repr
 from angr.go.utils.names import is_go_closure_name
 from angr.knowledge_plugins.functions.function import Function, PrototypeSource
@@ -502,6 +503,30 @@ class TestSignatureArgNamesGo127Stripped(GoDecompilationTarget):
         assert not re.search(r"^\s+var t\b", text, re.MULTILINE), text
 
 
+class TestNumberedArgumentNames(unittest.TestCase):
+    """Neither a suffixed semantic name nor a default local may reuse a signature's parameter name."""
+
+    def test_numbered_argument_names(self):
+        path = go_binary("go1.27.1", "basics_stripped")
+        name = "internal/runtime/maps.memHashFallback"
+        addr = go_func_addrs(path, name)[name]
+        for param in ("t1", "v1"):
+            with self.subTest(param=param):
+                proj, cfg = load_project_with_scoped_cfg(path, addr, expand_call_tree=False)
+                sig = GoFuncSignature(
+                    name,
+                    [GoParam(param, "unsafe.Pointer"), GoParam("seed", "uintptr"), GoParam("s", "uintptr")],
+                    [GoParam("", "uintptr")],
+                )
+                proj.kb.go_signatures.add_source(GoSignatureSet(functions={name: sig}), priority=0)
+                dec = proj.analyses.Decompiler(addr, cfg=cfg.model, flavor="go")
+                assert not dec.errors and dec.codegen is not None
+                text = dec.codegen.text
+                assert text
+                assert f"func {name}({param} unsafe.Pointer, " in text, text
+                assert not re.search(rf"^\s+(?:var {param}\b|{param} :=)", text, re.MULTILINE), text
+
+
 class TestArgumentNameNotReusedGo127(GoDecompilationTarget):
     """
     A name an argument keeps is not given to another variable: with ``copyVal``'s parameter keeping its signature name
@@ -533,7 +558,8 @@ class TestHoistedTemporaryNamesI386Go127(GoDecompilationTarget):
     def test_hoisted_temporary_names(self):
         text = self.texts["internal/abi.(*FuncType).InSlice"]
         assert self.header(text).startswith("func (t *internal/abi.FuncType) InSlice() "), text
-        assert re.search(r"internal/abi\.addChecked\(t, (\w+), ", text) is not None, text
+        call = re.search(r"internal/abi\.addChecked\(t, (\w+), ", text)
+        assert call is not None and call.group(1) != "t", text
         assert not re.search(r"^\s+var t\b", text, re.MULTILINE), text
 
 

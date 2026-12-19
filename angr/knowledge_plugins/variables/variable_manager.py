@@ -1360,8 +1360,10 @@ class VariableManagerInternal(Serializable):
                 else:
                     var.name = f"g_{var.addr:x}"
 
-        # rename variables in a fixed order
-        var_ctr = count(0)
+        # A default can also be restored when semantic naming drops an over-shared name.
+        # Keep it distinct from the prototype's parameters in either case.
+        reserved_names = set(arg_names or ())
+        var_ctr = (i for i in count() if f"v{i}" not in reserved_names)
 
         sorted_stack_variables = sorted(sorted_stack_variables, key=lambda v: (v.offset, v.ident))
         sorted_reg_variables = sorted(sorted_reg_variables, key=lambda v: _id_from_varident(v.ident))

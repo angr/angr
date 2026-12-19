@@ -35,6 +35,19 @@ l = logging.getLogger(name=__name__)
 _PLACEHOLDER_ARG_NAME = re.compile(r"(?:a|arg_|p)\d+")
 
 
+def get_prototype_arg_names(variable_manager: VariableManagerInternal, functions: FunctionManager) -> dict[str, str]:
+    """Map Clinic argument identifiers to non-placeholder names in this flavor's prototype."""
+    func = functions.function(addr=variable_manager.func_addr)
+    proto = func.get_prototype(variable_manager.flavor) if func is not None else None
+    if proto is None or not proto.arg_names:
+        return {}
+    return {
+        f"arg_{idx}": name
+        for idx, name in enumerate(proto.arg_names)
+        if name and not _PLACEHOLDER_ARG_NAME.fullmatch(name)
+    }
+
+
 class SemanticNamingBase(ABC):
     """
     Abstract base class for semantic variable naming patterns.
@@ -70,18 +83,21 @@ class SemanticNamingBase(ABC):
         """
         raise NotImplementedError
 
-    def apply_names(self, exclude_vars: set[SimVariable] | None = None) -> set[SimVariable]:
+    def apply_names(
+        self, exclude_vars: set[SimVariable] | None = None, prototype_arg_names: dict[str, str] | None = None
+    ) -> set[SimVariable]:
         """
         Apply the computed names to the variables.
 
         :param exclude_vars: Variables to skip (already named by higher priority patterns)
+        :param prototype_arg_names: Argument names reserved across patterns, keyed by Clinic identifier.
         :return: Set of variables that were renamed
         """
         exclude_vars = exclude_vars or set()
         renamed_vars: set[SimVariable] = set()
-        prototype_arg_names = self._prototype_arg_names()
-        # the arguments keep these names, so another variable given one would shadow its argument
-        argument_names = {name for name in prototype_arg_names if name and not _PLACEHOLDER_ARG_NAME.fullmatch(name)}
+        if prototype_arg_names is None:
+            prototype_arg_names = get_prototype_arg_names(self._variable_manager, self._functions)
+        argument_names = set(prototype_arg_names.values())
 
         for var, new_name in self._var_to_new_name.items():
             # Skip if already named by another pattern
@@ -116,30 +132,15 @@ class SemanticNamingBase(ABC):
 
         return renamed_vars
 
-    def _prototype_arg_names(self) -> list[str]:
-        """
-        The argument names of the function's prototype, in argument order; empty when it has no prototype or names.
-        """
-        func = self._functions.function(addr=self._variable_manager.func_addr)
-        proto = func.get_prototype(self._variable_manager.flavor) if func is not None else None
-        return list(proto.arg_names) if proto is not None and proto.arg_names else []
-
     @staticmethod
-    def _has_meaningful_name(var: SimVariable, prototype_arg_names: list[str]) -> bool:
+    def _has_meaningful_name(var: SimVariable, prototype_arg_names: dict[str, str]) -> bool:
         """
         Whether ``var`` already has a name that a pattern must not replace: one the user gave, one an earlier pattern
         gave, or, for a function argument, the name its prototype gives it unless that name is a placeholder.
         """
         if var.renamed or var.auto_renamed:
             return True
-        if not var.ident or not var.ident.startswith("arg_"):
-            return False
-        # Clinic gives the argument whose ident is ``arg_<idx>`` the name ``prototype.arg_names[idx]``
-        idx = int(var.ident.removeprefix("arg_"))
-        if idx >= len(prototype_arg_names):
-            return False
-        name = prototype_arg_names[idx]
-        return var.name == name and not _PLACEHOLDER_ARG_NAME.fullmatch(name)
+        return var.ident is not None and var.name is not None and prototype_arg_names.get(var.ident) == var.name
 
     # --- Helper methods for subclasses ---
 
