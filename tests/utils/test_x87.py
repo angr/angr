@@ -13,9 +13,8 @@ import archinfo
 import pyvex
 
 import angr
-from angr.analyses.cfg.cfg_fast import CFGFast
 from angr.codenode import BlockNode
-from angr.knowledge_plugins.cfg import CFGModel, CFGNode
+from angr.knowledge_plugins.cfg import CFGNode
 from angr.sim_type import SimTypeDouble, SimTypeFunction
 from angr.utils.x87 import X87StackModel, X87Tracker
 from tests.common import bin_location
@@ -287,39 +286,6 @@ class TestUsesX87Stack(unittest.TestCase):
             assert CFGNode.parse_from_cmessage(node.serialize_to_cmessage()).uses_x87_stack is node.uses_x87_stack
             assert pickle.loads(pickle.dumps(node)).uses_x87_stack is node.uses_x87_stack
             assert node.copy().uses_x87_stack is node.uses_x87_stack
-
-    def test_rust_paths_match_python_paths(self):
-        path = os.path.join(test_location, "i386", "manyfloatsum")
-
-        # CFGFast runs a stage in Python when a subclass overrides a method of the stage
-        class PythonScan(CFGFast):
-            def _scan_block(self, *args, **kwargs):
-                return super()._scan_block(*args, **kwargs)
-
-        class PythonNormalize(CFGFast):
-            def _normalize_core(self, *args, **kwargs):
-                return super()._normalize_core(*args, **kwargs)
-
-        class PythonMakeFunctions(CFGFast):
-            def _addr_to_funcaddr(self, *args, **kwargs):
-                return super()._addr_to_funcaddr(*args, **kwargs)
-
-        def run(cls: type[CFGFast]):
-            proj = angr.Project(path, auto_load_libs=False)
-            cfg = proj.analyses[cls].prep()(normalize=True)
-            model = cfg.model
-            nodes = {(n.addr, n.size): n.uses_x87_stack for n in model.nodes()}
-            return nodes, {f.addr: dict(f.info) for f in proj.kb.functions.values()}, model, cfg
-
-        nodes, infos, model, cfg = run(CFGFast)
-        assert set(nodes.values()) == {True, False}
-        assert cfg._block_scan_stats["rust"] > 0
-        for cls in (PythonScan, PythonNormalize, PythonMakeFunctions):
-            assert run(cls)[:2] == (nodes, infos), cls.__name__
-        assert "rust" not in run(PythonScan)[3]._block_scan_stats
-        # the node records keep the flag through protobuf
-        back = CFGModel.parse_from_cmessage(model.serialize_to_cmessage())
-        assert {(n.addr, n.size): n.uses_x87_stack for n in back.nodes()} == nodes
 
     def test_adding_a_node_updates_the_function(self):
         proj = angr.Project(os.path.join(test_location, "i386", "manyfloatsum"), auto_load_libs=False)

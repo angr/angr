@@ -697,52 +697,6 @@ class CFGBase(Analysis):
         else:
             return address < self._regions[start_addr]
 
-    def _inside_regions_and_region_end(self, address: int | None) -> tuple[bool, int | None]:
-        """
-        Check if the address is inside any existing region, and return the end of that region.
-
-        :param int address: Address to check.
-        :return:            A tuple (True, region_end) if the address is within one of the memory regions, where
-                            region_end is the end of that memory region; (False, None) otherwise.
-        """
-
-        try:
-            start_addr = next(self._regions.irange(maximum=address, reverse=True))
-        except StopIteration:
-            return False, None
-        else:
-            if address < self._regions[start_addr]:
-                return True, self._regions[start_addr]
-        return False, None
-
-    def _get_min_addr(self) -> int | None:
-        """
-        Get the minimum address out of all regions. We assume self._regions is sorted.
-
-        :return: The minimum address, or None if there is no such address.
-        """
-
-        if not self._regions:
-            return None
-
-        return next(self._regions.irange())
-
-    def _next_address_in_regions(self, address: int | None) -> int | None:
-        """
-        Return the next immediate address that is inside any of the regions.
-
-        :param address: The address to start scanning.
-        :return:        The next address that is inside one of the memory regions, or None if there is no such address.
-        """
-
-        if self._inside_regions(address):
-            return address
-
-        try:
-            return next(self._regions.irange(minimum=address, reverse=False))
-        except StopIteration:
-            return None
-
     def _is_region_extremely_sparse(self, start: int, end: int, base_state: SimState | None = None) -> bool:
         """
         Check whether the given memory region is extremely sparse, i.e., all bytes are the same value.
@@ -1059,20 +1013,6 @@ class CFGBase(Analysis):
         """
 
         return self.project.is_hooked(addr) or self.project.simos.is_syscall_addr(addr)
-
-    def _fast_memory_load_byte(self, addr):
-        """
-        Perform a fast memory loading of a byte.
-
-        :param int addr: Address to read from.
-        :return:         A char or None if the address does not exist.
-        :rtype:          int or None
-        """
-
-        try:
-            return self.project.loader.memory[addr]
-        except KeyError:
-            return None
 
     def _fast_memory_load_bytes(self, addr, length):
         """
