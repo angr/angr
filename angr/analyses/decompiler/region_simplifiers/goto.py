@@ -45,11 +45,27 @@ class GotoSimplifier(SequenceWalker):
         self._function = function
         self._kb = kb
         self.irreducible_gotos = set()
+        self._outside_target_addrs: set[int] | None = None
 
         super().__init__(handlers)
         self._node_addrs: set[int] = NodeAddressFinder(node).addrs
 
         self.walk(node)
+
+    def _outside_targets(self) -> set[int]:
+        """
+        The addresses of the blocks of other functions that this function jumps to.
+        """
+        if self._outside_target_addrs is None:
+            if self._function is None:
+                self._outside_target_addrs = set()
+            else:
+                self._outside_target_addrs = {
+                    dst.addr
+                    for _, dst, data in self._function.transition_graph.edges(data=True)
+                    if data.get("outside", False)
+                }
+        return self._outside_target_addrs
 
     def _handle_sequencenode(self, node, successor=None, **kwargs):
         """
@@ -129,12 +145,9 @@ class GotoSimplifier(SequenceWalker):
                 goto_target = last_stmt.target.value
                 if successor and goto_target == successor.addr:
                     can_remove = True
-                elif goto_target not in self._node_addrs and (
-                    self._function is None or goto_target in self._function.block_addrs_set
-                ):
-                    # the target block of this function has been removed. we assume this goto is useless. a goto to a
-                    # block outside this function (e.g., a tail shared with another function) leaves the function and
-                    # must stay.
+                elif goto_target not in self._node_addrs and goto_target not in self._outside_targets():
+                    # the target block has been removed. we assume this goto is useless. we keep a goto to a block
+                    # of another function that this function jumps to (e.g., a tail shared with another function).
                     can_remove = True
                 else:
                     can_remove = False
