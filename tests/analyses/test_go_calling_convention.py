@@ -7,12 +7,14 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import archinfo
 import cle
 
 import angr
+from angr.analyses.decompiler import Decompiler
 from angr.calling_conventions import (
     GO_ABI0_CC,
     SimCCGoAArch64,
@@ -22,6 +24,7 @@ from angr.calling_conventions import (
     SimCCGoARM,
     SimCCGoX86,
     SimCCSystemVAMD64,
+    SimComboArg,
     SimRegArg,
     SimStackArg,
     default_cc,
@@ -38,6 +41,7 @@ from angr.sim_type import (
     SimTypeFunction,
     SimTypeInt,
     SimTypeLong,
+    SimTypeNum,
     SimTypePointer,
 )
 from tests.common import bin_location, load_project_with_scoped_cfg
@@ -212,6 +216,14 @@ class TestGoReturnValues(unittest.TestCase):
         ret = SimStruct({"r0": SimTypeLong(), "r1": iface}, name="ret").with_arch(ARCH)
         assert _reg_names(self.cc.return_val(ret)) == {"rax", "rbx", "rcx"}
 
+    def test_packed_slice_result(self):
+        arch = archinfo.ArchAArch64()
+        packed = SimTypeNum(3 * arch.bits, signed=False)
+        ret = SimCCGoAArch64(arch).return_val(packed)
+        assert isinstance(ret, SimComboArg)
+        assert ret.locations == [SimRegArg(r, 8) for r in ("x0", "x1", "x2")]
+        assert _stack_offsets(SimCCGoAArch64ABI0(arch).return_val(packed)) == {8, 16, 24}
+
 
 class TestGoABI0(unittest.TestCase):
     """Go's legacy all-stack ABI0."""
@@ -233,6 +245,39 @@ class TestGoCallingConventionRecovery(unittest.TestCase):
         proj = angr.Project(GO_BINARY, auto_load_libs=False)
         cfg = proj.analyses.CFGFast(regions=[(start, end)], normalize=True)
         return proj, cfg
+
+    def test_slice_capacity_across_calls(self):
+        # appendTable returns the []rune it builds by repeatedly calling appendRange.
+        path = os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64")
+        loader = cle.Loader(path, auto_load_libs=False)
+        table_sym = loader.find_symbol("regexp/syntax.appendTable")
+        range_sym = loader.find_symbol("regexp/syntax.appendRange")
+        assert table_sym is not None and range_sym is not None
+        table, append_range = table_sym.rebased_addr, range_sym.rebased_addr
+        proj, cfg = load_project_with_scoped_cfg(path, table, extra_func_addrs=[append_range], call_tree_depth=2)
+
+        for stage in ("initial", "forced", "after_decompilation"):
+            if stage == "after_decompilation":
+                # Clinic promotes the inferred return to CCA_DECOMPILER. It must still survive reanalysis.
+                proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[append_range], cfg=cfg.model)
+            if stage != "initial":
+                proj.analyses.CompleteCallingConventions(cfg=cfg.model, force=True, recover_variables=True)
+            for addr in (table, append_range):
+                func = proj.kb.functions[addr]
+                assert func.prototype is not None and func.calling_convention is not None
+                ret = func.calling_convention.return_val(func.prototype.returnty)
+                assert isinstance(ret, SimComboArg)
+                assert ret.locations == [SimRegArg(r, 8) for r in ("rax", "rbx", "rcx")]
+
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[table], cfg=cfg.model)
+        assert dec.codegen is not None
+        text = dec.codegen.text
+        assert text is not None
+        calls = re.findall(r"(\w+) = regexp/syntax\.appendRange\(\w+, \w+, (\w+),", text)
+        assert len(calls) == 4, text
+        for result, cap in calls:
+            assert f"{cap} = {result} >> 128;" in text, text
+        assert re.search(rf"return CONCAT\({calls[0][1]}, CONCAT\(\w+, \w+\)\);", text), text
 
     def test_fibonacci_takes_one_integer_argument_in_rax(self):
         # main.fibonacci is `func fibonacci(n int) int`: one argument in rax, one result in rax
