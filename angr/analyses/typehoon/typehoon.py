@@ -162,6 +162,17 @@ class Typehoon(Analysis):
                     manager.types.get_own(name).type = the_type
             manager.set_variable_type(var, the_type, name=name)
 
+    def _variable_sizes(self) -> dict[TypeVariable, set[int]]:
+        """
+        Bytes of the variables each type variable stands for.
+        """
+        sizes: dict[TypeVariable, set[int]] = defaultdict(set)
+        for var, typevars in (self._var_mapping or {}).items():
+            if var is not None and var.size:
+                for tv in typevars:
+                    sizes[tv].add(var.size)
+        return dict(sizes)
+
     def _global_object_sizes(self) -> dict[TypeVariable, int]:
         """
         For global variables with symbols, returns a dict of global variable typevars -> the sizes of the gloval variables.
@@ -297,6 +308,7 @@ class Typehoon(Analysis):
             constraint_set_degradation_threshold=self._constraint_set_degradation_threshold,
             tv_manager=self.tv_manager,
             global_object_sizes=self._global_object_sizes(),
+            variable_sizes=self._variable_sizes(),
         )
         self.solution = solver.solution
         self.processed_constraints_count = solver.processed_constraints_count

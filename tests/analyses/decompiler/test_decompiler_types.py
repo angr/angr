@@ -277,6 +277,40 @@ class TestDecompilerTypes(unittest.TestCase):
         assert "void* beta;" not in text
         assert "void* alpha;" not in text
 
+    def test_returned_local_keeps_a_scalar_return_type(self):
+        # get(key) passes a local to fill(unsigned int *, key) and returns it; type inference sizes the local by its
+        # 12-byte stack slot as unsigned int[3], and the returned value is one element of it. An array return type
+        # would go through a hidden pointer in rcx on Windows x64, and use() would show get(a1) instead of get(a0 + 5)
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "returned_out_param.dll")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(recover_variables=True, cfg=cfg.model)
+        get, use = proj.kb.functions["get"], proj.kb.functions["use"]
+        fill = proj.kb.functions[next(iter(proj.kb.functions.callgraph.successors(get.addr)))]
+
+        for func in (fill, get, use):
+            dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+            assert dec.codegen is not None and dec.codegen.text is not None
+            print_decompilation_result(dec)
+
+        assert get.prototype is not None
+        returnty = get.prototype.returnty
+        assert returnty is not None and not isinstance(returnty, SimTypeArray), get.prototype
+        assert returnty.with_arch(proj.arch).size == 32, get.prototype
+        assert "get(a0 + 5)" in dec.codegen.text, dec.codegen.text
+
+        # get_wide(key) returns an 8-byte local that fill_bytes(unsigned char *, key) writes; the local is typed as
+        # an array of bytes filling its 16-byte slot, and one byte is not the returned value either
+        get_wide = proj.kb.functions["get_wide"]
+        for func in (proj.kb.functions["fill_bytes"], get_wide):
+            dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+            assert dec.codegen is not None and dec.codegen.text is not None
+            print_decompilation_result(dec)
+        assert get_wide.prototype is not None
+        returnty = get_wide.prototype.returnty
+        assert returnty is not None and not isinstance(returnty, SimTypeArray), get_wide.prototype
+        assert returnty.with_arch(proj.arch).size == 64, get_wide.prototype
+
 
 if __name__ == "__main__":
     unittest.main()
