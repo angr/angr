@@ -1104,6 +1104,12 @@ class VariableManagerInternal(Serializable):
 
         return variables
 
+    def has_variable(self, variable: SimVariable) -> bool:
+        """
+        Whether a variable belongs to this manager.
+        """
+        return variable in self._variables
+
     @overload
     def get_unified_variables(self, sort: Literal["stack"]) -> list[SimStackVariable]: ...
     @overload
