@@ -858,16 +858,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     # Methods for scanning the entire image
 
-    def _next_unscanned_addr(self, alignment=None):
-        """
-        Find the next address that we haven't processed
-
-        :param alignment: Assures the address returns must be aligned by this number
-        :return: An address to process next, or None if all addresses have been processed
-        """
-
-        return self._sweep_state.next_unscanned_addr(self._seg_list, alignment)
-
     def _update_unscanned_addr(self, new_addr: int):
         self._sweep_state.update_unscanned_addr(new_addr)
 
@@ -1107,8 +1097,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _init_block_scanner(self) -> None:
         """
-        Set up the Rust per-block scan when this run can use it: the Rust scan state and lifter, a supported
-        architecture, and none of the per-job hooks overridden by a subclass.
+        Set up the Rust per-block scan when this run can use it: the Rust scan state and lifter, and a supported
+        architecture.
         """
         self._drain_new_memory_data_addrs()
         self._block_scanner = None
