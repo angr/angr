@@ -152,15 +152,13 @@ class TestVexIr(unittest.TestCase):
         lifter = _lifter(proj)
         engine = proj.factory.default_engine
         addrs = _block_addrs(proj)
-        compared = 0
         for addr in addrs:
             size = proj.factory.block(addr).size
             for max_size, cross in ((size, False), (None, True)):
                 engine.clear_cache()
                 ref = proj.factory.block(addr, size=max_size, cross_insn_opt=cross).vex
                 ir = lifter.lift_ir(addr, max_size or 400, 1, cross, False, proj._sim_procedures, None)
-                if ir is None:
-                    continue
+                assert ir is not None, hex(addr)
                 stmts, nxt, tyenv = ir.to_tuple()
                 assert (list(stmts), nxt, list(tyenv)) == canonical(ref), hex(addr)
                 assert (ir.addr, ir.size, ir.jumpkind, ir.instructions) == (
@@ -170,7 +168,6 @@ class TestVexIr(unittest.TestCase):
                     ref.instructions,
                 )
                 assert list(ir.instruction_addresses) == list(ref.instruction_addresses)
-                compared += 1
 
             if summaries:
                 engine.clear_cache()
@@ -183,7 +180,6 @@ class TestVexIr(unittest.TestCase):
                     s.dst.value for s in ref.statements if isinstance(s, S.Exit)
                 }, hex(addr)
                 assert summary.default_exit_target == ref.default_exit_target, hex(addr)
-        assert compared >= len(addrs)
         return addrs
 
     def test_ir_matches_pyvex_amd64(self):
