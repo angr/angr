@@ -71,6 +71,42 @@ class TestInsAddrList(TestCase):
         assert combined_list[4] == 0xA00004
         assert combined_list[5] == 0xA00006
 
+    def test_ins_addr_list_extend_empty(self):
+        ins_addr_list = InsAddrList()
+        ins_addr_list.extend(InsAddrList(0x401000, ins_sizes=b"\x04\x04\x04"))
+        assert ins_addr_list.base_addr == 0x401000
+        assert ins_addr_list.ins_sizes == b"\x04\x04\x04"
+        assert list(ins_addr_list) == [0x401000, 0x401004, 0x401008]
+
+    def test_ins_addr_list_extend(self):
+        ins_addr_list = InsAddrList(0x400000, ins_sizes=b"\x01\x02\x05")
+        ins_addr_list.extend(InsAddrList(0x400003, ins_sizes=b"\x01\x02\x03"))
+        assert ins_addr_list.base_addr == 0x400000
+        assert list(ins_addr_list) == [0x400000, 0x400001, 0x400003, 0x400003, 0x400004, 0x400006]
+        # the size of the last instruction of the appended list is kept
+        assert ins_addr_list.ins_sizes == b"\x01\x02\x00\x01\x02\x03"
+
+        ins_addr_list = InsAddrList(0x400000, ins_sizes=b"\x01\x02\x05")
+        ins_addr_list.extend(InsAddrList(0x400010, ins_sizes=b"\x04"))
+        assert list(ins_addr_list) == [0x400000, 0x400001, 0x400003, 0x400010]
+        assert ins_addr_list.ins_sizes == b"\x01\x02\x0d\x04"
+
+    def test_ins_addr_list_extend_with_empty(self):
+        ins_addr_list = InsAddrList(0x400000, ins_sizes=b"\x01\x02\x05")
+        ins_addr_list.extend(InsAddrList())
+        assert ins_addr_list.base_addr == 0x400000
+        assert ins_addr_list.ins_sizes == b"\x01\x02\x05"
+
+        ins_addr_list = InsAddrList()
+        ins_addr_list.extend(InsAddrList())
+        assert not ins_addr_list
+        assert list(ins_addr_list) == []
+
+    def test_ins_addr_list_extend_list(self):
+        ins_addr_list = InsAddrList()
+        ins_addr_list.extend([0x401000, 0x401004])
+        assert list(ins_addr_list) == [0x401000, 0x401004]
+
 
 if __name__ == "__main__":
     main()
