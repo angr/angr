@@ -1919,6 +1919,20 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.indirect_jumps[0x1010] is short and not short.resolved_targets
         assert 0x1000 not in cfg.indirect_jumps
 
+    def test_resolve_overlapping_blocks_skips_removed_blocks(self):
+        # Rescanning for one overlapping pair can remove blocks of later pairs.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast()
+        node = cfg.model.get_any_node(proj.entry)
+        assert node is not None
+        present = (node.addr, node.size)
+        removed = (node.addr + 1, node.size)
+        n_nodes = len(cfg.graph)
+
+        assert cfg._resolve_overlapping_blocks(present, removed) is True
+        assert cfg._resolve_overlapping_blocks(removed, present) is False
+        assert len(cfg.graph) == n_nodes
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,7 +223,7 @@ pub struct OverlapScan {
     /// Addresses at or above this one may be syscall addresses; `is_syscall_addr` decides.
     syscall_from: Option<u64>,
     is_syscall_addr: Option<Py<PyAny>>,
-    /// Second walk: ARM addresses compare without the THUMB bit.
+    /// Second walk: ARM and THUMB blocks are only compared with blocks of their own mode.
     is_arm: bool,
     /// x86 only (64-bit mode flag), when blocks are lifted from the loader's bytes: skip the lifting for blocks
     /// whose first instruction decides the outcome.
@@ -231,7 +231,9 @@ pub struct OverlapScan {
     /// First walk: blocks are lifted up to the next multiple of this.
     function_alignment: u64,
     pair_pos: usize,
-    a_key: Option<Key>,
+    /// The most recent block that was not removed, one per mode. THUMB blocks use index 1 and all other blocks use
+    /// index 0.
+    a_keys: [Option<Key>; 2],
     pending_b: Option<Key>,
     removed: HashSet<Key>,
 }
@@ -292,6 +294,11 @@ impl OverlapScan {
         x86_all_nops(&bytes, is_64)
     }
 
+    /// The index into `a_keys` for a block.
+    fn mode_of(&self, key: Key) -> usize {
+        if self.is_arm { (key.0 & 1) as usize } else { 0 }
+    }
+
     /// Whether `_resolve_overlapping_blocks` would leave a and b alone, given that the bytes between them are not
     /// all nops. None when it would change the graph (or cannot find the nodes), so Python must handle the pair.
     fn pair_is_untouched(graph: &CfgGraph, a: Key, b: Key) -> PyResult<Option<()>> {
@@ -350,7 +357,7 @@ impl OverlapScan {
             x86: x86_snapshot.map(|snap| (snap.get().inner.clone(), x86_64)),
             function_alignment: function_alignment.max(1),
             pair_pos: 0,
-            a_key: None,
+            a_keys: [None; 2],
             pending_b: None,
             removed: HashSet::new(),
         })
@@ -408,7 +415,8 @@ impl OverlapScan {
 
     /// The next overlapping `(a_key, b_key, big_nop)` that Python must handle; `resolve` must be called before
     /// asking for the next one. `big_nop` tells whether the bytes between a and b are all nops, None if they must be
-    /// lifted to find out. Pairs that the Python code would leave alone are skipped here.
+    /// lifted to find out. Pairs that the Python code would leave alone are skipped here. On ARM, a is always a block
+    /// of b's mode, so an ARM block and a THUMB block over the same bytes are never a pair.
     fn next_overlap(
         &mut self,
         py: Python<'_>,
@@ -420,8 +428,9 @@ impl OverlapScan {
         while self.pair_pos < self.keys.len() {
             let b = self.keys[self.pair_pos];
             self.pair_pos += 1;
-            let Some(a) = self.a_key else {
-                self.a_key = Some(self.keys[0]);
+            let mode = self.mode_of(b);
+            let Some(a) = self.a_keys[mode] else {
+                self.a_keys[mode] = Some(b);
                 continue;
             };
             if self.hooked_or_syscall(py, b.0)? || self.removed.contains(&b) {
@@ -439,13 +448,13 @@ impl OverlapScan {
                     None
                 };
                 if big_nop == Some(false) && Self::pair_is_untouched(graph, a, b)?.is_some() {
-                    self.a_key = Some(b);
+                    self.a_keys[mode] = Some(b);
                     continue;
                 }
                 self.pending_b = Some(b);
                 return Ok(Some((a, b, big_nop)));
             }
-            self.a_key = Some(b);
+            self.a_keys[mode] = Some(b);
         }
         Ok(None)
     }
@@ -459,7 +468,7 @@ impl OverlapScan {
         if b_removed {
             self.removed.insert(b);
         } else {
-            self.a_key = Some(b);
+            self.a_keys[self.mode_of(b)] = Some(b);
         }
         Ok(())
     }

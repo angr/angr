@@ -4995,6 +4995,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         This method enumerates all blocks and remove overlapping blocks if one of them is aligned to the specified
         alignment and the other contains only garbage bytes.
 
+        On ARM, we only compare ARM blocks with ARM blocks and THUMB blocks with THUMB blocks.
+
         The walks over the sorted node keys run in Rust (OverlapScan); lifting and the graph and function updates for
         each candidate happen here.
 
@@ -5155,8 +5157,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         Handle two overlapping blocks a and b (a starts first). Returns True if b was removed, in which case a stays
         the block that the following blocks are compared with. big_nop tells whether the bytes between a and b are
-        all nops; they are lifted to find out if it is None.
+        all nops; they are lifted to find out if it is None. Rescanning for an earlier pair may have removed either
+        block already.
         """
+
+        nodes = self.graph._nodes
+        if b_key not in nodes:
+            return True
+        if a_key not in nodes:
+            return False
 
         a_addr = block_key_to_addr(a_key)
         b_addr = block_key_to_addr(b_key)
