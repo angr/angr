@@ -5,7 +5,9 @@ import logging
 from angr.calling_conventions import SYSCALL_CC
 from angr.procedures.procedure_dict import SIM_PROCEDURES as P
 from angr.sim_type import (
+    ALL_TYPES,
     SimStruct,
+    SimTypeArray,
     SimTypeBottom,
     SimTypeChar,
     SimTypeFd,
@@ -14,6 +16,7 @@ from angr.sim_type import (
     SimTypeLong,
     SimTypeLongLong,
     SimTypePointer,
+    SimTypeShort,
 )
 
 from . import SimSyscallLibrary
@@ -241,15 +244,57 @@ _base_syscall_decls = {
     # long sys_acct(const char *name);
     "acct": SimTypeFunction([SimTypePointer(SimTypeChar(), offset=0)], SimTypeLong(signed=True), arg_names=["name"]),
     # long sys_capget(cap_user_header_t header, cap_user_data_t dataptr);
-    "capget": None,
+    "capget": SimTypeFunction(
+        [
+            SimTypePointer(
+                SimStruct({}, name="__user_cap_header_struct", pack=False, align=None),
+                label="cap_user_header_t",
+                offset=0,
+            ),
+            SimTypePointer(
+                SimStruct({}, name="__user_cap_data_struct", pack=False, align=None),
+                label="cap_user_data_t",
+                offset=0,
+            ),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["header", "dataptr"],
+    ),
     # long sys_capset(cap_user_header_t header, const cap_user_data_t data);
-    "capset": None,
+    "capset": SimTypeFunction(
+        [
+            SimTypePointer(
+                SimStruct({}, name="__user_cap_header_struct", pack=False, align=None),
+                label="cap_user_header_t",
+                offset=0,
+            ),
+            SimTypePointer(
+                SimStruct({}, name="__user_cap_data_struct", pack=False, align=None),
+                label="cap_user_data_t",
+                offset=0,
+            ),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["header", "data"],
+    ),
     # long sys_personality(unsigned int personality);
     "personality": SimTypeFunction([SimTypeInt(signed=False)], SimTypeLong(signed=True), arg_names=["personality"]),
     # long sys_sigpending(old_sigset_t *set);
-    "sigpending": None,
+    "sigpending": SimTypeFunction(
+        [SimTypePointer(SimTypeLong(signed=False, label="old_sigset_t"), offset=0)],
+        SimTypeLong(signed=True),
+        arg_names=["set"],
+    ),
     # long sys_sigprocmask(int how, old_sigset_t *set, old_sigset_t *oset);
-    "sigprocmask": None,
+    "sigprocmask": SimTypeFunction(
+        [
+            SimTypeInt(signed=True),
+            SimTypePointer(SimTypeLong(signed=False, label="old_sigset_t"), offset=0),
+            SimTypePointer(SimTypeLong(signed=False, label="old_sigset_t"), offset=0),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["how", "set", "oset"],
+    ),
     # long sys_sigaltstack(const struct sigaltstack *uss, struct sigaltstack *uoss);
     "sigaltstack": SimTypeFunction(
         [
@@ -637,7 +682,7 @@ _base_syscall_decls = {
     # long sys_rt_sigsuspend(sigset_t *unewset, size_t sigsetsize);
     "rt_sigsuspend": SimTypeFunction(
         [
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -668,8 +713,8 @@ _base_syscall_decls = {
     "rt_sigprocmask": SimTypeFunction(
         [
             SimTypeInt(signed=True),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -678,16 +723,42 @@ _base_syscall_decls = {
     # long sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
     "rt_sigpending": SimTypeFunction(
         [
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
         arg_names=["set", "sigsetsize"],
     ),
     # long sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo, const struct timespec *uts, size_t sigsetsize);
-    "rt_sigtimedwait": None,
+    "rt_sigtimedwait": SimTypeFunction(
+        [
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
+            SimTypePointer(SimStruct({}, name="siginfo", pack=False, align=None), offset=0),
+            SimTypePointer(
+                SimStruct(
+                    {"tv_sec": SimTypeLong(signed=True, label="time_t"), "tv_nsec": SimTypeLong(signed=True)},
+                    name="timespec",
+                    pack=False,
+                    align=None,
+                ),
+                offset=0,
+            ),
+            SimTypeLong(signed=False, label="size_t"),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["uthese", "uinfo", "uts", "sigsetsize"],
+    ),
     # long sys_rt_tgsigqueueinfo(pid_t tgid, pid_t pid, int sig, siginfo_t *uinfo);
-    "rt_tgsigqueueinfo": None,
+    "rt_tgsigqueueinfo": SimTypeFunction(
+        [
+            SimTypeInt(signed=True, label="pid_t"),
+            SimTypeInt(signed=True, label="pid_t"),
+            SimTypeInt(signed=True),
+            SimTypePointer(SimStruct({}, name="siginfo", pack=False, align=None), offset=0),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["tgid", "pid", "sig", "uinfo"],
+    ),
     # long sys_kill(pid_t pid, int sig);
     "kill": SimTypeFunction(
         [SimTypeInt(signed=True, label="pid_t"), SimTypeInt(signed=True)],
@@ -707,13 +778,32 @@ _base_syscall_decls = {
         arg_names=["pid", "sig"],
     ),
     # long sys_rt_sigqueueinfo(pid_t pid, int sig, siginfo_t *uinfo);
-    "rt_sigqueueinfo": None,
+    "rt_sigqueueinfo": SimTypeFunction(
+        [
+            SimTypeInt(signed=True, label="pid_t"),
+            SimTypeInt(signed=True),
+            SimTypePointer(SimStruct({}, name="siginfo", pack=False, align=None), offset=0),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["pid", "sig", "uinfo"],
+    ),
     # long sys_sgetmask(void);
     "sgetmask": SimTypeFunction([], SimTypeLong(signed=True)),
     # long sys_ssetmask(int newmask);
     "ssetmask": SimTypeFunction([SimTypeInt(signed=True)], SimTypeLong(signed=True), arg_names=["newmask"]),
     # long sys_signal(int sig, __sighandler_t handler);
-    "signal": None,
+    "signal": SimTypeFunction(
+        [
+            SimTypeInt(signed=True),
+            SimTypePointer(
+                SimTypeFunction([SimTypeInt(signed=True)], SimTypeBottom(label="void")),
+                label="__sighandler_t",
+                offset=0,
+            ),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["sig", "handler"],
+    ),
     # long sys_pause(void);
     "pause": SimTypeFunction([], SimTypeLong(signed=True)),
     # long sys_sync(void);
@@ -1148,8 +1238,12 @@ _base_syscall_decls = {
         [SimTypeFd(), SimTypeInt(signed=False, label="umode_t")], SimTypeLong(signed=True), arg_names=["fd", "mode"]
     ),
     # long sys_fcntl(unsigned int fd, unsigned int cmd, unsigned long arg);
+    # arg is often a pointer, so it is a word, as declared; the result stays the
+    # int that angr's fcntl procedure returns
     "fcntl": SimTypeFunction(
-        [SimTypeFd(), SimTypeInt(signed=False), SimTypeInt()], SimTypeInt(), arg_names=["fd", "cmd", "arg"]
+        [SimTypeFd(), SimTypeInt(signed=False), SimTypeLong(signed=False)],
+        SimTypeInt(),
+        arg_names=["fd", "cmd", "arg"],
     ),
     # long sys_fcntl64(unsigned int fd, unsigned int cmd, unsigned long arg);
     "fcntl64": SimTypeFunction(
@@ -1190,15 +1284,54 @@ _base_syscall_decls = {
         [SimTypeFd(), SimTypeInt(signed=False)], SimTypeLong(signed=True), arg_names=["fd", "cmd"]
     ),
     # long sys_io_setup(unsigned nr_reqs, aio_context_t *ctx);
-    "io_setup": None,
+    "io_setup": SimTypeFunction(
+        [SimTypeInt(signed=False), SimTypePointer(SimTypeLong(signed=False, label="aio_context_t"), offset=0)],
+        SimTypeLong(signed=True),
+        arg_names=["nr_reqs", "ctx"],
+    ),
     # long sys_io_destroy(aio_context_t ctx);
-    "io_destroy": None,
+    "io_destroy": SimTypeFunction(
+        [SimTypeLong(signed=False, label="aio_context_t")], SimTypeLong(signed=True), arg_names=["ctx"]
+    ),
     # long sys_io_getevents(aio_context_t ctx_id, long min_nr, long nr, struct io_event *events, struct timespec *timeout);
-    "io_getevents": None,
+    "io_getevents": SimTypeFunction(
+        [
+            SimTypeLong(signed=False, label="aio_context_t"),
+            SimTypeLong(signed=True),
+            SimTypeLong(signed=True),
+            SimTypePointer(SimStruct({}, name="io_event", pack=False, align=None), offset=0),
+            SimTypePointer(
+                SimStruct(
+                    {"tv_sec": SimTypeLong(signed=True, label="time_t"), "tv_nsec": SimTypeLong(signed=True)},
+                    name="timespec",
+                    pack=False,
+                    align=None,
+                ),
+                offset=0,
+            ),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["ctx_id", "min_nr", "nr", "events", "timeout"],
+    ),
     # long sys_io_submit(aio_context_t, long, struct iocb * *);
-    "io_submit": None,
+    "io_submit": SimTypeFunction(
+        [
+            SimTypeLong(signed=False, label="aio_context_t"),
+            SimTypeLong(signed=True),
+            SimTypePointer(SimTypePointer(SimStruct({}, name="iocb", pack=False, align=None), offset=0), offset=0),
+        ],
+        SimTypeLong(signed=True),
+    ),
     # long sys_io_cancel(aio_context_t ctx_id, struct iocb *iocb, struct io_event *result);
-    "io_cancel": None,
+    "io_cancel": SimTypeFunction(
+        [
+            SimTypeLong(signed=False, label="aio_context_t"),
+            SimTypePointer(SimStruct({}, name="iocb", pack=False, align=None), offset=0),
+            SimTypePointer(SimStruct({}, name="io_event", pack=False, align=None), offset=0),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["ctx_id", "iocb", "result"],
+    ),
     # long sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count);
     "sendfile": SimTypeFunction(
         [
@@ -1780,7 +1913,25 @@ _base_syscall_decls = {
         arg_names=["ufds", "nfds", "timeout"],
     ),
     # long sys_select(int n, fd_set *inp, fd_set *outp, fd_set *exp, struct timeval *tvp);
-    "select": None,
+    "select": SimTypeFunction(
+        [
+            SimTypeInt(signed=True),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(
+                SimStruct(
+                    {"tv_sec": SimTypeLong(signed=True, label="time_t"), "tv_usec": SimTypeLong(signed=True)},
+                    name="timeval",
+                    pack=False,
+                    align=None,
+                ),
+                offset=0,
+            ),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["n", "inp", "outp", "exp", "tvp"],
+    ),
     # long sys_old_select(struct sel_arg_struct *arg);
     "old_select": SimTypeFunction(
         [SimTypePointer(SimStruct({}, name="sel_arg_struct", pack=False, align=None), offset=0)],
@@ -1820,7 +1971,7 @@ _base_syscall_decls = {
             SimTypePointer(SimStruct({}, name="epoll_event", pack=False, align=None), offset=0),
             SimTypeInt(signed=True),
             SimTypeInt(signed=True),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -2172,9 +2323,28 @@ _base_syscall_decls = {
         arg_names=["request", "pid", "addr", "data"],
     ),
     # long sys_add_key(const char *_type, const char *_description, const void *_payload, size_t plen, key_serial_t destringid);
-    "add_key": None,
+    "add_key": SimTypeFunction(
+        [
+            SimTypePointer(SimTypeChar(), offset=0),
+            SimTypePointer(SimTypeChar(), offset=0),
+            SimTypePointer(SimTypeBottom(label="void"), offset=0),
+            SimTypeLong(signed=False, label="size_t"),
+            SimTypeInt(signed=True, label="key_serial_t"),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["_type", "_description", "_payload", "plen", "destringid"],
+    ),
     # long sys_request_key(const char *_type, const char *_description, const char *_callout_info, key_serial_t destringid);
-    "request_key": None,
+    "request_key": SimTypeFunction(
+        [
+            SimTypePointer(SimTypeChar(), offset=0),
+            SimTypePointer(SimTypeChar(), offset=0),
+            SimTypePointer(SimTypeChar(), offset=0),
+            SimTypeInt(signed=True, label="key_serial_t"),
+        ],
+        SimTypeLong(signed=True),
+        arg_names=["_type", "_description", "_callout_info", "destringid"],
+    ),
     # long sys_keyctl(int cmd, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);
     "keyctl": SimTypeFunction(
         [
@@ -2540,7 +2710,7 @@ _base_syscall_decls = {
     "signalfd": SimTypeFunction(
         [
             SimTypeFd(),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeFd(),
@@ -2550,7 +2720,7 @@ _base_syscall_decls = {
     "signalfd4": SimTypeFunction(
         [
             SimTypeFd(),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
             SimTypeInt(signed=True),
         ],
@@ -2614,7 +2784,25 @@ _base_syscall_decls = {
         arg_names=["None", "None", "None"],
     ),
     # long sys_pselect6(int, fd_set *, fd_set *, fd_set *, struct timespec *, void *);
-    "pselect6": None,
+    "pselect6": SimTypeFunction(
+        [
+            SimTypeInt(signed=True),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(SimStruct({}, name="fd_set", pack=False, align=None), offset=0),
+            SimTypePointer(
+                SimStruct(
+                    {"tv_sec": SimTypeLong(signed=True, label="time_t"), "tv_nsec": SimTypeLong(signed=True)},
+                    name="timespec",
+                    pack=False,
+                    align=None,
+                ),
+                offset=0,
+            ),
+            SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        ],
+        SimTypeLong(signed=True),
+    ),
     # long sys_ppoll(struct pollfd *, unsigned int, struct timespec *, const sigset_t *, size_t);
     "ppoll": SimTypeFunction(
         [
@@ -2629,7 +2817,7 @@ _base_syscall_decls = {
                 ),
                 offset=0,
             ),
-            SimTypePointer(SimTypeInt(signed=True, label="sigset_t"), offset=0),
+            SimTypePointer(SimTypeLongLong(signed=False, label="sigset_t"), offset=0),
             SimTypeLong(signed=False, label="size_t"),
         ],
         SimTypeLong(signed=True),
@@ -3448,14 +3636,209 @@ _amd64_fd_spots = {
 }
 
 
+# The two signal-return entry points. The numbering names them on ten and
+# fifteen ABIs and the amd64 declaration list above does not declare either,
+# because they are the architectures' own entry points rather than
+# include/linux/syscalls.h declarations.
+
+# angr.utils.library.register_kernel_types()
+# print(angr.utils.library.cprotos2py(angr.procedures.definitions.linux_kernel._legacy_c_decls,
+#                                     remove_sys_prefix=True))
+_legacy_c_decls = [
+    "long sys_sigreturn(void);",
+    "long sys_rt_sigreturn(void);",
+]
+
+_legacy_syscall_decls = {
+    # long sys_sigreturn(void);
+    "sigreturn": SimTypeFunction([], SimTypeLong(signed=True)),
+    # long sys_rt_sigreturn(void);
+    "rt_sigreturn": SimTypeFunction([], SimTypeLong(signed=True)),
+}
+
+# A number whose name in the numbering is not the name of the entry point the
+# kernel dispatches for it would take another function's declaration from the
+# shared table above. These are those numbers among the names that had no
+# declaration before: every aarch64 name and the names the shared table gained,
+# from the kernel's own tables:
+# arch/{x86/entry/syscalls/syscall_32,arm/tools/syscall,powerpc/kernel/syscalls/syscall}.tbl
+# and include/uapi/asm-generic/unistd.h. A name declared before keeps its
+# declaration even where the entry point differs: elsewhere than aarch64, stat,
+# lstat and fstat dispatch sys_newstat, sys_newlstat and sys_newfstat but keep
+# the __old_kernel_stat declarations of sys_stat, sys_lstat and sys_fstat.
+#
+# 82 "select" is one of those numbers and is not corrected here: the entry
+# point is sys_old_select, which takes one pointer to a packed argument
+# struct, and the select procedure in angr implements the five-argument
+# sys_select. SimProcedure.execute builds one argument per declared
+# parameter, so declaring the entry point would make it raise. The number
+# keeps sys_select's declaration until the procedure implements the old form.
+#
+# aarch64's sys_newfstat and sys_newfstatat fill the struct stat of
+# include/uapi/asm-generic/stat.h. angr's own stat is glibc's generic listing,
+# which starts with st_mode, so it cannot stand in for this one.
+_asm_generic_stat = SimStruct(
+    {
+        "st_dev": SimTypeLong(signed=False),
+        "st_ino": SimTypeLong(signed=False),
+        "st_mode": SimTypeInt(signed=False),
+        "st_nlink": SimTypeInt(signed=False),
+        "st_uid": SimTypeInt(signed=False),
+        "st_gid": SimTypeInt(signed=False),
+        "st_rdev": SimTypeLong(signed=False),
+        "__pad1": SimTypeLong(signed=False),
+        "st_size": SimTypeLong(signed=True),
+        "st_blksize": SimTypeInt(signed=True),
+        "__pad2": SimTypeInt(signed=True),
+        "st_blocks": SimTypeLong(signed=True),
+        "st_atime": SimTypeLong(signed=True),
+        "st_atime_nsec": SimTypeLong(signed=False),
+        "st_mtime": SimTypeLong(signed=True),
+        "st_mtime_nsec": SimTypeLong(signed=False),
+        "st_ctime": SimTypeLong(signed=True),
+        "st_ctime_nsec": SimTypeLong(signed=False),
+        "__unused4": SimTypeInt(signed=False),
+        "__unused5": SimTypeInt(signed=False),
+    },
+    name="stat",
+    pack=False,
+    align=None,
+)
+
+
+def _stack_t(*order: str) -> SimStruct:
+    members = {
+        "ss_sp": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "ss_flags": SimTypeInt(signed=True),
+        "ss_size": SimTypeLong(signed=False),
+    }
+    return SimStruct({name: members[name] for name in order}, name="sigaltstack", pack=False, align=None)
+
+
+# Structs the declarations name that angr.sim_type does not define, with the
+# kernel's layout; _resolve_known_structs below fills them in by name. long,
+# unsigned long and size_t are a word on every ABI here, as SimTypeLong is.
+_KERNEL_STRUCTS = {
+    # stack_t of include/uapi/asm-generic/signal.h and of the asm/signal.h of
+    # every other ABI here but mips, whose order is below
+    "sigaltstack": _stack_t("ss_sp", "ss_flags", "ss_size"),
+    # include/uapi/linux/sysinfo.h. Its last member, libc5's padding _f, is left
+    # out: it is eight bytes on a 32-bit ABI and none on a 64-bit one
+    "sysinfo": SimStruct(
+        {
+            "uptime": SimTypeLong(signed=True),
+            "loads": SimTypeArray(SimTypeLong(signed=False), 3),
+            "totalram": SimTypeLong(signed=False),
+            "freeram": SimTypeLong(signed=False),
+            "sharedram": SimTypeLong(signed=False),
+            "bufferram": SimTypeLong(signed=False),
+            "totalswap": SimTypeLong(signed=False),
+            "freeswap": SimTypeLong(signed=False),
+            "procs": SimTypeShort(signed=False),
+            "pad": SimTypeShort(signed=False),
+            "totalhigh": SimTypeLong(signed=False),
+            "freehigh": SimTypeLong(signed=False),
+            "mem_unit": SimTypeInt(signed=False),
+        },
+        name="sysinfo",
+        pack=False,
+        align=None,
+    ),
+}
+
+# arch/mips/include/uapi/asm/signal.h puts ss_size before ss_flags
+_mips_sigaltstack = SimTypeFunction(
+    [
+        SimTypePointer(_stack_t("ss_sp", "ss_size", "ss_flags"), offset=0),
+        SimTypePointer(_stack_t("ss_sp", "ss_size", "ss_flags"), offset=0),
+    ],
+    SimTypeLong(signed=True),
+    arg_names=["uss", "uoss"],
+)
+
+# sys_olduname fills the struct oldold_utsname of include/uapi/linux/utsname.h.
+# It is given here rather than by name: 109 "olduname" keeps this declaration
+# where its entry point is sys_uname, which fills a struct old_utsname
+_oldolduname = SimTypeFunction(
+    [
+        SimTypePointer(
+            SimStruct(
+                {
+                    name: SimTypeArray(SimTypeChar(), 9)
+                    for name in ("sysname", "nodename", "release", "version", "machine")
+                },
+                name="oldold_utsname",
+                pack=False,
+                align=None,
+            ),
+            offset=0,
+        )
+    ],
+    SimTypeLong(signed=True),
+    arg_names=["name"],
+)
+
+# sys_rt_sigaction reads the struct sigaction of include/linux/signal_types.h.
+# arm64 defines SA_RESTORER, so it has sa_restorer, and its sigset_t is one
+# unsigned long. Other ABIs keep the empty struct: mips puts sa_flags first,
+# riscv has no sa_restorer, and a 32-bit sigset_t is two words
+_aarch64_sigaction = SimStruct(
+    {
+        "sa_handler": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "sa_flags": SimTypeLong(signed=False),
+        "sa_restorer": SimTypePointer(SimTypeBottom(label="void"), offset=0),
+        "sa_mask": SimTypeLong(signed=False),
+    },
+    name="sigaction",
+    pack=False,
+    align=None,
+)
+
 _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
+    "aarch64": {
+        # the generic ABI names these after their modern entry point: 80 fstat
+        # is sys_newfstat, 71 sendfile is sys_sendfile64, 160 uname is
+        # sys_newuname, 223 fadvise64 is sys_fadvise64_64, 39 umount2 is
+        # sys_umount
+        "fstat": SimTypeFunction(
+            [SimTypeInt(signed=False), SimTypePointer(_asm_generic_stat, offset=0)],
+            SimTypeLong(signed=True),
+            arg_names=["fd", "statbuf"],
+        ),
+        "newfstatat": SimTypeFunction(
+            [
+                SimTypeInt(signed=True),
+                SimTypePointer(SimTypeChar(), offset=0),
+                SimTypePointer(_asm_generic_stat, offset=0),
+                SimTypeInt(signed=True),
+            ],
+            SimTypeLong(signed=True),
+            arg_names=["dfd", "filename", "statbuf", "flag"],
+        ),
+        "sendfile": _base_syscall_decls["sendfile64"],
+        "uname": _base_syscall_decls["newuname"],
+        "fadvise64": _base_syscall_decls["fadvise64_64"],
+        "umount2": _base_syscall_decls["umount"],
+        "rt_sigaction": SimTypeFunction(
+            [
+                SimTypeInt(signed=True),
+                SimTypePointer(_aarch64_sigaction, offset=0),
+                SimTypePointer(_aarch64_sigaction, offset=0),
+                SimTypeLong(signed=False, label="size_t"),
+            ],
+            SimTypeLong(signed=True),
+            arg_names=["sig", "act", "oact", "sigsetsize"],
+        ),
+    },
     "amd64": {},
     "arm": {},
     "armhf": {},
-    "i386": {},
-    "mips-n32": {},
-    "mips-n64": {},
+    # 59 oldolduname is sys_olduname
+    "i386": {"oldolduname": _oldolduname},
+    "mips-n32": {"sigaltstack": _mips_sigaltstack},
+    "mips-n64": {"sigaltstack": _mips_sigaltstack},
     "mips-o32": {
+        "sigaltstack": _mips_sigaltstack,
         "set_thread_area": SimTypeFunction([SimTypeLong(signed=False)], SimTypeInt(signed=True), arg_names=["addr"]),
         "fstat64": SimTypeFunction(
             [SimTypeFd(), SimTypePointer(SimStruct({}, name="stat64", pack=False, align=None), offset=0)],
@@ -3463,7 +3846,9 @@ _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
             arg_names=["fd", "statbuf"],
         ),
     },
-    "ppc": {},
+    # 59 oldolduname is sys_olduname, as on i386; on ppc64 that number is
+    # sys_ni_syscall
+    "ppc": {"oldolduname": _oldolduname},
     "ppc64": {},
     "s390": {},
     "s390x": {},
@@ -3473,11 +3858,9 @@ _syscall_abis: dict[str, dict[str, SimTypeFunction]] = {
 }
 
 
-for _abi, _special_decls in _syscall_abis.items():
-    # first we initialize the syscall prototypes dict with the base syscalls
-    lib.set_prototypes(_abi, _base_syscall_decls)
-    # then we update the dict the abi-specific syscall prototypes
-    lib.set_prototypes(_abi, _special_decls)
+# The prototypes are registered at the end of this file, where every ABI the
+# number mappings declare is known. _syscall_abis above holds only the
+# ABI-specific overrides, not the set of ABIs.
 
 
 # python parse_syscalls_from_local_system.py >> linux_kernel.py
@@ -8382,3 +8765,52 @@ lib.add_number_mapping_from_dict(
         439: "faccessat2",
     },
 )
+
+
+# The declarations above were generated with no struct definitions in scope, so
+# every struct they name is empty, and a decompiled call prints that empty struct
+# where angr already defines one of the same name. These are the structs whose
+# definition in angr.sim_type has the kernel's layout on every ABI
+# (include/uapi/linux/{resource,sched,sem,socket,time,utime}.h). The others stay
+# empty because angr's layout is not the kernel's: stat and stat64 are glibc's
+# generic listing (aarch64's stat is declared above, as _asm_generic_stat),
+# sigevent has its members out of order, tms has a 32-bit
+# clock_t, and rusage, itimerval and timex have 64-bit times on 32-bit ABIs.
+# Of the structs angr does not define, those in _KERNEL_STRUCTS above get the
+# kernel's layout and the rest stay empty.
+_KERNEL_LAYOUT_STRUCTS = ("rlimit", "rlimit64", "sched_param", "sembuf", "sockaddr", "timezone", "utimbuf")
+
+
+def _resolve_known_structs(ty):
+    if isinstance(ty, SimStruct) and not ty.fields and ty.name in _KERNEL_LAYOUT_STRUCTS:
+        return ALL_TYPES[ty.name]
+    if isinstance(ty, SimStruct) and not ty.fields and ty.name in _KERNEL_STRUCTS:
+        return _KERNEL_STRUCTS[ty.name]
+    if isinstance(ty, SimTypePointer):
+        ty.pts_to = _resolve_known_structs(ty.pts_to)
+    elif isinstance(ty, SimTypeFunction):
+        ty.args = tuple(_resolve_known_structs(arg) for arg in ty.args)
+        ty.returnty = _resolve_known_structs(ty.returnty)
+    return ty
+
+
+for _decls in (_base_syscall_decls, _legacy_syscall_decls, *_syscall_abis.values()):
+    for _proto in _decls.values():
+        _resolve_known_structs(_proto)
+
+
+for _abi in sorted(set(lib.syscall_number_mapping) | set(_syscall_abis)):
+    # the amd64-derived declarations, then the two that list omits, then this
+    # ABI's own overrides
+    lib.set_prototypes(_abi, _base_syscall_decls)
+    lib.set_prototypes(_abi, _legacy_syscall_decls)
+    lib.set_prototypes(_abi, _syscall_abis.get(_abi, {}))
+
+# A futex call passes only the arguments its operation reads, and a FUTEX_WAKE
+# call commonly leaves x4 and x5 unset. On aarch64 those are procedure-call
+# argument registers too, so with futex declared, CallingConventionAnalysis
+# counts them as read and gives the function making the call parameters it does
+# not have. Undeclared, each call shows the arguments its caller sets; declared
+# variadic after val, a call would show only uaddr, op and val, hiding a
+# FUTEX_WAIT's timeout.
+del lib.syscall_prototypes["aarch64"]["futex"]

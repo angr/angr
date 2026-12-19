@@ -2982,6 +2982,10 @@ class SimCCAArch64LinuxSyscall(SimCCSyscall):
     RETURN_VAL = SimRegArg("x0", 8)
     RETURN_ADDR = SimRegArg("ip_at_syscall", 8)
     ARCH = archinfo.ArchAArch64
+    # The kernel writes all 64 bits of x0 and preserves every other register. Without x0 here, a syscall declared to
+    # return a 32-bit int (an fd_t) defines only w0, and a later read of x0 takes its upper half from the value x0
+    # held before the svc, such as an AT_FDCWD first argument.
+    CALLER_SAVED_REGS = ["x0"]
 
     @classmethod
     def _match(cls, arch, args, sp_delta, unused_hint=None, extra_pop=None, **kwargs):  # pylint: disable=unused-argument
