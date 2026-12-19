@@ -5105,6 +5105,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         This method enumerates all blocks and remove overlapping blocks if one of them is aligned to the specified
         alignment and the other contains only garbage bytes.
 
+        On ARM, we only compare ARM blocks with ARM blocks and THUMB blocks with THUMB blocks.
+
         :return: None
         """
 
@@ -5220,20 +5222,30 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         removed_node_keys = set()
 
-        a_key = None  # a is always the most recent non-removed node
         is_arm = is_arm_arch(self.project.arch)
+        # a is always the most recent non-removed node. On ARM, we keep one node for ARM blocks and one node for THUMB
+        # blocks.
+        a_keys: list[CFGNODE_K | None] = [None, None]
 
-        for i in range(len(sorted_node_keys)):  # pylint:disable=consider-using-enumerate
+        for b_key in sorted_node_keys:
+            mode = block_key_to_addr(b_key) & 1 if is_arm else 0
+            a_key = a_keys[mode]
             if a_key is None:
-                a_key = sorted_node_keys[0]
+                a_keys[mode] = b_key
                 continue
 
-            b_key = sorted_node_keys[i]
             if self._addr_hooked_or_syscall(block_key_to_addr(b_key)):
                 continue
 
             if b_key in removed_node_keys:
                 # skip all removed nodes
+                continue
+
+            # Rescanning for an earlier pair may have removed either node
+            if b_key not in self.graph._nodes:
+                continue
+            if a_key not in self.graph._nodes:
+                a_keys[mode] = b_key
                 continue
 
             a_addr = block_key_to_addr(a_key)
@@ -5257,7 +5269,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         a_addr, b_real_addr - a_real_addr, backup_state=self._base_state
                     )
                 except SimTranslationError:
-                    a_key = b_key
+                    a_keys[mode] = b_key
                     continue
                 if block.capstone.insns and all(self._is_noop_insn(insn) for insn in block.capstone.insns):
                     # It's a big nop - no function starts with nop
@@ -5270,7 +5282,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # shrink a
                     self._shrink_node(a, b_addr - a_addr, remove_function=False)
 
-                    a_key = b_key
+                    a_keys[mode] = b_key
                     continue
 
                 all_functions = self.kb.functions
@@ -5329,7 +5341,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
                 # for other cases, we'll let them be for now
 
-            a_key = b_key  # update a
+            a_keys[mode] = b_key  # update a
 
     def _remove_node(self, node):
         """

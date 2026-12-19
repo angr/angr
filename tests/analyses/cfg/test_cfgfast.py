@@ -1320,6 +1320,18 @@ class TestCfgfast(unittest.TestCase):
         assert func.get_call_target(0x1000) == 0x1008
         assert func.get_call_return(0x1000) == 0x1004
 
+    def test_overlapping_arm_and_thumb_blocks_are_kept(self):
+        # andeq r0, r0, r0; bx lr
+        proj = self._blob_project(bytes.fromhex("000000001eff2fe1"), arch="ARMEL")
+        cfg = proj.analyses.CFGFast(function_starts=[0], symbols=False, function_prologues=False)
+        assert sorted(cfg.graph.node_keys) == [(0, 8)]
+
+        # A THUMB block inside the ARM block
+        cfg.graph.add_node(CFGNode(3, 2, cfg.model, function_address=3, instruction_addrs=[3], thumb=True, block_id=3))
+        cfg._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
+
+        assert sorted(cfg.graph.node_keys) == [(0, 8), (3, 2)]
+
 
 if __name__ == "__main__":
     unittest.main()
