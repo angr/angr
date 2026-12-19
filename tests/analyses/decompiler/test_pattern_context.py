@@ -5,12 +5,22 @@ import os.path
 import unittest
 from unittest import TestCase
 
+import sortedcontainers
+from cle.backends.symbol import Symbol, SymbolType
+
 import angr
 from angr.analyses.decompiler.known_patterns import STD_STRING_LENGTH, STD_VECTOR_INT_SIZE, KnownPattern
-from angr.analyses.decompiler.known_patterns.context import LIBSTDCXX, MSVC, PatternContext
+from angr.analyses.decompiler.known_patterns.context import (
+    LIBSTDCXX,
+    MSVC,
+    PatternContext,
+    detect_cxx_runtime,
+    detect_linux_kernel_object,
+)
 from angr.analyses.decompiler.known_patterns.dsl import PBinOp, PConst, PField, PLoad
 from tests.common import bin_location
 
+FAUXWARE = os.path.join(bin_location, "tests", "x86_64", "fauxware")
 STL_BIN = os.path.join(bin_location, "tests", "x86_64", "decompiler", "known_patterns_stl")
 MSVC_X64 = os.path.join(bin_location, "tests", "x86_64", "windows", "known_patterns_stl_msvc_17_x64.exe")
 MSVC_X86 = os.path.join(bin_location, "tests", "i386", "windows", "known_patterns_stl_msvc_17_x86.exe")
@@ -34,7 +44,44 @@ def _vector_finish_offset(pat: KnownPattern | None) -> int:
     return field.offset
 
 
+class SymbolWalkCounter(sortedcontainers.SortedKeyList):
+    """
+    A symbol list that counts the walks over its symbols.
+    """
+
+    walks = 0
+
+    def __iter__(self):
+        self.walks += 1
+        return super().__iter__()
+
+
 class TestPatternContext(TestCase):
+    def test_from_project_builds_one_context_per_project(self):
+        proj = angr.Project(FAUXWARE, auto_load_libs=False)
+        obj = proj.loader.main_object
+        symbols = obj.symbols = SymbolWalkCounter(obj.symbols, key=obj.symbols.key)
+
+        cx = PatternContext.from_project(proj)
+        assert symbols.walks == 1
+        assert PatternContext.from_project(proj) is cx
+        assert symbols.walks == 1
+        assert cx.cxx_runtime is None and cx.cxx_runtime == detect_cxx_runtime(proj)
+        assert cx.is_linux_kernel_object is False and cx.is_linux_kernel_object == detect_linux_kernel_object(proj)
+
+        # another project has its own context
+        stl_proj = angr.Project(STL_BIN, auto_load_libs=False)
+        stl_cx = PatternContext.from_project(stl_proj)
+        assert stl_cx.cxx_runtime == LIBSTDCXX and stl_cx.cxx_runtime == detect_cxx_runtime(stl_proj)
+        assert PatternContext.from_project(stl_proj) is stl_cx
+        assert PatternContext.from_project(proj) is cx
+
+        # we rebuild the context when symbols are added
+        symbols.add(Symbol(obj, "__ksymtab_late", 0x1000, 0, SymbolType.TYPE_OBJECT))
+        late_cx = PatternContext.from_project(proj)
+        assert late_cx.is_linux_kernel_object and detect_linux_kernel_object(proj)
+        assert late_cx.cxx_runtime is None
+
     def test_from_project_detects_arch_and_runtime(self):
         cx = PatternContext.from_project(angr.Project(STL_BIN, auto_load_libs=False))
         assert cx.arch_name == "AMD64" and cx.bits == 64 and cx.ptr_size == 8
