@@ -519,14 +519,12 @@ impl<'py> Engine<'py> {
 
         if !addr.symbolic() {
             let a = self.concrete_addr(addr)?;
-            self.store_to_global(a, data, size, atom, None, None)?;
-            stored = true;
+            stored = self.store_to_global(a, data, size, atom, None, None)?;
         } else if Self::addr_has_concrete_base(addr)
             && let Some((base, offset, elem_size)) = self.parse_offsetted_addr(addr)?
+            && let Some(a) = self.concrete_u64(&base)?
         {
-            let a = self.concrete_addr(&base)?;
-            self.store_to_global(a, data, size, atom, Some(offset), Some(elem_size))?;
-            stored = true;
+            stored = self.store_to_global(a, data, size, atom, Some(offset), Some(elem_size))?;
         } else if self.is_stack_address(addr)
             && let Some(stack_offset) = self.stack_offset(addr)
         {
@@ -666,7 +664,7 @@ impl<'py> Engine<'py> {
             .unwrap_or(0))
     }
 
-    /// Store a value to a global address.
+    /// Return false if an indexed store cannot be attributed to a global.
     fn store_to_global(
         &mut self,
         addr: u64,
@@ -675,7 +673,7 @@ impl<'py> Engine<'py> {
         stmt: Option<Atom<'_>>,
         offset: Option<Val>,
         elem_size: Option<BigUint>,
-    ) -> PyResult<()> {
+    ) -> PyResult<bool> {
         let mut existing = self.g_find_entries(stmt)?;
         let (mut offset, mut elem_size) = (offset, elem_size);
 
@@ -698,6 +696,10 @@ impl<'py> Engine<'py> {
         let variable = match existing.first() {
             Some((v, _, _)) => *v,
             None => {
+                // The constant in a scaled address may be a field offset into an unknown object.
+                if abs_addr.is_none() && !self.object_containing(addr)? {
+                    return Ok(false);
+                }
                 let v = self.new_global_var(addr, size, true)?;
                 let pair = self.offset_pair(&offset, &elem_size)?;
                 existing.push((v, pair, None));
@@ -761,7 +763,7 @@ impl<'py> Engine<'py> {
                 self.sub(dtv, store_tv);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The base type variable and the offset of a pointer type.

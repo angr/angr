@@ -10,10 +10,11 @@ import unittest
 import networkx
 
 import angr
+from angr.analyses.decompiler import DecompilationStage, Decompiler
 from angr.analyses.decompiler.edits import rename_variable
 from angr.rust.sim_type import RustSimEnum, RustSimType
 from angr.rust.utils.rust_sigs import get_default_sig_dir
-from tests.common import bin_location, recover_call_tree_cfg
+from tests.common import bin_location, load_project_with_scoped_cfg, recover_call_tree_cfg
 
 RUST_BINARIES_BASE = os.path.join(bin_location, "tests", "x86_64", "rust", "coreutils")
 
@@ -265,6 +266,30 @@ class TestFmtNightly20230522O3(_FmtTests):
 
     def test_parse_arguments_2023052203(self):
         self._check_parse_arguments()
+
+
+class TestIndexedStore(unittest.TestCase):
+    def test_displacement_does_not_capture_path_separator(self):
+        path = os.path.join(bin_location, "tests", "x86_64", "rust_hello_world")
+        proj, cfg = load_project_with_scoped_cfg(
+            path,
+            0x418FF0,
+            extra_func_addrs=[0x424060],
+            expand_call_tree=False,
+            project_kwargs={"auto_load_libs": False},
+            ccc_kwargs={"recover_variables": True},
+        )
+        proj.analyses.RustSymbolRecovery()
+        proj.analyses.TypeDBLoader()
+
+        # The indexed store at 0x419bc3 has a displacement of 0x28. A global there would
+        # also cover the '/' byte (0x2f) used by PathBuf::push in the same knowledge base.
+        decompile = proj.analyses[Decompiler].prep(fail_fast=True)
+        decompile(cfg.functions[0x418FF0], cfg=cfg.model, flavor="rust", end_stage=DecompilationStage.CLINIC)
+        self.assertFalse(proj.kb.dec_variables.get_global_manager("rust").get_global_variables(0x28))
+        push = decompile(cfg.functions[0x424060], cfg=cfg.model, flavor="rust")
+        assert push.codegen is not None and push.codegen.text is not None
+        self.assertIn(" = 47;", push.codegen.text)
 
 
 class TestFlavorSwitch(unittest.TestCase):
