@@ -54,6 +54,21 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         StructurerBase.remove_redundant_jumps(seq, Manager())
         assert block.statements == [jump]
 
+    def test_false_only_load_keeps_its_target(self):
+        cond = Expr.Load(0, Const(1, 0x3000, 64), 1, "Iend_LE")
+        dest = Const(2, 0x2000, 64)
+        jump = Stmt.ConditionalJump(3, cond, None, dest, false_target_idx=2)
+        block = Block(0x1000, 4, statements=[jump])
+        seq = SequenceNode(block.addr, [block, Block(0x2000, 4, idx=2)])
+
+        StructurerBase.remove_redundant_jumps(seq, Manager())
+        (remaining,) = block.statements
+        assert isinstance(remaining, Stmt.ConditionalJump)
+        assert remaining.true_target == dest and remaining.true_target_idx == 2
+        assert remaining.false_target is None
+        assert isinstance(remaining.condition, Expr.UnaryOp)
+        assert remaining.condition.op == Expr.UnaryOpKind.Not and remaining.condition.operand == cond
+
     def test_two_blocks_at_the_same_address(self):
         dest = Const(0, 0x2000, 64)
         jump = Stmt.ConditionalJump(1, Expr.Register(2, 0, 1), dest, dest, true_target_idx=1, false_target_idx=2)

@@ -308,22 +308,26 @@ class StructurerBase(Analysis):
 
     @staticmethod
     def _fold_conditional_fallthrough(
-        block: ailment.Block, stmt: ailment.Stmt.ConditionalJump, successor: BaseNode | ailment.Block, manager: Manager
+        block: ailment.Block,
+        stmt: ailment.Stmt.ConditionalJump,
+        successor: BaseNode | MultiNode | ailment.Block,
+        manager: Manager,
     ) -> None:
         """Keep the non-fall-through target on the true arm, or just the condition's effects if neither arm jumps."""
-        entry = StructurerBase._first_block(successor)
+        # Distinct addresses already disambiguate the two edges. A duplicated block may have
+        # a fresh index, so use it only to distinguish same-address arms or check the last arm.
+        true_addr = stmt.true_target.value if isinstance(stmt.true_target, ailment.Expr.Const) else None
+        false_addr = stmt.false_target.value if isinstance(stmt.false_target, ailment.Expr.Const) else None
+        if successor.addr is None or successor.addr not in (true_addr, false_addr):
+            return
+        entry = None
+        if stmt.true_target is None or stmt.false_target is None or true_addr == false_addr:
+            entry = StructurerBase._first_block(successor)
 
-        def falls_through(target, idx):
-            return (
-                isinstance(target, ailment.Expr.Const)
-                and target.value == successor.addr
-                and (entry is None or entry.idx == idx)
-            )
-
-        if falls_through(stmt.true_target, stmt.true_target_idx):
+        if true_addr == successor.addr and (entry is None or entry.idx == stmt.true_target_idx):
             target, idx = stmt.false_target, stmt.false_target_idx
             invert = True
-        elif falls_through(stmt.false_target, stmt.false_target_idx):
+        elif false_addr == successor.addr and (entry is None or entry.idx == stmt.false_target_idx):
             target, idx = stmt.true_target, stmt.true_target_idx
             invert = False
         else:
@@ -351,6 +355,7 @@ class StructurerBase(Analysis):
                     ailment.Expr.DirtyExpression,
                     ailment.Expr.MultiStatementExpression,
                     ailment.Expr.Load,
+                    ailment.Expr.Let,
                 )
             )
             effects.walk_expression(stmt.condition)
@@ -866,7 +871,7 @@ class StructurerBase(Analysis):
         )
 
     @staticmethod
-    def _first_block(node: BaseNode | ailment.Block) -> ailment.Block | None:
+    def _first_block(node: BaseNode | MultiNode | ailment.Block) -> ailment.Block | None:
         while isinstance(node, (SequenceNode, MultiNode)):
             if not node.nodes:
                 return None
