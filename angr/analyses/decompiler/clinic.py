@@ -43,7 +43,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
 from angr.analyses.s_liveness import SLivenessAnalysis
-from angr.analyses.s_reaching_definitions import SReachingDefinitions, VVarLocator
+from angr.analyses.s_reaching_definitions import SRDAView, SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
 from angr.analyses.stack_pointer_tracker import OffsetVal, Register, StackPointerTracker
 from angr.analyses.typehoon import Typehoon
@@ -77,6 +77,7 @@ from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.functions import Function
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.knowledge_plugins.key_definitions import atoms
+from angr.knowledge_plugins.key_definitions.constants import OP_BEFORE
 from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
 from angr.procedures.stubs.UnresolvableCallTarget import UnresolvableCallTarget
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
@@ -1326,6 +1327,8 @@ class Clinic(Analysis, Serializable):
         # jumps whose targets only became constant during simplification (e.g., MIPS `jr $t9` through the GOT) may be
         # tail jumps to other functions; turn them into calls before call sites are made
         self._replace_resolved_tail_jumps_with_calls(self._ail_graph)
+        # the function-level simplification may resolve more tail jumps. we keep the definitions of their arguments
+        preserve_vvar_ids = self._preserve_vvar_ids | self._unresolved_exit_jump_arg_vvar_ids(self._ail_graph)
 
         # Make call-sites again so we may identify variadic function arguments
         self._update_progress(50.0, text="Making callsites")
@@ -1347,6 +1350,7 @@ class Clinic(Analysis, Serializable):
             narrow_expressions=False,
             fold_callexprs_into_conditions=self._fold_callexprs_into_conditions,
             arg_vvars=self.arg_vvars,
+            preserve_vvar_ids=preserve_vvar_ids,
         )
 
         # Run simplification passes
@@ -1368,6 +1372,7 @@ class Clinic(Analysis, Serializable):
                 narrow_expressions=False,
                 fold_callexprs_into_conditions=self._fold_callexprs_into_conditions,
                 arg_vvars=self.arg_vvars,
+                preserve_vvar_ids=preserve_vvar_ids,
             )
 
         # tail jumps whose targets the function-level simplification resolved (e.g., through a GOT pointer set up in an
@@ -2409,6 +2414,38 @@ class Clinic(Analysis, Serializable):
                     ail_graph.add_edge(call_block, ret_block, type="fake_return")
 
         return ail_graph
+
+    def _unresolved_exit_jump_arg_vvar_ids(self, ail_graph: networkx.DiGraph) -> set[int]:
+        """
+        Find the virtual variables of argument registers that reach the unresolved jumps leaving the function. These
+        jumps may become tail calls once their targets are resolved.
+
+        :return: The IDs of the virtual variables.
+        """
+        blocks = [
+            block
+            for block in ail_graph
+            if ail_graph.out_degree[block] == 0
+            and block.statements
+            and isinstance(block.statements[-1], ailment.Stmt.Jump)
+            and not isinstance(block.statements[-1].target, ailment.Expr.Const)
+        ]
+        if not blocks:
+            return set()
+
+        cc = self.project.factory.cc()
+        reg_names = [*cc.ARG_REGS, *(cc.FP_ARG_REGS or [])]
+        regs = [self.project.arch.registers[name] for name in reg_names]
+        view = SRDAView(self._compute_reaching_definitions(use_callee_saved_regs_at_return=False))
+        vvar_ids = set()
+        for block in blocks:
+            for reg_offset, reg_size in regs:
+                vvar = view.get_reg_vvar_by_stmt(
+                    reg_offset, reg_size, block.addr, block.idx, len(block.statements) - 1, OP_BEFORE
+                )
+                if vvar is not None:
+                    vvar_ids.add(vvar.varid)
+        return vvar_ids
 
     def _replace_resolved_tail_jumps_with_calls(self, ail_graph: networkx.DiGraph) -> set[tuple[int, int | None]]:
         """
