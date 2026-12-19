@@ -46,6 +46,7 @@ from angr.utils.ail import is_phi_assignment
 from angr.utils.orderedset import OrderedSet
 from angr.utils.types import relink_typerefs, replace_pointer_pts_to, unpack_pointer
 
+from .data_symbols import DataSymbolTable
 from .spilling_vardict import USE_SPILLING_DVARS, SpillingVariableInternalDict
 from .variable_access import VariableAccess, VariableAccessSort
 
@@ -155,12 +156,17 @@ class VariableManagerInternal(Serializable):
 
         self.ret_val_size = None
 
+        # The data-object symbol tables from which global variables were created. Clear it after removing a global
+        # variable, because a symbol may no longer have a global variable.
+        self._data_symbol_tables: dict[bool, DataSymbolTable] = {}
+
     #
     # Serialization
     #
 
     def __setstate__(self, state):
         self.flavor = None
+        self._data_symbol_tables = {}
         self.__dict__.update(state)
 
     def __getstate__(self):
@@ -690,6 +696,7 @@ class VariableManagerInternal(Serializable):
             self._register_region.remove_variable(existing.reg_offsets[0], existing)
         elif isinstance(existing, SimMemoryVariable):
             self._global_region.remove_variable(existing.addr, existing)
+            self._data_symbol_tables.clear()
 
         # drop it from the phi bookkeeping: a variable defined by a phi statement is also a phi variable, and a stale
         # one left here would be unified again next to its replacement
@@ -726,6 +733,27 @@ class VariableManagerInternal(Serializable):
         region.set_variable(start, variable)
         self._variables.add(variable)
         self._variables_without_writes.add(variable)
+
+    def add_data_symbol_variables(self, table: DataSymbolTable, sized_only: bool = False) -> None:
+        """
+        Create a global variable for each data-object symbol whose address is not covered by any global variable. We
+        do not recreate a global variable that already exists, because we would lose the types that earlier
+        decompilations inferred for the global variable.
+
+        :param table:      The data-object symbols of the main object.
+        :param sized_only: True to skip symbols without sizes. False to create one-byte variables for them.
+        """
+        if self._data_symbol_tables.get(sized_only) is table:
+            return
+        for addr, size, name in table.symbols:
+            if not size and sized_only:
+                continue
+            if self.get_global_variables(addr):
+                continue
+            variable = SimMemoryVariable(addr, size or 1, name=name, ident=self.next_variable_ident("global"))
+            variable.renamed = True
+            self.set_variable("global", addr, variable)
+        self._data_symbol_tables[sized_only] = table
 
     def write_to(self, variable, offset, location, overwrite=False, atom=None):
         self._record_variable_access(
