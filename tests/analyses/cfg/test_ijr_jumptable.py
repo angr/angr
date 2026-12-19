@@ -38,6 +38,14 @@ class TestRustJumpTableResolver(unittest.TestCase):
         assert [(t.addr, len(t.entries)) for t in ij.jumptables] == [(0x549D00, 9)]
         assert sorted(set(ij.resolved_targets)) == [0x41A8F8, 0x41A920, 0x41A930, 0x41A958, 0x41A980, 0x41A9A8]
 
+    def test_table_starts_at_index_zero(self):
+        # avc_update_node has `cmp [rbp-4], 0; je` above `cmp [rbp-4], 0x20; ja`. The table starts at index 0
+        name = "x86_64/decbench/libselinux_O0_stripped.so"
+        cfg = _cfg(name, regions=[(0x40B48A, 0x40B88A)], function_starts=[0x40B48A], start_at_entry=False)
+        ij = cfg.indirect_jumps[0x40B4CC]
+        assert [(t.addr, len(t.entries)) for t in ij.jumptables] == [(0x42C1CC, 33)]
+        assert 0x40B57E in ij.resolved_targets
+
 
 if __name__ == "__main__":
     unittest.main()
