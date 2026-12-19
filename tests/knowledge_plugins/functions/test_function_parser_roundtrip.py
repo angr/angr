@@ -244,10 +244,6 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         assert not cmsg.graph_blob and cmsg.blocks and cmsg.graph.edges
         loaded = Function.parse_from_cmessage(cmsg, function_manager=fm, project=proj)
         _assert_graph_equal(self, func, loaded)
-        meta = Function.parse_from_cmessage(cmsg, function_manager=fm, project=proj, meta_only=True)
-        self.assertEqual(meta.block_addrs_set, func.block_addrs_set)
-        self.assertEqual(set(meta.retout_sites), set(func.retout_sites))
-        self.assertEqual(set(meta.ret_sites), set(func.ret_sites))
 
 
 if __name__ == "__main__":

@@ -1905,9 +1905,9 @@ class CFGBase(Analysis):
             to_remove |= self._remove_dummy_plt_stubs(self.kb.functions)
 
         # remove empty functions
-        for func_meta in self.kb.functions.values(meta_only=True):
-            if func_meta.startpoint is None:
-                to_remove.add(func_meta.addr)
+        for func in self.kb.functions.values():
+            if func.startpoint is None:
+                to_remove.add(func.addr)
                 continue
 
         for addr in to_remove:

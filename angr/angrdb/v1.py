@@ -170,28 +170,10 @@ class AngrDbV1:
                 raise ValueError(f"Unsupported CodeNodeKind {block.kind}")
 
     @staticmethod
-    def parse_function(cmsg, obj, project, meta_only: bool):
+    def parse_function(cmsg, obj, project):
         """
         Rebuild the graph of `obj` from the per-block / per-edge layout of `cmsg`.
         """
-        if meta_only:
-            for b in cmsg.blocks:
-                obj.register(True, AngrDbV1.node_from_block_cmsg(b, project), update_func_block_count=False)
-            if obj.startpoint is None:
-                obj.startpoint = (
-                    HookNode(cmsg.ea, 0, project.hooked_by(cmsg.ea))
-                    if project and project.is_hooked(cmsg.ea)
-                    else BlockNode(cmsg.ea, 1)
-                )  # the size is incorrect, but it should probably be fine?
-
-            for endpoint in cmsg.endpoints:
-                block = BlockNode(endpoint.ea, endpoint.size)
-                AngrDbV1.add_endpoint(obj, block, endpoint.type)
-
-            obj.meta_only = True  # can't be serialized again when evicted from the cache
-            obj._dirty = False
-            return obj
-
         # nodes
         blocks: dict[int, CodeNode] = {}
         for b in cmsg.blocks:
