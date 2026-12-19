@@ -5,6 +5,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os.path
+import re
 import unittest
 
 import networkx
@@ -68,6 +69,14 @@ class TestReturnDuplicatorInputGraph(unittest.TestCase):
         assert _InputGuardedReturnDuplicatorLow.runs
         for _, before, after in _InputGuardedReturnDuplicatorLow.runs:
             assert before == after
+        # the result of the pass is kept
+        assert not any(rejected for rejected, _, _ in _InputGuardedReturnDuplicatorLow.runs)
+
+        text = dec.codegen.text
+        assert text.count("switch (") == 2
+        goto_labels = set(re.findall(r"goto (LABEL_\w+);", text))
+        assert goto_labels
+        assert goto_labels <= set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
 
 
 if __name__ == "__main__":
