@@ -1655,7 +1655,7 @@ impl FunctionsBuilder {
                 let func = others.next().filter(|f| f.addr == p.addr).ok_or_else(|| {
                     PyValueError::new_err(format!("function {:#x} is expected", p.addr))
                 })?;
-                let block_count = match &func.graph {
+                let block_count = match func.checked_graph(py)? {
                     Some(g) => g.bind(py).borrow().local_count(),
                     None => 0,
                 };

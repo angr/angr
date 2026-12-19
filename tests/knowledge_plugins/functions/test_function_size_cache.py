@@ -54,6 +54,16 @@ class TestFunctionSizeCache(unittest.TestCase):
         assert fm.get_func_size(0x12345) is None
         assert fm.get_func_cyclomatic_complexity(0x12345) is None
 
+    def test_spilled_functions_without_cached_sizes(self):
+        fm = self._project(True).kb.functions
+        expected = _expected(fm)
+        fm.cache_limit = 2
+        for addr in fm:
+            fm._index.discard_size_info(addr)
+        # the sizes come from the stored graphs
+        _forbid_loads(fm)
+        assert _cached(fm) == expected
+
 
 if __name__ == "__main__":
     unittest.main()
