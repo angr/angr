@@ -3796,6 +3796,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             ins_len = None
             for i, stmt in enumerate(irsb.statements):
                 if isinstance(stmt, pyvex.IRStmt.Exit):
+                    if self._is_division_fault_exit(ins_addr, stmt):
+                        continue
                     if not self.project.arch.branch_delay_slot:
                         branch_ins_addr = ins_addr
                     elif last_ins_addr is None or (ins_len is not None and ins_len > ins_addr - last_ins_addr):
@@ -3817,6 +3819,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     ins_len = stmt.len
         else:
             for ins_addr, stmt_idx, exit_stmt in irsb.exit_statements:
+                if self._is_division_fault_exit(ins_addr, exit_stmt):
+                    continue
                 branch_ins_addr = ins_addr
                 if (
                     self.project.arch.branch_delay_slot
@@ -6957,6 +6961,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             and isinstance(exit_stmt.dst, pyvex.const.IRConst)
             and exit_stmt.dst.value == branch_ins_addr
             and exit_stmt.jumpkind == "Ijk_Boring"
+        )
+
+    def _is_division_fault_exit(self, ins_addr: int, exit_stmt: pyvex.stmt.Exit) -> bool:
+        """
+        Check if an exit is the division-by-zero exit that pyvex adds before an integer division. Its target is the
+        dividing instruction itself.
+        """
+        return exit_stmt.jumpkind == "Ijk_SigFPE_IntDiv" and exit_stmt.dst.value == get_real_address_if_arm(
+            self.project.arch, ins_addr
         )
 
     def _remove_jobs_by_source_node_addr(self, addr: int):
