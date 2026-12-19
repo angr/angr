@@ -36,7 +36,7 @@ from angr.code_location import ExternalCodeLocation
 from angr.codenode import BlockNode
 from angr.enums import Flavors
 from angr.errors import SimTranslationError
-from angr.go.sim_type import GoSimTypeSlice
+from angr.go.sim_type import GoSimTypeFunction, GoSimTypeInt, GoSimTypeInterface, GoSimTypeSlice, GoSimTypeString
 from angr.knowledge_plugins.functions import Function, PrototypeSource
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
 from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
@@ -2108,8 +2108,21 @@ class CallingConventionAnalysis(Analysis):
             node = succs[0] if vex.jumpkind == "Ijk_Boring" and len(succs) == 1 else None
         return False
 
-    def _passes_through_go_slice(self, cc: SimCC) -> bool:
-        """Can a declared slice argument reach a return in its original three registers?"""
+    @staticmethod
+    def _go_header_before_error(proto: GoSimTypeFunction) -> SimType | None:
+        """Return the header in (header, error), optionally preceded by an integer such as a rune."""
+        results = proto.results
+        if (
+            (len(results) == 2 or (len(results) == 3 and isinstance(results[0], GoSimTypeInt)))
+            and isinstance(results[-2], (GoSimTypeString, GoSimTypeSlice))
+            and isinstance(results[-1], GoSimTypeInterface)
+            and results[-1].go_name == "error"
+        ):
+            return results[-2]
+        return None
+
+    def _go_result_words(self, cc: SimCC) -> int | None:
+        """Refine a two-register C guess for a slice or a header returned alongside an error."""
         assert self._function is not None
         if (
             self._flavor not in (None, Flavors.DEFAULT_FLAVOR)
@@ -2117,19 +2130,63 @@ class CallingConventionAnalysis(Analysis):
             or self._function.returning is False
             or self._function.startpoint is None
         ):
-            return False
+            return None
 
         sigs = self.kb.go_signatures
         sigs.load_sources()
         proto = sigs.prototype(self._function.name) or sigs.prototype_at(self._function.addr)
-        if (
-            proto is None
-            or not proto.args
-            or not isinstance(proto.args[0], GoSimTypeSlice)
-            or proto.returnty != proto.args[0]
-        ):
-            return False
+        if proto is None:
+            return None
 
+        if isinstance(proto.returnty, GoSimTypeSlice):
+            if proto.args and proto.returnty == proto.args[0] and self._passes_through_go_slice(cc):
+                return 3
+            header = proto.returnty
+        else:
+            header = self._go_header_before_error(proto)
+            if header is None:
+                return None
+
+        # Widen both sides of a header update, including calls supplying the original slice.
+        # The declaration of a wrapper alone does not tell us which registers its callees define.
+        funcs = self.kb.functions
+        graph = funcs.callgraph
+        if self._function.addr not in graph:
+            return None
+
+        def signature(addr: int):
+            if not funcs.contains_addr(addr):
+                return None
+            return sigs.prototype(funcs.get_by_addr(addr).name) or sigs.prototype_at(addr)
+
+        def updates_header(addr: int) -> bool:
+            caller = signature(addr)
+            if caller is None or self._go_header_before_error(caller) != header:
+                return False
+            return any(
+                target != addr
+                and (callee := signature(target)) is not None
+                and header in callee.args
+                and self._go_header_before_error(callee) == header
+                for target in graph.successors(addr)
+            )
+
+        if not updates_header(self._function.addr) and not any(
+            updates_header(addr) for addr in graph.predecessors(self._function.addr)
+        ):
+            return None
+
+        # Count ABI locations, not bytes: a leading rune occupies a whole register.
+        loc = cc.return_val(proto.returnty)
+        if loc is not None:
+            regs = list(loc.get_footprint())
+            if regs and all(isinstance(r, SimRegArg) and r.reg_name in cc.ARG_REGS for r in regs):
+                return len(regs)
+        return None
+
+    def _passes_through_go_slice(self, cc: SimCC) -> bool:
+        """Can a declared slice argument reach a return in its original three registers?"""
+        assert self._function is not None and self._function.startpoint is not None
         # A path through a call needs evidence about that callee's results, even if the types match.
         offsets = {self.project.arch.registers[r][0] for r in cc.ARG_REGS[:3]}
         graph = self._function.graph
@@ -2391,14 +2448,14 @@ class CallingConventionAnalysis(Analysis):
                 return SimTypeInt()
             if 5 <= ret_val_size <= 8:
                 return SimTypeLongLong()
-            # Go strings and interfaces fit in two words. A slice also has a capacity in the third register,
-            # which the endpoint scan misses when the input slice passes through in the same registers.
+            # The scan sees at most the first two integer result registers. A Go slice or an error
+            # accompanying a string or slice can extend the result past that pair.
             if (self.project.is_rust_binary or self.project.is_go_binary) and 9 <= ret_val_size <= 16:
-                if self._passes_through_go_slice(cc):
-                    # The signature confirms this is a result even if callers ignore it. Pack the three words
+                if (words := self._go_result_words(cc)) is not None:
+                    # The signature confirms this is a result even if callers ignore it. Pack the words
                     # together so the call defines them all in pseudocode.
                     self._retval_incidental = False
-                    return SimTypeNum(3 * self.project.arch.bits, signed=False)
+                    return SimTypeNum(words * self.project.arch.bits, signed=False)
                 return SimTypeInt128()
 
         # If the CC has a real FP return register (not x87 stack) and the function

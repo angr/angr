@@ -229,12 +229,12 @@ class FactCollectorCallbacks:
             else _callee_proto(func, self._flavor)
         )
         assert isinstance(proto, SimTypeFunction) and proto.returnty is not None
-        # CCA expands a two-register guess to three words from the callee's Go slice signature. Only the two
+        # CCA may expand a two-register guess using the callee's Go result signature. Only the two
         # registers the scan saw are evidence about a caller that returns after this call. The result remains
         # inferred when the decompiler refines the prototype, including on a self-edge in a later CCA pass.
         if (
             isinstance(proto.returnty, SimTypeNum)
-            and proto.returnty.size == 3 * self._project.arch.bits
+            and proto.returnty.size > 2 * self._project.arch.bits
             and type(func.calling_convention) is GO_REGISTER_CC.get(self._project.arch.name)
             and func.uses_default_prototype_for(self._flavor)
             and not func.is_prototype_groundtruth_for(self._flavor)

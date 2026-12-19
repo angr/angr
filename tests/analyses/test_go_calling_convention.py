@@ -279,6 +279,48 @@ class TestGoCallingConventionRecovery(unittest.TestCase):
             assert f"{cap} = {result} >> 128;" in text, text
         assert re.search(rf"return CONCAT\({calls[0][1]}, CONCAT\(\w+, \w+\)\);", text), text
 
+    def test_header_and_error_results(self):
+        path = os.path.join(test_location, "aarch64", "go", "corpus", "age-v1.3.1-darwin-arm64")
+        flags, next_rune = 0x1000D8DB0, 0x1000DC5E0
+        environ, dedup_env, syscall_env = 0x100155780, 0x100155930, 0x1000A7060
+        proj, cfg = load_project_with_scoped_cfg(
+            path, flags, extra_func_addrs=[next_rune, environ, dedup_env, syscall_env], call_tree_depth=1
+        )
+
+        def decompile(addr: int) -> str:
+            dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[addr], cfg=cfg.model)
+            assert dec.codegen is not None
+            code = dec.codegen.text
+            assert code is not None
+            return code
+
+        # parsePerlFlags returns (string, error). On nextRune failure the leading rune
+        # shifts the two error words by one register relative to the caller's result.
+        text = decompile(flags)
+        rune = re.search(r"(\w+) = regexp/syntax\.nextRune\(", text)
+        assert rune is not None, text
+        returns = [line for line in text.splitlines() if "return CONCAT(" in line]
+        assert len(returns) == 8 and all(line.count("CONCAT(") == 3 for line in returns), text
+        assert any(f"{rune[1]} >> 192" in line and "CONCAT(0, 0)" in line for line in returns), text
+        assert f"{rune[1]} >> 0x100" in text, text
+
+        # environ returns ([]string, error). Both words of the error are selected
+        # together and the capacity comes from the third word of dedupEnvCase.
+        text = decompile(environ)
+        dedup = re.search(r"(\w+) = os/exec\.dedupEnvCase\(", text)
+        assert dedup is not None and "goto " not in text, text
+        ret = next(line for line in text.splitlines() if "return CONCAT(" in line)
+        assert ret.count("?") == 2 and ret.count("CONCAT(") == 4, text
+        assert all(f"{dedup[1]} >> {shift}" in ret for shift in ("128", "192", "0x100")), text
+
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, force=True, recover_variables=True)
+        for addr, words in ((flags, 4), (next_rune, 5), (environ, 5), (dedup_env, 5), (syscall_env, 3)):
+            func = proj.kb.functions[addr]
+            assert func.prototype is not None and func.calling_convention is not None
+            result = func.calling_convention.return_val(func.prototype.returnty)
+            assert isinstance(result, SimComboArg)
+            assert result.locations == [SimRegArg(f"x{i}", 8) for i in range(words)]
+
     def test_fibonacci_takes_one_integer_argument_in_rax(self):
         # main.fibonacci is `func fibonacci(n int) int`: one argument in rax, one result in rax
         start, end = 0x483540, 0x4835A4
