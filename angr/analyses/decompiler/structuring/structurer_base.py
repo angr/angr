@@ -155,11 +155,11 @@ class StructurerBase(Analysis):
         inner_addrs: set[int] = set()
 
         class _Walker(SequenceWalker):
-            def _handle(self, node, **kwargs):
+            def _visit(self, node, **kwargs):
                 # loop and condition nodes have no block of their own at their address
                 if isinstance(node, (BaseNode, ailment.Block)):
                     inner_addrs.add(node.addr)
-                return super()._handle(node, **kwargs)
+                return self.WALK
 
         def _find_gotos(block, **kwargs):
             if block.statements:
@@ -315,7 +315,7 @@ class StructurerBase(Analysis):
         :return:                    A processed SequenceNode.
         """
 
-        def _handle_Sequence(node: SequenceNode, **kwargs):
+        def _walk_Sequence(node: SequenceNode, **kwargs):
             if len(node.nodes) > 1:
                 for i in range(len(node.nodes) - 1):
                     this_node = node.nodes[i]
@@ -379,9 +379,9 @@ class StructurerBase(Analysis):
                                 **jump_stmt.tags,
                             )
 
-            return walker._handle_Sequence(node, **kwargs)
+            return (yield from walker._walk_Sequence(node, **kwargs))
 
-        def _handle_MultiNode(node: MultiNode, **kwargs):
+        def _walk_MultiNode(node: MultiNode, **kwargs):
             if len(node.nodes) > 1:
                 for i in range(len(node.nodes) - 1):
                     this_node = node.nodes[i]
@@ -445,11 +445,11 @@ class StructurerBase(Analysis):
                                 **jump_stmt.tags,
                             )
 
-            return walker._handle_MultiNode(node, **kwargs)
+            return (yield from walker._walk_MultiNode(node, **kwargs))
 
         handlers = {
-            SequenceNode: _handle_Sequence,
-            MultiNode: _handle_MultiNode,
+            SequenceNode: _walk_Sequence,
+            MultiNode: _walk_MultiNode,
         }
 
         walker = SequenceWalker(handlers=handlers)
