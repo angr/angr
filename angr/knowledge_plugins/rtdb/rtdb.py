@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import uuid
 import weakref
 from collections import defaultdict
@@ -126,6 +127,27 @@ class RuntimeDbForkCondom:
             self.rtdb = None
 
 
+class RuntimeDbTransaction:
+    """
+    A context manager of an LMDB transaction that tells its RuntimeDb when the transaction is closed.
+    """
+
+    __slots__ = ("_rtdb", "_txn")
+
+    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction):
+        self._rtdb = rtdb
+        self._txn = txn
+
+    def __enter__(self) -> lmdb.Transaction:
+        return self._txn.__enter__()
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return self._txn.__exit__(exc_type, exc_value, traceback)
+        finally:
+            self._rtdb._txn_closed()
+
+
 class RuntimeDb(KnowledgeBasePlugin):
     """
     External storage-backed database for angr knowledge base plugins.
@@ -141,6 +163,9 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._dbs: dict[str, Any] = {}
         self._condom = RuntimeDbForkCondom(self)
         self._pin_fd: int | None = None
+        # The number of transactions that begin_txn() has handed out and that are not closed yet
+        self._open_txns = 0
+        self._open_txns_lock = threading.Lock()
         _live_rtdbs[next(_rtdb_counter)] = self
 
     def __del__(self):
@@ -157,7 +182,16 @@ class RuntimeDb(KnowledgeBasePlugin):
         # Spilling dicts flush their data to memory before pickling, so dropping the
         # live LMDB state is safe: a fresh environment will be created lazily on next use.
         state = self.__dict__.copy()
-        for key in ("_lmdb_env", "_dbs", "_dbnames", "_condom", "_lmdb_path", "_pin_fd"):
+        for key in (
+            "_lmdb_env",
+            "_dbs",
+            "_dbnames",
+            "_condom",
+            "_lmdb_path",
+            "_pin_fd",
+            "_open_txns",
+            "_open_txns_lock",
+        ):
             state.pop(key, None)
         return state
 
@@ -169,6 +203,8 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._dbnames = defaultdict(int)
         self._condom = RuntimeDbForkCondom(self)
         self._pin_fd = None
+        self._open_txns = 0
+        self._open_txns_lock = threading.Lock()
         _live_rtdbs[next(_rtdb_counter)] = self
 
     def _init_lmdb(self):
@@ -419,16 +455,46 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._dbs[db_name] = db
         return db_name
 
-    def begin_txn(self, db_name: str, write: bool = False):
-        db = self._dbs[db_name]
+    def begin_txn(self, db_name: str, write: bool = False) -> RuntimeDbTransaction:
+        """
+        Begin an LMDB transaction on a database. Use the result in a `with` statement, which yields the
+        lmdb.Transaction and closes it at the end.
+        """
         assert self._lmdb_env is not None
-        return self._lmdb_env.begin(db=db, write=write)
+        with self._open_txns_lock:
+            self._open_txns += 1
+        try:
+            # a write transaction can wait for the writer of another thread, so we begin outside the lock
+            txn = self._lmdb_env.begin(db=self._dbs[db_name], write=write)
+        except BaseException:
+            self._txn_closed()
+            raise
+        return RuntimeDbTransaction(self, txn)
+
+    def _txn_closed(self) -> None:
+        with self._open_txns_lock:
+            self._open_txns -= 1
+
+    def release_mapped_pages(self) -> bool:
+        """
+        Map the LMDB file again, so that the pages that were read through the old map no longer count as resident
+        memory of this process. We only map the file again when no transaction of begin_txn() is open, because an
+        open transaction reads through the old map.
+
+        :return: True if the LMDB file was mapped again. False otherwise.
+        """
+        with self._open_txns_lock:
+            if self._lmdb_env is None or self._open_txns != 0:
+                return False
+            self._lmdb_env.set_mapsize(self._lmdb_mapsize)
+            self.reopen_lmdb_databases()
+        return True
 
     def drop_db(self, db_name: str) -> None:
         db = self._dbs[db_name]
         if self._lmdb_env is None:
             return
-        with self._lmdb_env.begin(write=True) as txn:
+        with self.begin_txn(db_name, write=True) as txn:
             txn.drop(db)
         del self._dbs[db_name]
 

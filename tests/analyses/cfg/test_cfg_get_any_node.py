@@ -22,7 +22,11 @@ class TestCfgGetAnyNode(unittest.TestCase):
     def test_unavailable_exact_record(self):
         model = CFGModel("CFGFast")
         model.add_node(0, CFGNode(0, 4, model))
-        with patch.object(type(model.graph), "get_node_by_key", side_effect=KeyError):
+        # the two lookups of the store that create a node view
+        with (
+            patch.object(type(model.graph), "get_node_by_key", side_effect=KeyError),
+            patch.object(type(model.graph), "_node_of_id", side_effect=KeyError),
+        ):
             assert model.get_any_node(0, force_fastpath=True) is None
             assert model.get_any_node(0, is_syscall=False) is None
 

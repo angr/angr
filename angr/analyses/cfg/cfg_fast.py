@@ -6,11 +6,8 @@ import itertools
 import logging
 import math
 import re
-import string
 import time
-from collections import OrderedDict, defaultdict
-from collections.abc import Iterator
-from enum import Enum, unique
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import capstone
@@ -18,20 +15,24 @@ import cle
 import networkx
 import pyvex
 from archinfo import Endness
-from archinfo.arch_arm import get_real_address_if_arm, is_arm_arch
-from archinfo.arch_soot import SootAddressDescriptor
-from cle.address_translator import AT
+from archinfo.arch_arm import ArchARM, get_real_address_if_arm, is_arm_arch
+from pyvex.lifting.libvex import LibVEXLifter, _libvex_lock
+from pyvex.lifting.lift_function import lifters as pyvex_lifters
+from pyvex.lifting.lift_function import postprocessors as pyvex_postprocessors
 from sortedcontainers import SortedDict
 
 import angr
 from angr import claripy
 from angr import sim_options as o
-from angr.analyses.analysis import AnalysesHub
+from angr.analyses.analysis import GIL_RELEASE_INTERVAL, AnalysesHub
 from angr.analyses.forward_analysis import ForwardAnalysis
 from angr.codenode import FuncNode, HookNode
+from angr.engines.vex.lifter import VEXLifter
 from angr.errors import (
     AngrCFGError,
+    AngrDelayJobNotice,
     AngrSkipJobNotice,
+    AngrUnsupportedSyscallError,
     SimEngineError,
     SimIRSBNoDecodeError,
     SimMemoryError,
@@ -47,10 +48,41 @@ from angr.knowledge_plugins.cfg import (
     MemoryDataSort,
 )
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
+from angr.knowledge_plugins.functions.function import Function
+from angr.knowledge_plugins.functions.recovery import NodeSpec, RecoveryFunctionManager, node_spec
 from angr.knowledge_plugins.xrefs import XRef, XRefType
 from angr.misc.ux import once
+from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib import SegmentList
-from angr.simos import SimWindows
+from angr.rustylib.cfb import CfbStore
+from angr.rustylib.cfg_block import (
+    RUN_DEFERRED_IJR_STAGE,
+    RUN_EH_PARSE_STAGE,
+    RUN_FRONT_JOB,
+    RUN_IJR_STAGE,
+    RUN_QUEUE_EMPTY,
+    RUN_SEED_STAGE,
+    RUN_SLICE_END,
+    AbortFlag,
+    BlockScanner,
+)
+from angr.rustylib.cfg_funcs import FunctionsBuilder
+from angr.rustylib.cfg_jobs import (
+    CFGJob,
+    CFGJobType,
+    FunctionCallEdge,
+    FunctionFakeRetEdge,
+    FunctionReturnEdge,
+    FunctionTransitionEdge,
+    ScanState,
+)
+from angr.rustylib.cfg_normalize import normalize_cfg_graph
+from angr.rustylib.cfg_post import OverlapScan, release_freed_heap, x86_alignment_verdicts
+from angr.rustylib.cfg_returning import ReturningAnalyzer
+from angr.rustylib.cfg_scan import LinearSweepState, func_addrs_from_prologues
+from angr.rustylib.function_graph import FunctionGraph, NodeKind
+from angr.rustylib.vexlift import LiftSummary, VexLifter, deregister_all_readonly_regions, register_readonly_region
+from angr.simos import SimOS, SimUserland, SimWindows
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.funcid import (
     is_function_likely_security_init_cookie,
@@ -61,12 +93,15 @@ from angr.utils.funcid import (
 )
 from angr.utils.go_runtime import find_go_runtime_functions, has_go_hint
 from angr.utils.ins_addr_list import InsAddrList
-from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
 
 from .cfg_arch_options import CFGArchOptions
 from .cfg_base import CFGBase
-from .go_prologue import find_go_stack_check_preambles, go_preamble_supported
 from .indirect_jump_resolvers.jumptable import JumpTableResolver
+from .indirect_jump_resolvers.rust import ALL_KINDS as RUST_IJR_KINDS
+from .indirect_jump_resolvers.rust import build_chain as build_ijr_chain
+from .indirect_jump_resolvers.rust import build_fcp_service as build_ijr_fcp_service
+from .loader_snapshot import build_loader_snapshot, object_index
 from .meta_structs import get_data_regions_from_meta_regions, get_pointer_array_hints
 from .pe_msvc_eh_structs import (
     FUNCINFO_SIZE,
@@ -80,16 +115,19 @@ from .pe_msvc_eh_structs import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from angr.block import Block
     from angr.engines.pcode.lifter import IRSB as PcodeIRSB
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
     from angr.knowledge_plugins.cfg.types import CFGNODE_K
-    from angr.knowledge_plugins.functions import Function
 
 
 VEX_IRSB_MAX_SIZE = 400
 # the minimum interval (in seconds) between two consecutive progress notifications
 PROGRESS_NOTIFY_INTERVAL = 0.05
+# under low_priority, how long one call into the Rust per-block scan may hold the GIL
+RUST_SCAN_BUDGET_NS = int(GIL_RELEASE_INTERVAL * 1e9)
 
 # block bytes of known variants of MSVC's AMD64 __alloca_probe (__chkstk)
 AMD64_ALLOCA_PROBE_BLOCK_BYTES = [
@@ -111,13 +149,6 @@ AMD64_ALLOCA_PROBE_BLOCK_BYTES = [
 
 
 l = logging.getLogger(name=__name__)
-
-
-class ContinueScanningNotification(RuntimeError):
-    """
-    A notification raised by _next_code_addr_core() to indicate no code address is found and _next_code_addr_core()
-    should be invoked again.
-    """
 
 
 class ARMDecodingMode:
@@ -146,206 +177,6 @@ class DecodingAssumption:
         if self.data_segs is None:
             self.data_segs = set()
         self.data_segs.add((addr, size))
-
-
-class FunctionReturn:
-    """
-    FunctionReturn describes a function call in a specific location and its return location. Hashable and equatable
-    """
-
-    __slots__ = (
-        "call_site_addr",
-        "callee_func_addr",
-        "caller_func_addr",
-        "return_to",
-    )
-
-    def __init__(self, callee_func_addr, caller_func_addr, call_site_addr, return_to):
-        self.callee_func_addr = callee_func_addr
-        self.caller_func_addr = caller_func_addr
-        self.call_site_addr = call_site_addr
-        self.return_to = return_to
-
-    def __eq__(self, other):
-        """
-        Comparison
-
-        :param FunctionReturn other: The other object
-        :return: True if equal, False otherwise
-        """
-        return (
-            self.callee_func_addr == other.callee_func_addr
-            and self.caller_func_addr == other.caller_func_addr
-            and self.call_site_addr == other.call_site_addr
-            and self.return_to == other.return_to
-        )
-
-    def __hash__(self):
-        return hash((self.callee_func_addr, self.caller_func_addr, self.call_site_addr, self.return_to))
-
-
-class PendingJobs:
-    """
-    A collection of pending jobs during CFG recovery.
-    """
-
-    def __init__(self, kb, deregister_job_callback):
-        self._jobs = OrderedDict()  # A mapping between function addresses and lists of pending jobs
-        self._kb = kb
-        self._deregister_job_callback = deregister_job_callback
-
-        self._returning_functions = set()
-        self._updated_functions = set()  # Addresses of functions whose returning status have changed between two
-        # consecutive calls to cleanup().
-        self._job_count = 0
-
-    @property
-    def _functions(self):
-        return self._kb.functions
-
-    def __len__(self):
-        return self._job_count
-
-    def __bool__(self):
-        return self._job_count > 0
-
-    __nonzero__ = __bool__
-
-    def _pop_job(self, func_addr: int | None):
-        jobs = self._jobs[func_addr]
-        j = jobs.pop(-1)
-        if not jobs:
-            del self._jobs[func_addr]
-        self._job_count -= 1
-        return j
-
-    def add_job(self, job):
-        func_addr = job.returning_source
-        if func_addr not in self._jobs:
-            self._jobs[func_addr] = []
-        self._jobs[func_addr].append(job)
-        self._job_count += 1
-
-    def all_jobs(self):
-        """
-        Iterate over all pending jobs.
-
-        :return: An iterator over all pending CFGJob instances.
-        """
-        for jobs in self._jobs.values():
-            yield from jobs
-
-    def pop_job(self, returning=True):
-        """
-        Pop a job from the pending jobs list.
-
-        When returning == True, we prioritize the jobs whose functions are known to be returning (function.returning is
-        True). As an optimization, we are sorting the pending jobs list according to job.function.returning.
-
-        :param bool returning: Only pop a pending job if the corresponding function returns.
-        :return: A pending job if we can find one, or None if we cannot find any that satisfies the requirement.
-        :rtype: angr.analyses.cfg.cfg_fast.CFGJob
-        """
-
-        if not self:
-            return None
-
-        if not returning:
-            if None in self._jobs:
-                # return sites for indirect calls are all put under the None key. in the majority of cases, indirect
-                # calls are returning.
-                return self._pop_job(None)
-            return self._pop_job(next(reversed(self._jobs.keys())))
-
-        # Prioritize returning functions
-        for func_addr in reversed(self._jobs):
-            if func_addr not in self._returning_functions:
-                continue
-            return self._pop_job(func_addr)
-
-        return None
-
-    def cleanup(self):
-        """
-        Remove those pending exits if:
-        a) they are the return exits of non-returning SimProcedures
-        b) they are the return exits of non-returning syscalls
-        b) they are the return exits of non-returning functions
-
-        :return: None
-        """
-
-        pending_exits_to_remove = defaultdict(list)
-
-        for func_addr in self._updated_functions:
-            if func_addr not in self._jobs:
-                continue
-            jobs = self._jobs[func_addr]
-            for i, pe in enumerate(jobs):
-                if pe.returning_source is None:
-                    # The original call failed. This pending exit must be followed.
-                    continue
-
-                func = self._functions.function(pe.returning_source)
-                if func is None:
-                    # Why does it happen?
-                    l.warning(
-                        "An expected function at %s is not found. Please report it to Fish.",
-                        pe.returning_source if pe.returning_source is not None else "None",
-                    )
-                    continue
-
-                if func.returning is False:
-                    # Oops, it's not returning
-                    # Remove this pending exit
-                    pending_exits_to_remove[pe.returning_source].append(i)
-
-        for func_addr, indices in pending_exits_to_remove.items():
-            jobs = self._jobs[func_addr]
-            for index in reversed(indices):
-                job = jobs[index]
-                self._deregister_job_callback(job.func_addr, job)
-                del jobs[index]
-                self._job_count -= 1
-            if not jobs:
-                del self._jobs[func_addr]
-
-        self.clear_updated_functions()
-
-    def add_returning_function(self, func_addr):
-        """
-        Mark a function as returning.
-
-        :param int func_addr: Address of the function that returns.
-        :return:              None
-        """
-
-        self._returning_functions.add(func_addr)
-        self._updated_functions.add(func_addr)
-
-    def add_nonreturning_function(self, func_addr):
-        """
-        Mark a function as not returning.
-
-        :param int func_addr:   Address of the function that does not return.
-        :return:                None
-        """
-
-        self._updated_functions.add(func_addr)
-
-    def clear_updated_functions(self):
-        """
-        Clear the updated_functions set.
-
-        :return:    None
-        """
-
-        self._updated_functions.clear()
-
-
-#
-# Descriptors of edges in individual function graphs
-#
 
 
 class ResumeJob(NamedTuple):
@@ -385,262 +216,6 @@ class CFGResumeState:
         self.indirect_jumps: list[IndirectJump] = indirect_jumps if indirect_jumps is not None else []
 
 
-class FunctionEdge:
-    """
-    Describes an edge in functions' transition graphs. Base class for all types of edges.
-    """
-
-    __slots__ = (
-        "ins_addr",
-        "src_func_addr",
-        "stmt_idx",
-    )
-
-    def apply(self, cfg):
-        raise NotImplementedError
-
-
-class FunctionTransitionEdge(FunctionEdge):
-    """
-    Describes a transition edge in functions' transition graphs.
-    """
-
-    __slots__ = (
-        "dst_addr",
-        "dst_func_addr",
-        "is_exception",
-        "src_node",
-        "to_outside",
-    )
-
-    def __init__(
-        self,
-        src_node,
-        dst_addr,
-        src_func_addr,
-        to_outside=False,
-        dst_func_addr=None,
-        stmt_idx=None,
-        ins_addr=None,
-        is_exception=False,
-    ):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.src_func_addr = src_func_addr
-        self.to_outside = to_outside
-        self.dst_func_addr = dst_func_addr
-        self.stmt_idx = stmt_idx
-        self.ins_addr = ins_addr
-        self.is_exception = is_exception
-
-    def apply(self, cfg):
-        to_outside = self.to_outside
-        if not to_outside:
-            # is it jumping to outside? Maybe we are seeing more functions now.
-            dst_node = cfg.model.get_any_node(self.dst_addr, force_fastpath=True)
-            if dst_node is not None and dst_node.function_address != self.src_func_addr:
-                to_outside = True
-        return cfg._function_add_transition_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            to_outside=to_outside,
-            dst_func_addr=self.dst_func_addr,
-            stmt_idx=self.stmt_idx,
-            ins_addr=self.ins_addr,
-            is_exception=self.is_exception,
-        )
-
-
-class FunctionCallEdge(FunctionEdge):
-    """
-    Describes a call edge in functions' transition graphs.
-    """
-
-    __slots__ = ("dst_addr", "ret_addr", "src_node", "syscall")
-
-    def __init__(self, src_node, dst_addr, ret_addr, src_func_addr, syscall=False, stmt_idx=None, ins_addr=None):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.ret_addr = ret_addr
-        self.src_func_addr = src_func_addr
-        self.syscall = syscall
-        self.stmt_idx = stmt_idx
-        self.ins_addr = ins_addr
-
-    def apply(self, cfg):
-        return cfg._function_add_call_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            syscall=self.syscall,
-            stmt_idx=self.stmt_idx,
-            ins_addr=self.ins_addr,
-        )
-
-
-class FunctionFakeRetEdge(FunctionEdge):
-    """
-    Describes a FakeReturn (also called fall-through) edge in functions' transition graphs.
-    """
-
-    __slots__ = ("confirmed", "dst_addr", "src_node")
-
-    def __init__(self, src_node, dst_addr, src_func_addr, confirmed=None):
-        self.src_node = src_node
-        self.dst_addr = dst_addr
-        self.src_func_addr = src_func_addr
-        self.confirmed = confirmed
-
-    def apply(self, cfg):
-        return cfg._function_add_fakeret_edge(
-            self.dst_addr,
-            self.src_node,
-            self.src_func_addr,
-            confirmed=self.confirmed,
-        )
-
-
-class FunctionReturnEdge(FunctionEdge):
-    """
-    Describes a return (from a function call or a syscall) edge in functions' transition graphs.
-    """
-
-    __slots__ = ("dst_func_addr", "ret_from_addr", "ret_to_addr")
-
-    def __init__(self, ret_from_addr, ret_to_addr, dst_func_addr):
-        self.ret_from_addr = ret_from_addr
-        self.ret_to_addr = ret_to_addr
-        self.dst_func_addr = dst_func_addr
-
-    def apply(self, cfg):
-        return cfg._function_add_return_edge(self.ret_from_addr, self.ret_to_addr, self.dst_func_addr)
-
-
-#
-# CFGJob
-#
-
-
-@unique
-class CFGJobType(Enum):
-    """
-    Defines the type of work of a CFGJob
-    """
-
-    NORMAL = 0
-    FUNCTION_PROLOGUE = 1
-    COMPLETE_SCANNING = 2
-    IFUNC_HINTS = 3
-    DATAREF_HINTS = 4
-    EH_FRAME_HINTS = 5
-
-
-class CFGJob:
-    """
-    Defines a job to work on during the CFG recovery
-    """
-
-    __slots__ = (
-        "_func_edges",
-        "addr",
-        "func_addr",
-        "gp",
-        "job_type",
-        "jumpkind",
-        "last_addr",
-        "ret_target",
-        "returning_source",
-        "src_ins_addr",
-        "src_node",
-        "src_stmt_idx",
-        "syscall",
-    )
-
-    def __init__(
-        self,
-        addr: int,
-        func_addr: int,
-        jumpkind: str,
-        ret_target: int | None = None,
-        last_addr: int | None = None,
-        src_node: CFGNode | None = None,
-        src_ins_addr: int | None = None,
-        src_stmt_idx: int | None = None,
-        returning_source=None,
-        syscall: bool = False,
-        func_edges: list | None = None,
-        job_type: CFGJobType = CFGJobType.NORMAL,
-        gp: int | None = None,
-    ):
-        self.addr = addr
-        self.func_addr = func_addr
-        self.jumpkind = jumpkind
-        self.ret_target = ret_target
-        self.last_addr = last_addr
-        self.src_node = src_node
-        self.src_ins_addr = src_ins_addr
-        self.src_stmt_idx = src_stmt_idx
-        self.returning_source = returning_source
-        self.syscall = syscall
-        self.job_type = job_type
-        self.gp = gp  # Used in MIPS32/MIPS64. Value of the gp register in the caller function. Only set at call sites.
-
-        self._func_edges = func_edges
-
-    def add_function_edge(self, edge):
-        if self._func_edges is None:
-            self._func_edges = []
-        self._func_edges.append(edge)
-
-    def apply_function_edges(self, cfg, clear=False):
-        if not self._func_edges:
-            return
-        for edge in self._func_edges:
-            edge.apply(cfg)
-        if clear:
-            self._func_edges = None
-
-    def __repr__(self):
-        if isinstance(self.addr, SootAddressDescriptor):
-            return f"<CFGJob {self.addr}>"
-        return "<CFGJob{} {:#08x} @ func {:#08x}>".format(" syscall" if self.syscall else "", self.addr, self.func_addr)
-
-    def __eq__(self, other):
-        return (
-            self.addr == other.addr
-            and self.func_addr == other.func_addr
-            and self.jumpkind == other.jumpkind
-            and self.ret_target == other.ret_target
-            and self.last_addr == other.last_addr
-            and self.src_node == other.src_node
-            and self.src_stmt_idx == other.src_stmt_idx
-            and self.src_ins_addr == other.src_ins_addr
-            and self.returning_source == other.returning_source
-            and self.syscall == other.syscall
-            and self.job_type == other.job_type
-            and self.gp == other.gp
-        )
-
-    def __hash__(self):
-        return hash(
-            (
-                self.addr,
-                self.func_addr,
-                self.jumpkind,
-                self.ret_target,
-                self.last_addr,
-                self.src_node,
-                self.src_stmt_idx,
-                self.src_ins_addr,
-                self.returning_source,
-                self.syscall,
-                self.job_type,
-                self.gp,
-            )
-        )
-
-
 class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase):  # pylint: disable=abstract-method
     """
     We find functions inside the given binary, and build a control-flow graph in very fast manners: instead of
@@ -671,8 +246,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     # TODO: Move arch_options to CFGBase, and add those logic to CFGEmulated as well.
 
-    PROLOGUE_SCAN_PADDING = 64
-    PRINTABLES = string.printable.replace("\x0b", "").replace("\x0c", "").encode()
     SPECIAL_THUNKS = {
         "AMD64": {
             bytes.fromhex("E807000000F3900FAEE8EBF9488D642408C3"): ("ret",),
@@ -682,6 +255,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     tag = "CFGFast"
     addr_type = "int"
+
+    # return freed heap memory to the operating system when the analysis ends (glibc only)
+    _trim_heap_after_analysis = True
+    # The resolver kinds that the Rust resolver chain runs. Every other resolver runs in Python.
+    _rust_ijr_kinds: frozenset[str] = RUST_IJR_KINDS
+    # The architectures on which the Rust JumpTableResolver resolves jump tables.
+    # On every architecture, the Rust JumpTableResolver answers a jump as unresolved when the jump target is a
+    # register, a field load, or a table with a non-constant base. The Python resolver gets all other jumps.
+    _rust_jt_arches: frozenset[str] = frozenset({"AMD64", "X86", "ARMEL", "ARMHF", "ARMCortexM", "AARCH64", "MIPS32"})
 
     def __init__(
         self,
@@ -1008,9 +590,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._data_type_guessing_handlers = [] if data_type_guessing_handlers is None else data_type_guessing_handlers
 
         self._cfb = cfb
+        # the CFBlanket's lift profile id per const_prop value (see _cfb_profile)
+        self._cfb_profiles: dict[bool, int] = {}
 
         # mapping to all known thunks
         self._known_thunks = {}
+        # their addresses: the extra_stop_points of every lift, shared by the lifted Blocks
+        self._known_thunk_addrs: set[int] = set()
 
         # Go runtime functions that never return, that return through gogo without a ret, and the stack-growth
         # stubs, each mapped to the evidence that identified them
@@ -1021,12 +607,30 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # when True, jump/call targets loaded from registered read-only regions (e.g. PE IAT slots) are
         # constant-folded at lift time and consumed in _create_jobs without invoking indirect jump resolvers
         self._fold_ro_const_loads = False
+        # direct libVEX lifting (angr.rustylib.vexlift); None means every block takes the Python lifting path
+        self._rust_lifter: VexLifter | None = None
+        self._lift_stats: defaultdict[str, int] = defaultdict(int)
 
         self._initial_state = None
-        self._next_addr: int | None = None
 
         # Create the segment list
         self._seg_list = SegmentList()
+
+        # loader snapshot and the linear-sweep state (Rust)
+        self._loader_snapshot = build_loader_snapshot(self.project.loader, self.project.arch, [self._binary])
+        self._binary_object_idx = object_index(self.project.loader, self._binary, [self._binary])
+        check_xfg = self.project.arch.name in {"X86", "AMD64"} and not (
+            self.project.simos is not None and self.project.simos.name == "Linux"
+        )
+        self._sweep_state = LinearSweepState(
+            self._loader_snapshot,
+            list(self._regions.items()),
+            list(self._exec_mem_regions),
+            self._nodecode_window_size,
+            self._nodecode_threshold,
+            self._nodecode_step,
+            check_xfg,
+        )
 
         self._read_addr_to_run = defaultdict(list)
         self._write_addr_to_run = defaultdict(list)
@@ -1074,9 +678,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         #
         # Variables used during analysis
         #
+        self._scan_state: ScanState | None = None
+        # ScanState.take_completed filter mode; None selects CFGBase._make_completed_functions
+        self._completed_filter: int | None = None
+        self._returning_analyzer: ReturningAnalyzer | None = None
+        self._returning_manager: RecoveryFunctionManager | None = None
+        self._block_scanner: BlockScanner | None = None
+        # Addresses of the memory data that the Rust block scan recorded and that are not in
+        # `_new_memory_data_addrs` yet
+        self._scanned_memory_data_addrs: list[int] = []
+        self._block_scan_stats: dict[str, int] = {}
+        self._ijr_stats: dict[str, int] = {}
         self._pending_jobs = None  # type: ignore
         self._traced_addresses = None  # type: ignore
-        self._function_returns: defaultdict[int, set] = None  # type: ignore
+        self._function_returns = None  # type: ignore
         self._function_exits = None  # type: ignore
         self._gp_value: int | None = None
         self._ro_region_cdata_cache: list | None = None
@@ -1091,15 +706,52 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # self._graph = None
 
         # Start working!
-        self._analyze()
+        try:
+            self._analyze()
+        except BaseException:
+            self._uninstall_recovery_functions()
+            raise
+        finally:
+            # the snapshot pins the loader's backer buffers; it is analysis-time only
+            self._loader_snapshot = None
+            self._sweep_state: LinearSweepState | None = None
 
     def __getstate__(self):
+        self._drain_new_memory_data_addrs()
         d = dict(self.__dict__)
         d["_progress_callback"] = None
+        d["_rust_lifter"] = None
+        d["_loader_snapshot"] = None
+        d["_sweep_state"] = None
+        if self._scan_state is not None:
+            d["_scan_state"] = d["_pending_jobs"] = d["_traced_addresses"] = d["_function_returns"] = None
+            d["_completed_functions"] = set(self._completed_functions)
+        d["_block_scanner"] = None
+        d["_ijr_chain"] = d["_ijr_fcp"] = None
+        d["_returning_analyzer"] = d["_returning_manager"] = None
         return d
 
     def __setstate__(self, d):
+        d = dict(d)
+        # a pickle from before _abort_flag has the flag under the name of the property
+        should_abort = d.pop("_should_abort", None)
         self.__dict__.update(d)
+        if should_abort is not None:
+            self._should_abort = should_abort
+
+    @property
+    def _should_abort(self) -> bool:
+        return self._abort_flag.get()
+
+    @_should_abort.setter
+    def _should_abort(self, value: bool) -> None:
+        # ForwardAnalysis.__init__ assigns the flag before this class can create it
+        flag: AbortFlag | None = self.__dict__.get("_abort_flag")
+        if flag is None:
+            # the Rust block scan reads the flag before every job
+            self._abort_flag = AbortFlag(bool(value))
+        else:
+            flag.set(bool(value))
 
     #
     # Utils
@@ -1209,61 +861,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     # Methods for scanning the entire image
 
-    def _next_unscanned_addr(self, alignment=None):
-        """
-        Find the next address that we haven't processed
-
-        :param alignment: Assures the address returns must be aligned by this number
-        :return: An address to process next, or None if all addresses have been processed
-        """
-
-        # TODO: Take care of those functions that are already generated
-        if self._next_addr is None:
-            self._next_addr = curr_addr = self._get_min_addr()
-        else:
-            curr_addr = self._next_addr + 1
-
-        if not self._inside_regions(curr_addr):
-            curr_addr = self._next_address_in_regions(curr_addr)
-
-        if curr_addr is None:
-            l.debug("All addresses within memory regions have been scanned.")
-            return None
-
-        if self._seg_list.has_blocks:
-            curr_addr = self._seg_list.next_free_pos(curr_addr)
-
-        if alignment is not None and curr_addr % alignment > 0:
-            curr_addr = curr_addr - (curr_addr % alignment) + alignment
-
-        # Make sure curr_addr exists in binary
-        accepted = False
-        for start, end in self._regions.items():
-            if start <= curr_addr < end:
-                # accept
-                accepted = True
-                break
-            if curr_addr < start:
-                # accept, but we are skipping the gap
-                accepted = True
-                curr_addr = start
-                break
-
-        if not accepted:
-            # No memory available!
-            return None
-
-        self._next_addr = curr_addr
-        if self._inside_regions(curr_addr):
-            l.debug("Returning a new recon address: %#x", curr_addr)
-            return curr_addr
-
-        l.debug("%#x is beyond the ending point. Returning None.", curr_addr)
-        return None
-
     def _update_unscanned_addr(self, new_addr: int):
-        if self._next_addr is not None and self._next_addr >= new_addr:
-            self._next_addr = new_addr - 1
+        self._sweep_state.update_unscanned_addr(new_addr)
 
     def _load_a_byte_as_int(self, addr):
         if self._base_state is not None:
@@ -1274,143 +873,19 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 l.debug("Address %#x is not concretizable!", addr)
                 return None
         else:
-            val = self._fast_memory_load_byte(addr)
+            val = self._loader_snapshot.load_byte(addr)
             if val is None:
                 return None
         return val
 
-    def _scan_for_printable_strings(
-        self, start_addr: int, min_length_nullterminated: int = 3, min_length_non_nullterminated: int = 13
-    ) -> int:
-        """
-        This method finds both zero-terminated strings and non-zero terminated strings. In the case of zero-terminated
-        strings, the returned stirng length will include the ending null byte.
-        """
-
-        addr = start_addr
-        sz = []
-        is_sz = True
-
-        # Get data until we meet a null-byte
-        region_end = None
-        while True:
-            if region_end is None or addr >= region_end:
-                inside_region, region_end = self._inside_regions_and_region_end(addr)
-            else:
-                inside_region = addr < region_end
-            if not inside_region:
-                break
-
-            # l.debug("Searching address %x", addr)
-            val = self._load_a_byte_as_int(addr)
-            if val is None:
-                break
-            if val == 0:
-                break
-            if val not in self.PRINTABLES:
-                is_sz = False
-                break
-            sz.append(val)
-            addr += 1
-
-        if sz and len(sz) >= min(min_length_nullterminated, min_length_non_nullterminated):
-            # avoid commonly seen ambiguous cases
-            if is_arm_arch(self.project.arch):
-                # little endian
-                sz_bytes = bytes(sz)
-                if self.project.arch.memory_endness == Endness.LE and b"\x70\x47" in sz_bytes:  # bx lr
-                    return sz_bytes.find(b"\x70\x47")
-                if self.project.arch.memory_endness == Endness.BE and b"\x47\x70" in sz_bytes:  # bx lr
-                    return sz_bytes.find(b"\x47\x70")
-            if is_sz and len(sz) >= min_length_nullterminated:
-                return len(sz) + 1
-            if not is_sz and len(sz) >= min_length_non_nullterminated:
-                return len(sz)
-
-        # no string is found
-        return 0
-
-    def _scan_for_printable_widestrings(
-        self, start_addr: int, min_length_nullterminated: int = 3, min_length_non_nullterminated: int = 9
-    ) -> int:
-        addr = start_addr
-        sz = []
-        is_sz = True
-
-        # Get data until we meet two null bytes
-        region_end = None
-        while True:
-            if region_end is None or addr >= region_end:
-                inside_region, region_end = self._inside_regions_and_region_end(addr)
-            else:
-                inside_region = addr < region_end
-            if not inside_region:
-                break
-
-            # l.debug("Searching address %x", addr)
-            val0 = self._load_a_byte_as_int(addr)
-            if val0 is None:
-                break
-            val1 = self._load_a_byte_as_int(addr + 1)
-            if val1 is None:
-                break
-            if val0 == 0 and val1 == 0:
-                break
-            if val0 != 0 and val1 == 0 and val0 in self.PRINTABLES:
-                sz += [val0, val1]
-                addr += 2
-                continue
-
-            is_sz = False
-            break
-
-        if sz and len(sz) >= min(min_length_nullterminated, min_length_non_nullterminated) * 2:
-            l.debug("Got a wide-string of %d wide chars", len(sz))
-            if is_sz and len(sz) >= min_length_nullterminated * 2:
-                return len(sz) + 2
-            if not is_sz and len(sz) >= min_length_non_nullterminated * 2:
-                return len(sz)
-
-        # no wide string is found
-        return 0
-
-    def _scan_for_repeating_bytes(self, start_addr: int, repeating_byte: int | None, threshold: int = 2) -> int:
-        """
-        Scan from a given address and determine the occurrences of a given byte.
-
-        :param start_addr:      The address in memory to start scanning.
-        :param repeating_byte:  The repeating byte to scan for; None for *any* repeating byte.
-        :param threshold:       The minimum occurrences.
-        :return:                The occurrences of a given byte.
-        """
-
-        addr = start_addr
-
-        repeating_length = 0
-        last_byte = repeating_byte
-
-        while self._inside_regions(addr):
-            val = self._load_a_byte_as_int(addr)
-            if val is None:
-                break
-            if last_byte is None:
-                last_byte = val
-            elif val == last_byte:
-                repeating_length += 1
-            else:
-                break
-            addr += 1
-
-        if repeating_length >= threshold:
-            return repeating_length
-        return 0
+    @property
+    def _byte_loader(self):
+        # the sweep reads bytes from the snapshot unless a base state overrides memory
+        return self._load_a_byte_as_int if self._base_state is not None else None
 
     def _repeating_byte_run_length(self, start_addr: int, min_length: int, ignore: int | None = None) -> int:
         """
         Measure the run of one repeated byte that begins at ``start_addr``, bounded by the enclosing region.
-
-        Unlike :meth:`_scan_for_repeating_bytes`, this loads memory in bulk, so it stays cheap even when the run is
-        hundreds of kilobytes long.
 
         :param start_addr:  The address the run has to begin at.
         :param min_length:  The shortest run that counts.
@@ -1418,410 +893,28 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return:            The length of the run, or 0 if it is shorter than ``min_length``.
         """
 
-        inside, region_end = self._inside_regions_and_region_end(start_addr)
-        if not inside or region_end is None or region_end - start_addr < min_length:
-            return 0
+        return self._sweep_state.repeating_byte_run_length(start_addr, min_length, ignore)
 
-        head = self._fast_memory_load_bytes(start_addr, min_length)
-        if head is None or len(head) < min_length:
-            return 0
-        filler = head[:1]
-        if filler[0] == ignore or head.lstrip(filler):
-            return 0
-
-        length = min_length
-        while start_addr + length < region_end:
-            chunk = self._fast_memory_load_bytes(start_addr + length, min(0x1000, region_end - start_addr - length))
-            if not chunk:
-                break
-            matched = len(chunk) - len(chunk.lstrip(filler))
-            length += matched
-            if matched < len(chunk):
-                break
-        return length
-
-    def _scan_for_fp_constants(self, start_addr: int, threshold: int = 4) -> int:
+    def _apply_memory_data_requests(self, requests: list[tuple[int, int, str]]) -> None:
         """
-        Scan from a given address for a run of plausible floating-point constants.
-
-        A double-precision value qualifies when its biased exponent falls within a band covering magnitudes
-        between 2 ** -64 and 2 ** 64, which is where constants in compiler- and libm-generated tables (polynomial
-        coefficients, logarithm and trigonometry tables, etc.) almost always live. Code bytes rarely produce
-        multiple consecutive qualifying values.
-
-        Single-precision values are detected as well, but with a tighter magnitude band (2 ** -32 to 2 ** 32) and
-        twice the run-length requirement: an 8-bit exponent in a 4-byte value is a much weaker signal than an
-        11-bit exponent in an 8-byte value, and anything looser starts matching real code.
-
-        :param start_addr:  The address to start scanning from.
-        :param threshold:   The minimum number of consecutive qualifying double-precision values.
-        :return:            The total size in bytes of the qualifying values, or 0 if not enough values are found.
+        Store the MemoryData records the linear sweep asked for, in the order it found them.
         """
 
-        for size, exp_shift, exp_mask, exp_lo, exp_hi, min_count in (
-            (8, 52, 0x7FF, 959, 1087, threshold),  # doubles: 1023 +/- 64
-            (4, 23, 0xFF, 95, 159, threshold * 2),  # floats: 127 +/- 32
-        ):
-            addr = start_addr
-            fp_count = 0
-            first_val = None
-            has_multiple_values = False
-
-            uniform_mul = ((1 << (size * 8)) - 1) // 0xFF
-
-            while self._inside_regions(addr):
-                val = self._fast_memory_load_pointer(addr, size=size)
-                if val is None:
-                    break
-                if val == (val & 0xFF) * uniform_mul:
-                    # all bytes are identical: this is filler (e.g., 0xCC padding or "????", whose bit patterns
-                    # carry in-band exponents), not a constant
-                    break
-                exponent = (val >> exp_shift) & exp_mask
-                if not exp_lo <= exponent <= exp_hi:
-                    break
-                if first_val is None:
-                    first_val = val
-                elif val != first_val:
-                    has_multiple_values = True
-                fp_count += 1
-                addr += size
-
-            # a run of one repeated value carries no table evidence
-            if fp_count >= min_count and has_multiple_values:
-                return fp_count * size
-        return 0
-
-    def _scan_for_monotonic_byte_ramp(self, start_addr: int, threshold: int = 16) -> int:
-        """
-        Scan from a given address for a run of monotonically increasing bytes, where each byte equals the previous
-        byte plus one, modulo 256. Character case-conversion and translation tables are laid out this way.
-
-        :param start_addr:  The address to start scanning from.
-        :param threshold:   The minimum run length.
-        :return:            The length of the run, or 0 if the run is shorter than threshold.
-        """
-
-        addr = start_addr
-        last_byte = None
-        ramp_length = 0
-
-        while self._inside_regions(addr):
-            val = self._load_a_byte_as_int(addr)
-            if val is None:
-                break
-            if last_byte is not None and val != (last_byte + 1) & 0xFF:
-                break
-            last_byte = val
-            ramp_length += 1
-            addr += 1
-
-        if ramp_length >= threshold:
-            return ramp_length
-        return 0
-
-    def _scan_for_consecutive_pointers(self, start_addr: int, threshold: int = 2) -> int:
-        """
-        Scan from a given address and determine if there are at least `threshold` of pointers.
-
-        This function will yield high numbers of false positives if the mapped memory regions are too low (for example,
-        <= 0x100000). It is recommended to set `threshold` to a higher value in such cases.
-
-        :param start_addr:  The address to start scanning from.
-        :param threshold:   The minimum number of pointers to be found.
-        :return:            The number of pointers found.
-        """
-
-        current_object = self.project.loader.find_object_containing(start_addr)
-        addr = start_addr
-        pointer_count = 0
-        pointer_size = self.project.arch.bytes
-
-        while self._inside_regions(addr):
-            val = self._fast_memory_load_pointer(addr)
-            if val is None:
-                break
-            obj = self.project.loader.find_object_containing(val)
-            if obj is not None and obj is current_object:
-                pointer_count += 1
-            else:
-                break
-            addr += pointer_size
-
-        if pointer_count >= threshold:
-            return pointer_count
-        return 0
-
-    def _scan_for_mixed_pointers(self, start_addr: int, threshold: int = 3, window: int = 6) -> int:
-        """
-        Scan from a given address and determine if there are at least `threshold` of pointers within a given window of pointers.
-
-        This function will yield high numbers of false positives if the mapped memory regions are too low (for example,
-        <= 0x100000). It is recommended to set `threshold` to a higher value in such cases.
-
-        :param start_addr:  The address to start scanning from.
-        :param threshold:   The minimum number of pointers to be found.
-        :return:            The number of pointers found.
-        """
-
-        current_object = self.project.loader.find_object_containing(start_addr)
-        addr = start_addr
-        ctr = 0
-        pointer_count = 0
-        pointer_size = self.project.arch.bytes
-
-        while self._inside_regions(addr) and ctr < window:
-            ctr += 1
-            val = self._fast_memory_load_pointer(addr)
-            if val is None:
-                break
-            obj = self.project.loader.find_object_containing(val)
-            if obj is not None and obj is current_object:
-                pointer_count += 1
-            addr += pointer_size
-
-        if pointer_count >= threshold:
-            return ctr
-        return 0
-
-    def _scan_for_win_xfg_hash(self, start_addr: int) -> bool:
-        """
-        Test 8 bytes at a given address to see if they look like a Windows eXtended Flow Guard (XFG) hash.
-
-        Ref: https://blog.quarkslab.com/how-the-msvc-compiler-generates-xfg-function-prototype-hashes.html
-
-        :param start_addr:  The address to start testing at.
-        :return:            True if a potential XFG hash is found, False otherwise.
-        """
-        ptr = self._fast_memory_load_pointer(start_addr, size=8)
-        if ptr is None:
-            return False
-        return ((ptr & 0x8000_0600_1050_0070) == 0x8000_0600_1050_0070) and (
-            (ptr & ~0xFFFD_BFFF_7EDF_FB70) & 0xFFFF_FFFF_FFFF_FFFE
-        ) == 0
-
-    def _next_code_addr_core(self):
-        """
-        Call _next_unscanned_addr() first to get the next address that is not scanned. Then check if data locates at
-        that address seems to be code or not. If not, we'll continue to for the next un-scanned address.
-        """
-
-        next_addr = self._next_unscanned_addr()
-        if next_addr is None:
-            return None
-
-        start_addr = next_addr
-
-        while True:
-            pointer_length, string_length, cc_length = 0, 0, 0
-            matched_something = False
-
-            if start_addr % self.project.arch.bytes == 0:
-                # find potential pointer array
-                threshold = 6 if start_addr <= 0x100000 else 1
-                pointer_count = self._scan_for_consecutive_pointers(start_addr, threshold=threshold)
-                pointer_length = pointer_count * self.project.arch.bytes
-
-                if pointer_length:
-                    matched_something = True
-                    self._seg_list.occupy(start_addr, pointer_length, "pointer-array")
-                    self.model.memory_data[start_addr] = MemoryData(
-                        start_addr, pointer_length, MemoryDataSort.PointerArray
-                    )
-                    start_addr += pointer_length
-
-                else:
-                    if start_addr <= 0x100000:
-                        # for low addresses, in-object values are common false positives, so
-                        # _scan_for_consecutive_pointers() ran with a high threshold and may have missed
-                        # non-consecutive pointers; require a high pointer density here
-                        threshold, window = 4, 6
-                    else:
-                        # for high addresses, all consecutive pointers have been found in
-                        # _scan_for_consecutive_pointers() because we set threshold there to 1. what remains are
-                        # interleaved tables (e.g., alternating value-pointer pairs), which have at most window // 2
-                        # pointers; use a wider window with the same evidence requirement
-                        threshold, window = 4, 8
-                    pointer_count = self._scan_for_mixed_pointers(start_addr, threshold=threshold, window=window)
-                    pointer_length = pointer_count * self.project.arch.bytes
-
-                    if pointer_length:
-                        matched_something = True
-                        self._seg_list.occupy(start_addr, pointer_length, "pointer-array")
-                        self.model.memory_data[start_addr] = MemoryData(
-                            start_addr, pointer_length, MemoryDataSort.PointerArray
-                        )
-                        start_addr += pointer_length
-
-            if not matched_something:
-                # find floating-point constant tables; this must run before the string and repeating-zero scans
-                # because the low mantissa bytes of table entries are frequently zero or incidentally printable,
-                # which would misphase the table. since scanning misclassified code often dumps us in the middle
-                # of a table entry, probe the next 4- and 8-byte boundaries as well.
-                fp_addr_4 = start_addr + (-start_addr % 4)
-                fp_addr_8 = start_addr + (-start_addr % 8)
-                for fp_addr in (fp_addr_4,) if fp_addr_4 == fp_addr_8 else (fp_addr_4, fp_addr_8):
-                    fp_length = self._scan_for_fp_constants(fp_addr)
-                    if fp_length:
-                        matched_something = True
-                        if fp_addr > start_addr:
-                            self._seg_list.occupy(start_addr, fp_addr - start_addr, "alignment")
-                            self.model.memory_data[start_addr] = MemoryData(
-                                start_addr, fp_addr - start_addr, MemoryDataSort.Alignment
-                            )
-                        self._seg_list.occupy(fp_addr, fp_length, "fp")
-                        self.model.memory_data[fp_addr] = MemoryData(fp_addr, fp_length, MemoryDataSort.FloatingPoint)
-                        start_addr = fp_addr + fp_length
-                        break
-
-            if not matched_something:
-                # find strings; tolerate a single leading null byte, which is usually the leftover of a multi-null
-                # string separator (string scans only consume one null terminator of the preceding string, and a
-                # single remaining null byte is not caught by the repeating-zero scan below)
-                leading_nulls = 1 if self._load_a_byte_as_int(start_addr) == 0 else 0
-                str_addr = start_addr + leading_nulls
-                is_widestring = False
-                string_length = self._scan_for_printable_strings(str_addr)
-                if string_length == 0:
-                    is_widestring = True
-                    string_length = self._scan_for_printable_widestrings(str_addr)
-
-                if string_length:
-                    matched_something = True
-                    if leading_nulls:
-                        self._seg_list.occupy(start_addr, leading_nulls, "alignment")
-                        self.model.memory_data[start_addr] = MemoryData(
-                            start_addr, leading_nulls, MemoryDataSort.Alignment
-                        )
-                    self._seg_list.occupy(str_addr, string_length, "string")
-                    md = MemoryData(
-                        str_addr,
-                        string_length,
-                        MemoryDataSort.String if not is_widestring else MemoryDataSort.UnicodeString,
-                    )
-                    md.fill_content(self.project.loader)
-                    self.model.memory_data[str_addr] = md
-                    start_addr = str_addr + string_length
-
-            if not matched_something and self.project.arch.name in {"X86", "AMD64"}:
-                cc_length = self._scan_for_repeating_bytes(start_addr, 0xCC, threshold=1)
-                if cc_length:
-                    matched_something = True
-                    self._seg_list.occupy(start_addr, cc_length, "alignment")
-                    self.model.memory_data[start_addr] = MemoryData(start_addr, cc_length, MemoryDataSort.Alignment)
-                    start_addr += cc_length
-
-            is_xfg_hash = (
-                self.project.arch.name in {"X86", "AMD64"}
-                and (not (self.project.simos is not None and self.project.simos.name == "Linux"))
-                and self._scan_for_win_xfg_hash(start_addr)
-            )
-            if is_xfg_hash:
-                matched_something = True
-                self._seg_list.occupy(start_addr, 8, "alignment")
-                self.model.memory_data[start_addr] = MemoryData(start_addr, 8, MemoryDataSort.Alignment)
-                start_addr += 8
-                # an xfg hash always has a function right after
-                break
-
-            zeros_length = self._scan_for_repeating_bytes(start_addr, 0x00)
-            if zeros_length:
-                matched_something = True
-                self._seg_list.occupy(start_addr, zeros_length, "alignment")
-                self.model.memory_data[start_addr] = MemoryData(start_addr, zeros_length, MemoryDataSort.Alignment)
-                start_addr += zeros_length
-
-            # we consider over 16 bytes of any repeated bytes to be bad
-            repeating_byte_length = self._scan_for_repeating_bytes(start_addr, None, threshold=16)
-            if repeating_byte_length:
-                matched_something = True
-                self._seg_list.occupy(start_addr, repeating_byte_length, "nodecode")
-                self.model.memory_data[start_addr] = MemoryData(
-                    start_addr, repeating_byte_length, MemoryDataSort.Unknown
-                )
-                start_addr += repeating_byte_length
-
-            # a long run of monotonically increasing bytes is a character or translation table, not code
-            ramp_length = self._scan_for_monotonic_byte_ramp(start_addr, threshold=16)
-            if ramp_length:
-                matched_something = True
-                self._seg_list.occupy(start_addr, ramp_length, "nodecode")
-                self.model.memory_data[start_addr] = MemoryData(start_addr, ramp_length, MemoryDataSort.Unknown)
-                start_addr += ramp_length
-
-            if not matched_something:
-                # umm now it's probably code
-                break
-
-        instr_alignment = self.project.arch.instruction_alignment
-        if not instr_alignment:
-            instr_alignment = 1
-        if start_addr % instr_alignment > 0:
-            # occupy those few bytes
-            size = instr_alignment - (start_addr % instr_alignment)
-
-            # to avoid extremely fragmented segmentation, we mark the current segment as the same type as the previous
-            # adjacent segment if its type is nodecode
-            segment_sort = "alignment"
-            if start_addr >= 1:
-                previous_segment_sort = self._seg_list.occupied_by_sort(start_addr - 1)
-                if previous_segment_sort == "nodecode":
-                    segment_sort = "nodecode"
-
-            self._seg_list.occupy(start_addr, size, segment_sort)
-            self.model.memory_data[start_addr] = MemoryData(start_addr, size, MemoryDataSort.Unknown)
-            start_addr = start_addr - start_addr % instr_alignment + instr_alignment
-            # trickiness: aligning the start_addr may create a new address that is outside any mapped region.
-            if not self._inside_regions(start_addr):
-                raise ContinueScanningNotification
-
-        return start_addr
+        for addr, size, sort in requests:
+            md = MemoryData(addr, size, sort)
+            if sort in (MemoryDataSort.String, MemoryDataSort.UnicodeString):
+                md.fill_content(self.project.loader)
+            self.model.memory_data[addr] = md
 
     def _next_code_addr(self):
-        while True:
-            try:
-                addr = self._next_code_addr_core()
-            except ContinueScanningNotification:
-                continue
-
-            if addr is None:
-                return None
-
-            # if the new address is already occupied
-            if not self._seg_list.is_occupied(addr):
-                return addr
-
-    def _nodecode_bytes_ratio(self, cutoff_addr: int, window_size: int) -> float:
-        if cutoff_addr - 1 < 0:
-            return 0.0
-        return self._seg_list.sort_ratio_backwards(cutoff_addr - 1, window_size, "nodecode")
+        addr, requests = self._sweep_state.next_code_addr(self._seg_list, self._byte_loader)
+        self._apply_memory_data_requests(requests)
+        return addr
 
     def _next_code_addr_smart(self) -> int | None:
-        # in the smart scanning mode, if the consecutive no-decode bytes exceed a threshold, we skip an entire window of
-        # bytes.
-        nodecode_bytes_ratio = (
-            0.0 if self._next_addr is None else self._nodecode_bytes_ratio(self._next_addr, self._nodecode_window_size)
-        )
-        if nodecode_bytes_ratio >= self._nodecode_threshold and self._next_addr is not None:
-            next_allowed_addr = self._next_addr + self._nodecode_step
-        else:
-            next_allowed_addr = 0
-
-        while True:
-            try:
-                addr = self._next_code_addr_core()
-            except ContinueScanningNotification:
-                continue
-
-            if addr is None:
-                return None
-
-            # if the new address is already occupied
-            if not self._seg_list.is_occupied(addr):
-                if addr < next_allowed_addr:
-                    self._seg_list.occupy(addr, self.project.arch.instruction_alignment, "skip")
-                    continue
-                return addr
+        addr, requests = self._sweep_state.next_code_addr_smart(self._seg_list, self._byte_loader)
+        self._apply_memory_data_requests(requests)
+        return addr
 
     # Overridden methods from ForwardAnalysis
 
@@ -1972,20 +1065,612 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         for ij in resume_state.indirect_jumps:
             self.indirect_jumps[ij.addr] = ij
-            self._indirect_jumps_to_resolve.add(ij)
+            self._indirect_jumps_to_resolve[ij] = None
             self._register_analysis_job(ij.func_addr, ij)
+
+    def _init_scan_state(self) -> None:
+        """
+        Create the ScanState, which holds the containers of the scan loop.
+        """
+        graph = self.model.graph
+        node_of_id = graph._keys.node_of_id
+        model = self.model
+        scan = ScanState(resolver=lambda idx: node_of_id(idx, model))
+        functions = self.kb.functions
+        assert isinstance(functions, RecoveryFunctionManager)
+        scan.bind(
+            graph._graph,
+            functions.store,
+            functions,
+            self.kb,
+            self.project._sim_procedures,
+            (SimMemoryError, SimEngineError),
+        )
+        scan.traced.update(graph.node_addrs())
+        self._scan_state = scan
+        self._pending_jobs = scan.pending
+        self._traced_addresses = scan.traced
+        self._function_returns = scan
+        completed = scan.completed
+        for addr in self._completed_functions:
+            completed.add(addr)
+        self._completed_functions = completed
+        self._completed_filter = self._completed_filter_mode()
+        self._init_returning_analyzer(functions)
+
+    def _init_block_scanner(self) -> None:
+        """
+        Set up the Rust per-block scan when this run can use it: the Rust scan state and lifter, and a supported
+        architecture.
+        """
+        self._drain_new_memory_data_addrs()
+        self._block_scanner = None
+        if self._scan_state is None or self._rust_lifter is None or self._sweep_state is None:
+            return
+        syscall = self._syscall_check_spec()
+        graph = self.model.graph
+        node_of_id = graph._keys.node_of_id
+        model = self.model
+        self._block_scanner = BlockScanner(
+            self,
+            self._scan_state,
+            graph._graph,
+            self.kb.functions.store,
+            self._rust_lifter,
+            self._loader_snapshot,
+            self._sweep_state,
+            lambda idx: node_of_id(idx, model),
+            syscall,
+            [(end, exc.handler_addr) for end, exc in self._exception_handling_by_endaddr.items()],
+            [sort for sort in MEMORY_DATA_SORTS if sort is not None],
+            self.project.arch.registers,
+            (
+                (
+                    self._arch_options.ret_jumpkind_heuristics,
+                    self._arch_options.pattern_match_ifuncs,
+                    self._arch_options.has_arm_code,
+                )
+                if is_arm_arch(self.project.arch)
+                else None
+            ),
+            self._abort_flag,
+        )
+        if self._cfb is not None:
+            self._block_scanner.set_cfb(True)
+        self._scanned_memory_data_addrs = self._block_scanner.new_memory_data_addrs
+        if self._methods_unchanged("_pre_job_handling", "_scan_block", "_scan_procedure", "_function_add_node"):
+            self._block_scanner.set_extern_jobs(type(self)._cle_pseudo_objects is CFGBase._cle_pseudo_objects)
+        if (
+            self._returning_analyzer is not None
+            and self._completed_filter is not None
+            and self._loader_snapshot is not None
+            and self._methods_unchanged(
+                "_job_queue_empty",
+                "_queue_empty_returning_stage",
+                "_queue_empty_ijr_stage",
+                "_queue_empty_seed_stage",
+                "_make_completed_functions",
+                "_analyze_all_function_features",
+                "_iteratively_analyze_function_features",
+                "_analyze_function_features",
+                "_pop_pending_job",
+                "_clean_pending_exits",
+                "_insert_job",
+                "_snippet_spec",
+            )
+        ):
+            seed_stage = None
+            if self._base_state is None and self._methods_unchanged(
+                "_queue_empty_eh_parse_stage",
+                "_queue_empty_deferred_ijr_stage",
+                "_tidy_new_memory_data",
+                "_force_scan_arm_addr",
+                "_register_analysis_job",
+                "_has_queued_jobs",
+                "_next_code_addr",
+                "_next_code_addr_smart",
+                "_apply_memory_data_requests",
+            ):
+                seed_stage = (
+                    self._use_eh_frame,
+                    self._use_function_prologues,
+                    self._force_complete_scan,
+                    self._force_smart_scan,
+                )
+            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter, seed_stage)
+
+    def _methods_unchanged(self, *names: str) -> bool:
+        """
+        Whether this class keeps the CFGFast versions of the named methods, which a Rust path replaces.
+        """
+        cls = type(self)
+        return all(getattr(cls, name) is getattr(CFGFast, name) for name in names)
+
+    def _cfb_profile(self) -> int:
+        """
+        The CFBlanket lift profile of the blocks that the Rust lifter lifted.
+        """
+        const_prop = self._fold_ro_const_loads
+        profile = self._cfb_profiles.get(const_prop)
+        if profile is None:
+            assert self._cfb is not None
+            profile = self._cfb.register_block_profile(
+                {
+                    "collect_data_refs": True,
+                    "strict_block_end": True,
+                    "load_from_ro_regions": True,
+                    "const_prop": const_prop,
+                    "extra_stop_points": self._known_thunk_addrs,
+                    "backup_state": self._base_state,
+                    "opt_level": 1,
+                    "cross_insn_opt": False,
+                }
+            )
+            self._cfb_profiles[const_prop] = profile
+        return profile
+
+    def _cfb_scan_args(self) -> tuple[CfbStore, int, bool, bool]:
+        """
+        (store, lift profile, whether events are wanted, whether on_object_added wants them one by one) for the Rust
+        scan's CFBlanket blocks.
+        """
+        assert self._cfb is not None
+        cfb = self._cfb
+        return cfb._store, self._cfb_profile(), cfb._want_events, cfb._on_object_added_callback is not None
+
+    def _cfb_deliver_events(self) -> None:
+        assert self._cfb is not None
+        self._cfb._deliver_events()
+
+    def _cfb_begin_scan_batch(self) -> None:
+        assert self._cfb is not None
+        self._cfb._bulk_enter()
+
+    def _cfb_end_scan_batch(self) -> None:
+        assert self._cfb is not None
+        self._cfb._bulk_exit()
+
+    def _rust_decoding_assumption(
+        self, src_realaddr: int | None, real_addr: int, size: int, is_thumb: bool, jumpkind: str
+    ) -> None:
+        """
+        The decoding assumption _generate_cfgnode records for an ARM block lifted by the Rust block scan.
+        """
+        assumption = DecodingAssumption(real_addr, size, ARMDecodingMode.THUMB if is_thumb else ARMDecodingMode.ARM)
+        if src_realaddr is not None and jumpkind != "Ijk_Call":
+            self._decoding_assumption_relations.add_edge(src_realaddr, real_addr)
+        self._decoding_assumptions[real_addr] = assumption
+
+    def _rust_post_process_successors(self, irsb: LiftSummary, successors: list[tuple]) -> list[int]:
+        """
+        _post_process_successors for the Rust block scan; each successor carries its index as a fifth item.
+        """
+        return [suc[4] for suc in self._post_process_successors(irsb, successors)]
+
+    def _release_block_scanner(self) -> None:
+        if self._block_scanner is not None:
+            self._drain_new_memory_data_addrs()
+            self._block_scan_stats = dict(self._block_scanner.stats())
+            self._lift_stats["rust"] += self._block_scan_stats.get("lift:rust", 0)
+            self._block_scanner = None
+
+    def _drain_new_memory_data_addrs(self) -> None:
+        """
+        Move the addresses of the memory data that the Rust block scan recorded into _new_memory_data_addrs.
+        """
+        if self._scanned_memory_data_addrs:
+            self._new_memory_data_addrs.update(self._scanned_memory_data_addrs)
+            self._scanned_memory_data_addrs.clear()
+
+    def record_memory_data_addr(self, addr: int) -> None:
+        # keep the order in which the addresses were found
+        self._drain_new_memory_data_addrs()
+        super().record_memory_data_addr(addr)
+
+    def reset_memory_data_addrs(self) -> None:
+        self._scanned_memory_data_addrs.clear()
+        super().reset_memory_data_addrs()
+
+    def _syscall_check_spec(self) -> tuple:
+        """
+        How Rust tells syscall addresses apart (project.simos.is_syscall_addr): ("never",), ("userland", kernel_base,
+        align, max_number), ("dict", handlers) or ("callback", is_syscall_addr).
+        """
+        simos = self.project.simos
+        if simos is None or type(simos).is_syscall_addr is SimOS.is_syscall_addr:
+            return ("never",)
+        if type(simos).is_syscall_addr is SimUserland.is_syscall_addr:
+            assert isinstance(simos, SimUserland)
+            if simos.kernel_base is None:
+                return ("never",)
+            if simos.unknown_syscall_number is None:
+                return ("callback", simos.is_syscall_addr)
+            return ("userland", simos.kernel_base, simos.syscall_addr_alignment, simos.unknown_syscall_number)
+        if type(simos).is_syscall_addr is SimWindows.is_syscall_addr:
+            assert isinstance(simos, SimWindows)
+            return ("dict", simos._syscall_handlers)
+        return ("callback", simos.is_syscall_addr)
+
+    def _init_returning_analyzer(self, functions: RecoveryFunctionManager) -> None:
+        """
+        Set up the Rust returning fixpoint for the scan-time calls of _analyze_function_features, unless a subclass
+        overrides what it ports.
+        """
+        self._returning_analyzer = None
+        self._returning_manager = None
+        simos = self.project.simos
+        cls = type(self)
+        if (
+            self._scan_state is None
+            or self._sweep_state is None
+            or simos is None
+            or cls._determine_function_returning is not CFGBase._determine_function_returning
+            or cls._inside_regions is not CFGBase._inside_regions
+        ):
+            return
+        # syscall_from_addr returns a procedure only for is_syscall_addr addresses in these implementations
+        if type(simos).syscall_from_addr in (
+            SimOS.syscall_from_addr,
+            SimUserland.syscall_from_addr,
+            SimWindows.syscall_from_addr,
+        ):
+            syscall = self._syscall_check_spec()
+        else:
+            syscall = ("always",)
+        self._returning_analyzer = ReturningAnalyzer(
+            self._scan_state,
+            functions.store,
+            self._sweep_state,
+            self.project._sim_procedures,
+            UnresolvableJumpTarget,
+            syscall,
+            self._syscall_returning,
+        )
+        self._returning_manager = functions
+
+    def _syscall_returning(self, addr: int) -> bool | None:
+        try:
+            procedure = self.project.simos.syscall_from_addr(addr, allow_unsupported=False)
+        except AngrUnsupportedSyscallError:
+            return None
+        if procedure is not None and hasattr(procedure, "NO_RET"):
+            return not procedure.NO_RET
+        return None
+
+    def _analyze_function_features(self, all_funcs_completed=False):
+        analyzer = self._returning_analyzer
+        functions = self.kb.functions
+        if analyzer is None or functions is not self._returning_manager or self._updated_nonreturning_functions is None:
+            return super()._analyze_function_features(all_funcs_completed=all_funcs_completed)
+        assert isinstance(functions, RecoveryFunctionManager)
+        ret, noret = analyzer.analyze(list(self._updated_nonreturning_functions), all_funcs_completed)
+        self._mark_function_views_dirty(itertools.chain(ret, noret))
+        return {"functions_return": ret, "functions_do_not_return": noret}
+
+    def _mark_function_views_dirty(self, addrs: Iterable[int]) -> None:
+        """
+        Mark the views of functions whose returning status was written to the store directly as dirty.
+        """
+        functions = self.kb.functions
+        assert isinstance(functions, RecoveryFunctionManager)
+        views = functions._views
+        for addr in addrs:
+            view = views.get(addr)
+            if view is not None:
+                view.mark_dirty()
+
+    def _queue_empty_in_rust(self) -> bool:
+        """
+        Whether the Rust block scan may run the queue-empty stages now.
+        """
+        return self.kb.functions is self._returning_manager and not self.project.kb.patches.values()
+
+    def _completed_filter_mode(self) -> int | None:
+        """
+        The ScanState.take_completed filter for this run: 1 (AMD64), 2 (X86), 0 (no _function_completed work), or None
+        for the Python path (an overridden _function_completed, or Clinic data references on pcode arches).
+        """
+        if type(self)._function_completed is not CFGFast._function_completed:
+            return None
+        arch_name = self.project.arch.name
+        if self._collect_data_ref and ":" in arch_name:
+            return None
+        if arch_name == "AMD64":
+            return 1
+        if arch_name == "X86":
+            return 2
+        return 0
+
+    def _make_completed_functions(self):
+        scan = self._scan_state
+        if (
+            scan is not None
+            and self._completed_filter is not None
+            and self._loader_snapshot is not None
+            and not self.project.kb.patches.values()
+        ):
+            completed = scan.take_completed(self._loader_snapshot, self._completed_filter)
+            if completed is not None:
+                candidates, newly_completed = completed
+                # the functions that are not candidates still lose their cached propagation results
+                self._discard_constant_propagations(newly_completed)
+                for func_addr in candidates:
+                    self._function_completed(func_addr)
+                return
+        super()._make_completed_functions()
+
+    def _discard_constant_propagations(self, func_addrs: list[int]) -> None:
+        """
+        Drop the propagation results that ConstantResolver cached for these functions, in kb.propagations and in the
+        Rust resolver chain.
+        """
+        if not func_addrs:
+            return
+        discard = self.kb.propagations.discard
+        for func_addr in func_addrs:
+            discard(("FCP", func_addr))
+        chain = self._ijr_chain
+        if chain is not None:
+            chain.functions_completed(func_addrs)
+
+    def _rust_jt_in_front(self, resolver: JumpTableResolver) -> bool:
+        """
+        Whether the Rust JumpTableResolver answers this run's tables before the Python resolver does.
+        """
+        chain = self._ijr_chain
+        return (
+            chain is not None
+            and any("JumpTableResolver" in kinds for kinds in chain.rust_kinds())
+            and type(resolver) is JumpTableResolver
+            and resolver.use_rust
+            and self.project.arch.name in self._rust_jt_arches
+        )
+
+    def _init_ijr_chain(self) -> None:
+        """
+        Set up the Rust resolver chain when this run can use it.
+        """
+        self._ijr_chain = None
+        self._ijr_fcp = None
+        if not self._resolve_indirect_jumps:
+            return
+        cls = type(self)
+        for name in (
+            "_lift",
+            "_resolve_indirect_jump_timelessly",
+            "_timeless_precheck",
+            "_ijr_stmt_block",
+            "_process_one_indirect_jump",
+            "_process_unresolved_indirect_jumps",
+            "_indirect_jump_encountered",
+            "_resolve_plt",
+            "_ijr_unresolved_jump",
+            "_addr_in_exec_memory_regions",
+        ):
+            if getattr(cls, name) is not getattr(CFGFast, name):
+                return
+        self._ijr_chain = build_ijr_chain(self)
+        self._ijr_fcp = build_ijr_fcp_service(self)
+        if self._ijr_chain is not None and self._block_scanner is not None:
+            elf_objects = self.project.loader.all_elf_objects
+            self._block_scanner.set_ijr(
+                self._ijr_chain,
+                bool(self._heuristic_plt_resolving and not elf_objects),
+                [a for obj in elf_objects for a in obj.reverse_plt] if self._heuristic_plt_resolving else [],
+                self.indirect_jumps,
+            )
+
+    def _ijr_unresolved_jump(
+        self,
+        addr: int,
+        irsb: LiftSummary,
+        cfg_node: CFGNode,
+        stmt_idx: int,
+        ins_addr: int,
+        current_function_addr: int,
+        jumpkind: str,
+    ) -> list[CFGJob]:
+        """
+        What _create_jobs does for an indirect exit that the timeless resolvers left unresolved, for the Rust block
+        scan (no PLT heuristic or PLT function, no IndirectJump at addr yet): record the IndirectJump for the
+        deferred resolvers, and for a call, its fake-return.
+        """
+        arch = self.project.arch
+        if arch.branch_delay_slot and block_is_single_instruction(
+            cfg_node.instruction_addrs, cfg_node.addr, cfg_node.size, arch
+        ):
+            # the block cannot hold both a branch and its delay slot; the indirect exit is a decode artifact
+            return []
+        branch_ins_addr = block_branch_ins_addr(cfg_node.instruction_addrs, cfg_node.addr, cfg_node.size, arch)
+        ij = IndirectJump(
+            addr,
+            branch_ins_addr if branch_ins_addr is not None else addr,
+            current_function_addr,
+            jumpkind,
+            stmt_idx,
+            resolved_targets=[],
+        )
+        self.indirect_jumps[addr] = ij
+        self._indirect_jumps_to_resolve[ij] = None
+        self._register_analysis_job(current_function_addr, ij)
+        if jumpkind == "Ijk_Call":
+            return self._create_job_call(
+                addr, irsb, cfg_node, stmt_idx, ins_addr, current_function_addr, None, jumpkind
+            )
+        return []
+
+    def _release_ijr_chain(self) -> None:
+        chain = self._ijr_chain
+        fcp = self._ijr_fcp
+        self._ijr_chain = None
+        self._ijr_fcp = None
+        if chain is None and fcp is None:
+            return
+        stats: dict[str, int] = {}
+        if chain is not None:
+            stats.update(chain.stats())
+        if fcp is not None:
+            stats.update(fcp.stats())
+        self._ijr_stats = stats
+
+    def _release_scan_tables(self) -> None:
+        """
+        Release what only the scan loop and the passes before make_functions() use. The pending jobs and the
+        FunctionReturns stay for _analyze_all_function_features().
+        """
+        self._release_block_scanner()
+        if self._ijr_chain is not None or self._ijr_fcp is not None:
+            self._release_ijr_chain()
+        self._completed_filter = None
+        self._returning_analyzer = None
+        self._returning_manager = None
+        self._traced_addresses = None  # type: ignore
+        if self._scan_state is not None:
+            self._completed_functions = set(self._completed_functions)
+            self._scan_state.release_scan_tables()
+
+    def _release_scan_state(self) -> None:
+        self._release_scan_tables()
+        self._scan_state = None
+        self._pending_jobs = None  # type: ignore
+        self._function_returns = None
+
+    # Job queue and job accounting live in the ScanState
+
+    @property
+    def jobs(self):
+        if self._scan_state is not None:
+            yield from self._scan_state.queued_jobs()
+
+    def has_job(self, job) -> bool:
+        return self._scan_state is not None and self._scan_state.has_job_addr(job.addr)
+
+    def _has_queued_jobs(self) -> bool:
+        assert self._scan_state is not None
+        return self._scan_state.queue_len() > 0
+
+    def _queued_jobs(self) -> list:
+        assert self._scan_state is not None
+        return self._scan_state.queued_jobs()
+
+    def _insert_job(self, job) -> None:
+        assert self._scan_state is not None
+        self._scan_state.push(job)
+
+    def _peek_job(self, pos: int):
+        assert self._scan_state is not None
+        return self._scan_state.peek_at(pos)
+
+    def _remove_job(self, predicate) -> None:
+        assert self._scan_state is not None
+        self._scan_state.remove_jobs_by_mask([bool(predicate(job)) for job in self._scan_state.queued_jobs()])
+
+    def _register_analysis_job(self, func_addr, job):
+        assert self._scan_state is not None
+        self._scan_state.register_job(func_addr, job)
+
+    def _deregister_analysis_job(self, func_addr, job):
+        assert self._scan_state is not None
+        self._scan_state.deregister_job(func_addr, job)
+
+    def _get_finished_functions(self):
+        assert self._scan_state is not None
+        return self._scan_state.finished_functions()
+
+    def _cleanup_analysis_jobs(self, finished_func_addrs=None):
+        assert self._scan_state is not None
+        if finished_func_addrs is None:
+            finished_func_addrs = self._get_finished_functions()
+        self._scan_state.cleanup_analysis_jobs(list(finished_func_addrs))
+
+    def _analysis_core_baremetal(self) -> None:
+        scan = self._scan_state
+        assert scan is not None
+
+        # ForwardAnalysis._analysis_core_baremetal over the ScanState queue
+        if not scan.queue_len():
+            self._job_queue_empty()
+
+        while not self.should_abort:
+            if self._status_callback is not None:
+                self._status_callback(self)
+
+            if self.should_abort:
+                return
+
+            runner = self._block_scanner if self._status_callback is None else None
+            if runner is None:
+                if not scan.queue_len():
+                    self._job_queue_empty()
+
+                if not scan.queue_len():
+                    break
+            else:
+                # the Rust per-block scan processes jobs and runs the queue-empty stages until Python has to
+                # continue; under low_priority it also returns after a time budget so that other threads get the GIL
+                budget = RUST_SCAN_BUDGET_NS if self._low_priority else None
+                code = runner.run(self, budget, self._queue_empty_in_rust())
+                while code in (RUN_IJR_STAGE, RUN_EH_PARSE_STAGE):
+                    # the Rust scan continues behind the stage that Python ran when the stage queued no job
+                    if code == RUN_IJR_STAGE:
+                        queued = self._queue_empty_ijr_stage()
+                    else:
+                        queued = self._queue_empty_eh_parse_stage()
+                    code = RUN_SLICE_END if queued else runner.run(self, budget, True, code)
+                if code != RUN_FRONT_JOB:
+                    if code == RUN_QUEUE_EMPTY:
+                        self._job_queue_empty()
+                    elif code == RUN_SEED_STAGE:
+                        self._queue_empty_seed_stage()
+                    elif code == RUN_DEFERRED_IJR_STAGE:
+                        self._queue_empty_deferred_ijr_stage()
+                    if code != RUN_SLICE_END and not scan.queue_len():
+                        break
+                    if self._low_priority:
+                        self._release_gil(1, 1, 0.001)
+                    continue
+
+            job = scan.peek()
+            try:
+                self._pre_job_handling(job)
+            except AngrDelayJobNotice:
+                continue
+            except AngrSkipJobNotice:
+                scan.pop_front(job.addr)
+                continue
+
+            scan.pop_front(job.addr)
+
+            successors = self._get_successors(job)
+            all_new_jobs = []
+            for successor in successors:
+                new_jobs = self._handle_successor(job, successor, successors)
+                if new_jobs:
+                    all_new_jobs.extend(new_jobs)
+                    for new_job in new_jobs:
+                        self._insert_job(new_job)
+            self._post_job_handling(job, all_new_jobs, successors)
+
+            if self.should_abort:
+                break
+
+            self._intra_analysis()
 
     def _pre_analysis(self):
         self.stage = "Pre-analysis"
+
+        self._install_recovery_functions()
 
         # Create a read-only memory view in loader for faster data loading
         self.project.loader.gen_ro_memview()
 
         # Call _initialize_cfg() before self.functions is used.
         self._initialize_cfg()
+        self.kb.xrefs.bind_cfg_model(self._model)
 
         # Scan for __x86_return_thunk and friends
         self._known_thunks = self._find_thunks()
+        self._known_thunk_addrs = set(self._known_thunks)
 
         # Go runtime knowledge. Seeding the verdicts before recovery starts is what keeps the code that follows a
         # panic-stub call site from ever being attached to a function, and the code that follows a morestack call
@@ -2003,9 +1688,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._apply_go_noreturn_funcs(create=True)
 
         # Initialize variables used during analysis
-        self._pending_jobs: PendingJobs = PendingJobs(self.kb, self._deregister_analysis_job)
-        self._traced_addresses: set[int] = set(self.model.node_addrs)
-        self._function_returns = defaultdict(set)
+        self._init_scan_state()
 
         # Populate known objects in segment tracker
         # FIXME: Cache the segment list, or add a new CFG analysis state tracking object
@@ -2110,8 +1793,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # register read-only regions to PyVEX
         self._lifter_register_readonly_regions()
+        self._rust_lifter = self._init_rust_lifter()
 
         self._job_ctr = 0
+
+        self._init_block_scanner()
+        self._init_ijr_chain()
+        for ijr in self.indirect_jump_resolvers:
+            if isinstance(ijr, JumpTableResolver):
+                ijr.check_tables_in_run = self._rust_jt_in_front(ijr)
 
         self.stage = "Analysis (Stage 1)"
 
@@ -2196,7 +1886,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 addr_v = successor[2]
                 if isinstance(addr_v, pyvex.expr.Const):
                     addr = addr_v.con.value
-                elif isinstance(addr_v, int):
+                elif isinstance(addr_v, int) and successor[0] == DEFAULT_STATEMENT:
+                    # conditional exits (IRConst targets on the pyvex path, ints on the LiftSummary path) are never
+                    # checked
                     addr = addr_v
                 else:
                     # do nothing
@@ -2217,7 +1909,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _function_completed(self, func_addr: int):
         # drop the propagation result that ConstantResolver cached for this function
-        self.kb.propagations.discard(("FCP", func_addr))
+        self._discard_constant_propagations([func_addr])
 
         if self.project.arch.name == "AMD64":
             func_block_count = self.kb.functions.get_func_block_count(func_addr)
@@ -2381,6 +2073,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             and node.byte_string is not None
             and node.byte_string[:13] == b"\x55\x8b\xec\x83\xec\x08\x53\x56\x57\xfc\x89\x45\xfc"
         )
+
+    def _mark_cxx_frame_handler3(self, addr: int) -> None:
+        func = self.kb.functions.function(addr, create=True)
+        func.info["is_CxxFrameHandler3"] = True
+        self.kb.functions.add_key_func_addr("CxxFrameHandler3", addr)
 
     def _parse_eh_prolog3_arg(self) -> list[CFGJob]:
         """
@@ -2634,6 +2331,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 self._seg_list.occupy(scopetable_addr, st.total_size, MemoryDataSort.EH4ScopeTable)
 
     def _job_queue_empty(self):
+        # the Rust block scan runs these stages by itself when it can; see BlockScanner.run()
+        if self._queue_empty_returning_stage():
+            return
+        if self._queue_empty_ijr_stage():
+            return
+        self._queue_empty_seed_stage()
+
+    def _queue_empty_returning_stage(self) -> bool:
+        """
+        Update the completed functions and the returning status of functions, and queue a pending job of a returning
+        callee.
+
+        :return: True if a job was queued. False otherwise.
+        """
         if self._pending_jobs:
             # fastpath
             # look for a job that comes from a function that must return
@@ -2641,7 +2352,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             job = self._pop_pending_job(returning=True)
             if job is not None:
                 self._insert_job(job)
-                return
+                return True
 
             self._clean_pending_exits()
 
@@ -2661,8 +2372,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             job = self._pop_pending_job(returning=True)
             if job is not None:
                 self._insert_job(job)
-                return
+                return True
 
+        return False
+
+    def _queue_empty_ijr_stage(self) -> bool:
+        """
+        Resolve the indirect jumps that are waiting.
+
+        :return: True if a job was queued. False otherwise.
+        """
         # Try to see if there is any indirect jump left to be resolved
         # it's possible that certain indirect jumps must be resolved before the returning status of a function can be
         # determined. e.g., in AArch64
@@ -2678,31 +2397,24 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self._process_unresolved_indirect_jumps()
             self._transitory_resolved_indirect_jumps = self._transitory_unresolved_indirect_jumps = 0
 
-            if self._job_info_queue:
-                return
+            if self._has_queued_jobs():
+                return True
 
+        return False
+
+    def _queue_empty_seed_stage(self) -> None:
+        """
+        Queue a job from the next source that has one. The sources are the undecided pending jobs, exception handling
+        data, function prologues and the force scan.
+        """
         if self._pending_jobs:
             job = self._pop_pending_job(returning=False)
             if job is not None:
                 self._insert_job(job)
                 return
 
-        if self._use_eh_frame:
-            jobs = self._parse_eh_prolog3_arg()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            jobs = self._parse_cxx_frame_handler3_data()
-            if jobs:
-                for job in jobs:
-                    self._insert_job(job)
-                    self._register_analysis_job(job.func_addr, job)
-                return
-
-            self._parse_seh_prolog4_scopetables()
+        if self._queue_empty_eh_parse_stage():
+            return
 
         if self._use_eh_frame and self._remaining_eh_frame_addrs:
             while self._remaining_eh_frame_addrs:
@@ -2728,16 +2440,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 return
 
         if self._force_complete_scan or self._force_smart_scan:
-            if self._new_memory_data_addrs:
-                new_mem_data_addrs = set()
-                self.model.tidy_data_references(
-                    memory_data_addrs=list(self._new_memory_data_addrs),
-                    seg_list=self._seg_list,
-                    fill_gaps=False,
-                    new_mem_data_addrs=new_mem_data_addrs,
-                )
-                self.reset_memory_data_addrs()
-                self._new_memory_data_addrs |= new_mem_data_addrs
+            self._tidy_new_memory_data()
 
             addr = self._next_code_addr_smart() if self._force_smart_scan else self._next_code_addr()
 
@@ -2747,42 +2450,99 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 l.debug("Force-scanning to %#x", addr)
 
             if addr is not None:
-                # if this is ARM and addr % 4 != 0, it has to be THUMB
                 if is_arm_arch(self.project.arch):
-                    if (
-                        "has_arm_code" in self._arch_options
-                        and self._arch_options["has_arm_code"] is False
-                        and addr % 2 == 0
-                    ):
-                        addr |= 1
-
-                    if addr % 2 == 0 and addr % 4 != 0:
-                        # it's not aligned by 4, so it's definitely not ARM mode
-                        addr |= 1
-                    else:
-                        # load 8 bytes and test with THUMB-mode prologues
-                        bytes_prefix = self._fast_memory_load_bytes(addr, 8)
-                        if bytes_prefix is None:
-                            # we are out of the mapped memory range - just return
-                            return
-                        if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
-                            addr |= 1
-
-                    if addr % 2 == 0:
-                        # another heuristics: take a look at the closest function. if it's THUMB mode, this address
-                        # should be THUMB, too.
-                        func = self.functions.floor_func(addr)
-                        if func is None:
-                            func = self.functions.ceiling_func(addr)
-                        if func is not None and func.addr % 2 == 1:
-                            addr |= 1
-                            # print(f"GUESSING: {hex(addr)} because of function {repr(func)}.")
+                    addr = self._force_scan_arm_addr(addr)
+                    if addr is None:
+                        # we are out of the mapped memory range - just return
+                        return
 
                 job = CFGJob(addr, addr, "Ijk_Boring", last_addr=None, job_type=CFGJobType.COMPLETE_SCANNING)
                 self._insert_job(job)
                 self._register_analysis_job(addr, job)
 
-        if self._deferred_indirect_jumps and not self._job_info_queue:
+        self._queue_empty_deferred_ijr_stage()
+
+    def _queue_empty_eh_parse_stage(self) -> bool:
+        """
+        Parse the exception handling data of X86 binaries that the callers of the known prologue functions refer to.
+
+        :return: True if a job was queued. False otherwise.
+        """
+        if not self._use_eh_frame:
+            return False
+
+        jobs = self._parse_eh_prolog3_arg()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        jobs = self._parse_cxx_frame_handler3_data()
+        if jobs:
+            for job in jobs:
+                self._insert_job(job)
+                self._register_analysis_job(job.func_addr, job)
+            return True
+
+        self._parse_seh_prolog4_scopetables()
+        return False
+
+    def _tidy_new_memory_data(self) -> int:
+        """
+        Determine the sizes and the types of the memory data that were found since the last call.
+
+        :return: The number of memory data addresses that were tidied.
+        """
+        self._drain_new_memory_data_addrs()
+        if not self._new_memory_data_addrs:
+            return 0
+        memory_data_addrs = list(self._new_memory_data_addrs)
+        new_mem_data_addrs = set()
+        self.model.tidy_data_references(
+            memory_data_addrs=memory_data_addrs,
+            seg_list=self._seg_list,
+            fill_gaps=False,
+            new_mem_data_addrs=new_mem_data_addrs,
+            snapshot=self._loader_snapshot,
+        )
+        self.reset_memory_data_addrs()
+        self._new_memory_data_addrs |= new_mem_data_addrs
+        return len(memory_data_addrs)
+
+    def _force_scan_arm_addr(self, addr: int) -> int | None:
+        """
+        Decide whether the force scan decodes the code at an address of an ARM binary in THUMB mode.
+
+        :return: The address with the THUMB bit set or cleared. None if the address is not mapped.
+        """
+        if "has_arm_code" in self._arch_options and self._arch_options["has_arm_code"] is False and addr % 2 == 0:
+            addr |= 1
+
+        if addr % 2 == 0 and addr % 4 != 0:
+            # it's not aligned by 4, so it's definitely not ARM mode
+            addr |= 1
+        else:
+            # load 8 bytes and test with THUMB-mode prologues
+            bytes_prefix = self._fast_memory_load_bytes(addr, 8)
+            if bytes_prefix is None:
+                return None
+            if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
+                addr |= 1
+
+        if addr % 2 == 0:
+            # another heuristics: take a look at the closest function. if it's THUMB mode, this address
+            # should be THUMB, too.
+            func = self.functions.floor_func(addr)
+            if func is None:
+                func = self.functions.ceiling_func(addr)
+            if func is not None and func.addr % 2 == 1:
+                addr |= 1
+
+        return addr
+
+    def _queue_empty_deferred_ijr_stage(self) -> None:
+        if self._deferred_indirect_jumps and not self._has_queued_jobs():
             # Nothing else is left to traverse, so the data references that bound unbounded jump tables are as
             # complete as they will get. Resolve the jump tables that were postponed for that reason.
             self._resolve_deferred_indirect_jumps()
@@ -2804,7 +2564,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         try:
             for idx, jump in enumerate(jumps):
                 self._process_one_indirect_jump(jump)
-                if self._job_info_queue:
+                if self._has_queued_jobs():
                     self._deferred_indirect_jumps |= set(jumps[idx + 1 :])
                     break
         finally:
@@ -2921,6 +2681,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         somewhere (i.e. it "simply jumps to another function and does nothing else"), return the jump target
         address; otherwise None.
         """
+        summary = self._lift_exit_summary(addr)
+        if summary is not None:
+            _, instructions, jumpkind, target = summary
+            return target if instructions == 1 and jumpkind == "Ijk_Boring" else None
         try:
             block = self.project.factory.block(addr)
             # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
@@ -3042,6 +2806,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return
 
         # Fixpoint: a thunk that inherits key-function markers can itself be the target of another thunk.
+        targets: dict[int, int | None] = {}
         changed = True
         rounds = 0
         while changed and rounds < 8:
@@ -3050,7 +2815,17 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             for func_addr in single_block_addrs:
                 if func_addr in key_func_addrs:
                     continue
-                target = self._trivial_jump_target(func_addr)
+                if func_addr in targets:
+                    target = targets[func_addr]
+                else:
+                    # the natural block holds at least the instructions of the CFG node at its address, so a node
+                    # with two or more instructions rules out a single-instruction block
+                    node = self.model.get_any_node(func_addr)
+                    if node is not None and len(node.instruction_addrs) >= 2:
+                        target = None
+                    else:
+                        target = self._trivial_jump_target(func_addr)
+                    targets[func_addr] = target
                 if target is None or target not in key_func_addrs:
                     continue
                 src_info = functions.get_by_addr(target, meta_only=True).info
@@ -3072,7 +2847,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # the analysis was aborted before completion; capture the unprocessed jobs (preserving their function
             # context) and the unresolved indirect jumps so that the caller may resume the analysis later by passing
             # resume_state (and model) to a new CFGFast instance
-            unprocessed_jobs = [job_info.job for job_info in self._job_info_queue] + list(self._pending_jobs.all_jobs())
+            unprocessed_jobs = self._queued_jobs() + list(self._pending_jobs.all_jobs())
             self.resume_state = CFGResumeState(
                 jobs=[self._capture_resume_job(j) for j in unprocessed_jobs],
                 indirect_jumps=sorted(self._indirect_jumps_to_resolve, key=lambda ij: ij.addr),
@@ -3112,10 +2887,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # Normalize the control flow graph first before rediscovering all functions
             self.normalize()
 
+        nodes_before = self.graph.number_of_nodes()
         if self.project.arch.name in ("X86", "AMD64", "MIPS32"):
             self._remove_redundant_overlapping_blocks()
         elif is_arm_arch(self.project.arch):
             self._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
+        if self._normalize and self.graph.number_of_nodes() != nodes_before:
+            # the removed blocks may have kept other overlapping blocks from being split
+            self.normalize()
 
         self._updated_nonreturning_functions = set()
 
@@ -3125,6 +2904,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._split_entry_tail_jump_targets()
 
         # Revisit all edges and rebuild all functions to correctly handle returning/non-returning functions.
+        self._release_scan_tables()
         self.make_functions()
         self._calculate_progress_and_notify(skip_percentage=True)
 
@@ -3139,8 +2919,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # analysis re-runs this pass with complete knowledge.
         if not model_is_partial:
             self._analyze_all_function_features(all_funcs_completed=True)
+        # this pass and the alignment pass below read many functions back
+        self.kb.rtdb.release_mapped_pages()
 
         # Scan all functions, and make sure all fake ret edges are either confirmed or removed
+        read_count = 0
         for nonreturning_func_addr in sorted(self.functions.nonreturning_func_addrs()):
             callers = {
                 pred
@@ -3152,6 +2935,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if not self.functions.contains_addr(caller_addr):
                     continue
                 f = self.functions.get_by_addr(caller_addr)
+                read_count += 1
+                if read_count % self._RTDB_RELEASE_READS == 0:
+                    self.kb.rtdb.release_mapped_pages()
 
                 callsites_to_functions = defaultdict(list)  # callsites to functions mapping
                 for src_addr, dst_addr in f.call_edge_addrs():
@@ -3182,16 +2968,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 f = self.functions.get_by_addr(func_addr)
                 # Scan all functions, and make sure .returning for all functions are either True or False
                 if f.returning is None:
-                    f.returning = len(f.endpoints) > 0  # pylint:disable=len-as-condition
+                    f.returning = f.has_endpoints()
+                read_count += 1
+                if read_count % self._RTDB_RELEASE_READS == 0:
+                    self.kb.rtdb.release_mapped_pages()
 
             # optional: find and mark functions that must be alignments
             self.mark_function_alignments()
+        self.kb.rtdb.release_mapped_pages()
 
         if self._retedges:
             # make return edges
             self.make_return_edges()
 
-        if self.project.arch.name != "Soot" and self.project.loader.main_object.sections:
+        if self.project.loader.main_object.sections:
             # this binary has sections
             # make sure we have data entries assigned at the beginning of each data section
             for sec in self.project.loader.main_object.sections:
@@ -3216,6 +3006,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 xrefs=self.kb.xrefs,
                 seg_list=self._seg_list,
                 data_type_guessing_handlers=self._data_type_guessing_handlers,
+                snapshot=self._loader_snapshot,
             )
 
         if self._collect_data_ref:
@@ -3225,6 +3016,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         CFGBase._post_analysis(self)
 
+        self.kb.rtdb.release_mapped_pages()
         # paged graph store: write dirty segments back so that the runtime db holds a complete copy
         self.model.graph.flush()
 
@@ -3232,9 +3024,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self.project.loader.discard_ro_memview()
 
         # Clean up
-        self._traced_addresses = None  # type: ignore
+        self._release_scan_state()
         self._lifter_deregister_readonly_regions()
-        self._function_returns = None
+        # the resolvers' last symbolic step would otherwise keep their states (and what their BPs reference) alive
+        self.project.factory.release_default_engine_step()
+
+        if self._trim_heap_after_analysis:
+            # the scan frees much more than later analyses allocate, and glibc keeps freed memory by default
+            release_freed_heap()
 
         self._finish_progress()
 
@@ -3266,6 +3063,23 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 else:
                     l.exception("Error collecting XRefs for function %#x.", f_addr, exc_info=True)
 
+    def _funcs_with_last_ins_at(self, ins_addrs: set[int]) -> set[int]:
+        """
+        The functions with a block whose last instruction is at one of the given addresses.
+        """
+        funcs = set()
+        for ins_addr in ins_addrs:
+            # the addresses with a block that contains the instruction
+            min_addr = max(ins_addr - VEX_IRSB_MAX_SIZE, 0)
+            node_addrs = {
+                n.addr for n in self.model.get_all_nodes_intersecting_region(ins_addr) if min_addr <= n.addr <= ins_addr
+            }
+            for node_addr in node_addrs:
+                for node in self.model.nodes_by_addr(node_addr):
+                    if node.instruction_addrs and node.instruction_addrs[-1] == ins_addr:
+                        funcs.add(node.function_address)
+        return funcs
+
     def _rename_common_functions_and_symbols(self):
         """
         This function implements logic for renaming some commonly seen functions in an architecture- and OS-specific
@@ -3286,6 +3100,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     self.kb.labels[security_cookie_addr] = "_security_cookie"
                 # identify _security_init_cookie and _security_check_cookie
                 xrefs = self.kb.xrefs.get_xrefs_by_dst(security_cookie_addr)
+                # the matchers need a cookie reference at the function's first instruction (_security_check_cookie
+                # and the win8 _security_init_cookie) or, in a function built from a normalized CFG, at the last
+                # instruction of one of its blocks (_security_init_cookie); other functions are not loaded
+                ref_ins_addrs = {xref.ins_addr for xref in xrefs}
+                last_ins_ref_funcs: set[int] | None = None
+                if self.normalized:
+                    last_ins_ref_funcs = self.graph.funcs_with_last_ins_at(sorted(ref_ins_addrs), VEX_IRSB_MAX_SIZE)
+                    if last_ins_ref_funcs is None:
+                        # A node has an unknown size, so we look up the nodes around each instruction
+                        last_ins_ref_funcs = self._funcs_with_last_ins_at(ref_ins_addrs)
                 tested_func_addrs = set()
                 for xref in xrefs:
                     assert xref.block_addr is not None
@@ -3294,23 +3118,29 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         continue
                     func_addr = cfg_node.function_address
                     if func_addr not in tested_func_addrs and self.kb.functions.contains_addr(func_addr):
-                        func = self.kb.functions.get_by_addr(func_addr)
-                        if not security_check_cookie_found and is_function_security_check_cookie(
-                            func, self.project, security_cookie_addr
-                        ):
-                            security_check_cookie_found = True
-                            func.is_default_name = False
-                            func.name = "_security_check_cookie"
-                        elif (
-                            not security_init_cookie_found
-                            and is_function_security_init_cookie(func, self.project, security_cookie_addr)
-                        ) or (
-                            not security_init_cookie_found
-                            and is_function_security_init_cookie_win8(func, self.project, security_cookie_addr)
-                        ):
-                            security_init_cookie_found = True
-                            func.is_default_name = False
-                            func.name = "_security_init_cookie"
+                        first_ins_ref = func_addr in ref_ins_addrs
+                        try_check = not security_check_cookie_found and first_ins_ref
+                        try_init = not security_init_cookie_found and (
+                            last_ins_ref_funcs is None or func_addr in last_ins_ref_funcs
+                        )
+                        try_init_win8 = not security_init_cookie_found and first_ins_ref
+                        if try_check or try_init or try_init_win8:
+                            func = self.kb.functions.get_by_addr(func_addr)
+                            if try_check and is_function_security_check_cookie(
+                                func, self.project, security_cookie_addr
+                            ):
+                                security_check_cookie_found = True
+                                func.is_default_name = False
+                                func.name = "_security_check_cookie"
+                            elif (
+                                try_init and is_function_security_init_cookie(func, self.project, security_cookie_addr)
+                            ) or (
+                                try_init_win8
+                                and is_function_security_init_cookie_win8(func, self.project, security_cookie_addr)
+                            ):
+                                security_init_cookie_found = True
+                                func.is_default_name = False
+                                func.name = "_security_init_cookie"
                         tested_func_addrs.add(func_addr)
                     if security_init_cookie_found and security_check_cookie_found:
                         # both are found. exit from the loop
@@ -3353,58 +3183,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         This function does not work well for Go binaries or any other binaries where a large non-null-terminating
         string table is used for all strings in the binary: All strings will be made much longer than they should have
-        been. We try to accommodate these cases using UPDATE_RATIO.
+        been. We try to accommodate these cases with an update ratio: nothing is merged when half of all string
+        references or more would change.
         """
 
-        MAX_STRING_SIZE = 256
-        UPDATE_RATIO = 0.5
-
-        all_memory_data = sorted(self.model.memory_data.items(), key=lambda x: x[0])  # sorted by addr
-        to_update: dict[int, bytes] = {}
-        total_string_refs: int = 0
-        for i, (addr, md) in enumerate(all_memory_data):
-            if md.sort != MemoryDataSort.String:
-                continue
-            total_string_refs += 1
-            if md.content is None:
-                continue
-            if md.size != len(md.content):
-                # ending with a null byte
-                continue
-
-            new_content = md.content
-            last_end_addr = addr + md.size
-            for j in range(i + 1, len(all_memory_data)):
-                _, next_md = all_memory_data[j]
-                if (
-                    next_md.addr == last_end_addr
-                    and next_md.sort == MemoryDataSort.String
-                    and next_md.content is not None
-                ):
-                    new_content += next_md.content
-                    if next_md.size != len(next_md.content):
-                        # ending with a null byte
-                        break
-                    # otherwise, continue
-                    last_end_addr = next_md.addr + next_md.size
-                else:
-                    # another data item that's not a string or not immediately following the previous string item
-                    break
-
-                if len(new_content) > MAX_STRING_SIZE:
-                    new_content = new_content[:MAX_STRING_SIZE]
-                    break
-
-            if len(new_content) > len(md.content):
-                to_update[addr] = new_content
-
-        ratio = 1.0 if total_string_refs == 0 else len(to_update) / total_string_refs
-        if ratio < UPDATE_RATIO:
-            # update!
-            for addr, new_content in to_update.items():
-                md = self.model.memory_data[addr]
-                md.reference_size = len(new_content)
-                md.content = new_content
+        self.model.memory_data.store.merge_string_references(256, 0.5)
 
     # Methods to get start points for scanning
 
@@ -3415,121 +3198,21 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: A list of possible function addresses
         """
 
-        # Pre-compile all regexes
-        regexes = []
-        if "has_arm_code" not in self._arch_options or self._arch_options["has_arm_code"]:
-            for ins_regex in self.project.arch.function_prologs:
-                r = re.compile(ins_regex)
-                regexes.append(r)
-        # EDG says: I challenge anyone bothering to read this to come up with a better
-        # way to handle CPU modes that affect instruction decoding.
-        # Since the only one we care about is ARM/Thumb right now
-        # we have this gross hack. Sorry about that.
-        thumb_regexes = []
-        if hasattr(self.project.arch, "thumb_prologs"):
-            for ins_regex in self.project.arch.thumb_prologs:
-                # Thumb prologues are found at even addrs, but their actual addr is odd!
-                # Isn't that great?
-                r = re.compile(ins_regex)
-                thumb_regexes.append(r)
-
-        # Construct the binary blob first
-        unassured_functions = []
-
-        is_arm = is_arm_arch(self.project.arch)
-
-        for start_, bytes_ in self._binary.memory.backers():
-            # only executable bytes can hold a prologue, and every match is filtered through
-            # _addr_in_exec_memory_regions anyway, so scan the executable slices of this backer instead of all of it.
-            # data-heavy images (a PE whose .data dwarfs its .text) are otherwise regex-scanned in full.
-            for lo, hi in self._backer_exec_slices(start_, len(bytes_)):
-                # the slice end is padded so that a match starting inside the executable range but extending past it
-                # is still found; matches that start past the range are dropped by the filters below
-                endpos = min(len(bytes_), hi + self.PROLOGUE_SCAN_PADDING)
-
-                # Preambles that precede a conventional prologue. The prologue match they cover is
-                # discarded in favor of the (earlier) preamble start, which is the real function entry.
-                covered_prologues = set()
-                for preamble_start, preamble_end, _ in self._prologue_preambles(bytes_[lo:endpos], start_ + lo):
-                    mapped_position = AT.from_rva(preamble_start + lo + start_, self._binary).to_mva()
-                    if self._addr_in_exec_memory_regions(mapped_position):
-                        unassured_functions.append(mapped_position)
-                        covered_prologues.add(preamble_end + lo + start_)
-
-                for regex in regexes:
-                    # Match them!
-                    for mo in regex.finditer(bytes_, lo, endpos):
-                        position = mo.start() + start_
-                        if position in covered_prologues:
-                            continue
-                        if (not is_arm and position % self.project.arch.instruction_alignment == 0) or (
-                            is_arm and position % 4 == 0
-                        ):
-                            mapped_position = AT.from_rva(position, self._binary).to_mva()
-                            if self._addr_in_exec_memory_regions(mapped_position):
-                                unassured_functions.append(mapped_position)
-                # HACK part 2: Yes, i really have to do this
-                for regex in thumb_regexes:
-                    # Match them!
-                    for mo in regex.finditer(bytes_, lo, endpos):
-                        position = mo.start() + start_
-                        if position % self.project.arch.instruction_alignment == 0:
-                            mapped_position = AT.from_rva(position, self._binary).to_mva()
-                            if self._addr_in_exec_memory_regions(mapped_position):
-                                unassured_functions.append(mapped_position + 1)
-
+        has_arm_code = "has_arm_code" not in self._arch_options or self._arch_options["has_arm_code"]
+        unassured_functions = func_addrs_from_prologues(
+            self._loader_snapshot,
+            self._binary_object_idx,
+            self._exec_mem_regions,
+            has_arm_code=bool(has_arm_code),
+            fallback=self._prologue_regex_fallback,
+        )
         l.info("Found %d functions with prologue scanning.", len(unassured_functions))
         return unassured_functions
 
-    def _backer_exec_slices(self, backer_rva: int, backer_size: int) -> list[tuple[int, int]]:
-        """
-        Intersect a backer with the executable memory regions and return the result as backer-relative
-        ``[start, end)`` offsets. An object without any known executable region yields the whole backer.
-
-        :param backer_rva:  The RVA the backer is loaded at.
-        :param backer_size: The size of the backer, in bytes.
-        """
-
-        if not self._exec_mem_regions:
-            return [(0, backer_size)]
-
-        backer_mva = AT.from_rva(backer_rva, self._binary).to_mva()
-        slices: list[tuple[int, int]] = []
-        for start, end in sorted(self._exec_mem_regions):
-            lo = max(start, backer_mva) - backer_mva
-            hi = min(end, backer_mva + backer_size) - backer_mva
-            if lo >= hi:
-                continue
-            # sections and segments of the same object can both be marked executable, so merge overlapping and
-            # adjacent regions to keep every byte in exactly one slice
-            if slices and lo <= slices[-1][1]:
-                slices[-1] = (slices[-1][0], max(slices[-1][1], hi))
-            else:
-                slices.append((lo, hi))
-        return slices
-
-    def _prologue_preambles(self, blob: bytes, blob_rva: int) -> Iterator[tuple[int, int, int]]:
-        """
-        Find toolchain-specific preambles that sit in front of a conventional function prologue, so
-        that prologue scanning can report the start of the preamble instead of the prologue.
-
-        Currently only the Go goroutine stack-growth check is recognized.
-
-        :param blob:        A backer blob.
-        :param blob_rva:    The RVA the blob is loaded at.
-        :return:            An iterator of ``(start, end, branch_target)`` offsets into ``blob``.
-        """
-
-        arch_name = self.project.arch.name
-        if not go_preamble_supported(arch_name):
-            return
-
-        blob_mva = AT.from_rva(blob_rva, self._binary).to_mva()
-        for start, end, target in find_go_stack_check_preambles(blob, arch_name, blob_mva):
-            # a blind byte match may fire on unrelated code: require the stack-growth branch to stay
-            # within an executable region
-            if self._addr_in_exec_memory_regions(blob_mva + target):
-                yield start, end, target
+    @staticmethod
+    def _prologue_regex_fallback(pattern: bytes, backer, lo: int, endpos: int) -> list[int]:
+        # prologue patterns the Rust regex engine rejects (look-around) are matched with Python's re
+        return [mo.start() for mo in re.compile(pattern).finditer(backer, lo, endpos)]
 
     # Basic block scanning
 
@@ -3719,9 +3402,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # special handling for __CxxFrameHandler3 in x86
         if cfg_node is not None and self.project.arch.name == "X86" and self._block_is_cxx_frame_handler3(cfg_node):
             function_addr = addr
-            func = self.kb.functions.function(function_addr, create=True)
-            func.info["is_CxxFrameHandler3"] = True
-            self.kb.functions.add_key_func_addr("CxxFrameHandler3", function_addr)
+            self._mark_cxx_frame_handler3(addr)
 
         # function_addr and current_function_addr can be different. e.g. when tracing an optimized tail-call that jumps
         # into another function that has been identified before.
@@ -3788,9 +3469,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # Get all possible successors
         irsb_next, jumpkind = irsb.next, irsb.jumpkind
-        successors = []
+        successors: list[tuple[int, int | None, Any, str]] = []
 
-        if irsb.statements:
+        if isinstance(irsb, LiftSummary):
+            # the statement-less summary: targets are ints (or None for a non-constant default exit)
+            successors = irsb.conditional_successors(
+                self.project.arch.branch_delay_slot, is_arm_arch(self.project.arch)
+            )
+        elif irsb.statements:
             last_ins_addr = None
             ins_addr = addr
             ins_len = None
@@ -3876,7 +3562,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         return entries
 
-    def _resolve_const_folded_next(self, irsb: pyvex.IRSB | None, jumpkind: str) -> int | None:
+    def _resolve_const_folded_next(self, irsb: LiftSummary | pyvex.IRSB | None, jumpkind: str) -> int | None:
         """
         Check whether the jump/call target of this block was constant-folded from a registered read-only region
         at lift time (recorded in IRSB.const_vals), e.g. an import call through the IAT (or delay-load IAT) in a PE
@@ -3894,10 +3580,17 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return None
         if jumpkind not in ("Ijk_Call", "Ijk_Boring"):
             return None
-        if not irsb.const_vals or not isinstance(irsb.next, pyvex.IRExpr.RdTmp):
-            return None
-        next_tmp = irsb.next.tmp
-        for cv in irsb.const_vals:
+        if isinstance(irsb, LiftSummary):
+            next_tmp = irsb.next_tmp
+            if next_tmp is None:
+                return None
+            const_vals = irsb.const_vals
+        else:
+            if not irsb.const_vals or not isinstance(irsb.next, pyvex.IRExpr.RdTmp):
+                return None
+            next_tmp = irsb.next.tmp
+            const_vals = irsb.const_vals
+        for cv in const_vals:
             if cv.tmp == next_tmp:
                 if self._addr_in_exec_memory_regions(cv.value) or self.project.is_hooked(cv.value):
                     return cv.value
@@ -4107,8 +3800,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
                     if resolved_as_plt:
                         # has been resolved as a PLT entry. Remove it from indirect_jumps_to_resolve
-                        if ij.addr in self._indirect_jumps_to_resolve:
-                            self._indirect_jumps_to_resolve.remove(ij.addr)
+                        if ij in self._indirect_jumps_to_resolve:
+                            del self._indirect_jumps_to_resolve[ij]
                             self._deregister_analysis_job(current_function_addr, ij)
                     else:
                         is_plt = addr in self.functions and self.functions.get_by_addr(addr).is_plt
@@ -4118,13 +3811,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             self._indirect_jump_unresolved(ij)
                         else:
                             # add it to indirect_jumps_to_resolve
-                            self._indirect_jumps_to_resolve.add(ij)
+                            self._indirect_jumps_to_resolve[ij] = None
 
                             # register it as a job for the current function
                             self._register_analysis_job(current_function_addr, ij)
 
                 else:  # jumpkind == "Ijk_Call" or jumpkind.startswith('Ijk_Sys')
-                    self._indirect_jumps_to_resolve.add(ij)
+                    self._indirect_jumps_to_resolve[ij] = None
                     self._register_analysis_job(current_function_addr, ij)
 
                     jobs += self._create_job_call(
@@ -4232,43 +3925,25 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     (target_addr,) = resolved_targets
             else:
                 if ij is not None:
-                    self._indirect_jumps_to_resolve.add(ij)
+                    self._indirect_jumps_to_resolve[ij] = None
 
-        new_function_addr = target_addr.method if isinstance(target_addr, SootAddressDescriptor) else target_addr
+        # We assume the program will always return to the succeeding position
+        return_site = None if irsb is None else addr + irsb.size
 
-        if irsb is None:
-            return_site = None
-        else:
-            if self.project.arch.name != "Soot":
-                return_site = addr + irsb.size  # We assume the program will always return to the succeeding position
-            else:
-                # For Soot, we return to the next statement, which is not necessarily the next block (as Shimple does
-                # not break blocks at calls)
-                assert isinstance(ins_addr, SootAddressDescriptor)
-                soot_block = irsb
-                return_block_idx = ins_addr.block_idx
-                if stmt_idx + 1 >= soot_block.label + len(soot_block.statements):
-                    # tick the block ID
-                    return_block_idx += 1
-                return_site = SootAddressDescriptor(ins_addr.method, return_block_idx, stmt_idx + 1)
-
-        edge = None
-        if new_function_addr is not None:
+        if target_addr is not None:
             edge = FunctionCallEdge(
                 cfg_node,
-                new_function_addr,
+                target_addr,
                 return_site,
                 current_function_addr,
                 syscall=is_syscall,
                 ins_addr=ins_addr,
                 stmt_idx=stmt_idx,
             )
-
-        if new_function_addr is not None:
             # Keep tracing from the call
             ce = CFGJob(
                 target_addr,
-                new_function_addr,
+                target_addr,
                 jumpkind,
                 last_addr=addr,
                 src_node=cfg_node,
@@ -4283,13 +3958,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         callee_might_return = True
         callee_function = None
 
-        if new_function_addr is not None:
-            if is_syscall or self.project.is_hooked(new_function_addr):
+        if target_addr is not None:
+            if is_syscall or self.project.is_hooked(target_addr):
                 # we can create the function if it is a syscall or a SimProcedure and it does not exist yet. Note that
                 # syscalls are handled as SimProcedures anyway.
-                callee_function = self.kb.functions.function(addr=new_function_addr, syscall=is_syscall, create=True)
+                callee_function = self.kb.functions.function(addr=target_addr, syscall=is_syscall, create=True)
             else:
-                callee_function = self.kb.functions.function(addr=new_function_addr, syscall=is_syscall)
+                callee_function = self.kb.functions.function(addr=target_addr, syscall=is_syscall)
             if callee_function is not None:
                 callee_might_return = callee_function.returning is not False
 
@@ -4300,15 +3975,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if callee_function is not None:
                     call_returning = self._is_call_returning(cfg_node, callee_function.addr)
                 else:
-                    call_returning = (
-                        True if (new_function_addr is None and self._indirect_calls_always_return) else None
-                    )
+                    call_returning = True if (target_addr is None and self._indirect_calls_always_return) else None
 
                 if call_returning is True:
                     fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=True)
                     func_edges.append(fakeret_edge)
-                    if new_function_addr is not None:
-                        ret_edge = FunctionReturnEdge(new_function_addr, return_site, current_function_addr)
+                    if target_addr is not None:
+                        ret_edge = FunctionReturnEdge(target_addr, return_site, current_function_addr)
                         func_edges.append(ret_edge)
 
                     # Also, keep tracing from the return site
@@ -4320,7 +3993,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         src_node=cfg_node,
                         src_stmt_idx=stmt_idx,
                         src_ins_addr=ins_addr,
-                        returning_source=new_function_addr,
+                        returning_source=target_addr,
                         syscall=is_syscall,
                         func_edges=func_edges,
                     )
@@ -4328,7 +4001,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # register this job to this function
                     self._register_analysis_job(current_function_addr, ce)
                     # since the callee must return, we should let the pending_jobs be aware of it
-                    self._pending_jobs.add_returning_function(new_function_addr)
+                    self._pending_jobs.add_returning_function(target_addr)
                 elif call_returning is None:
                     # HACK: We don't know where we are jumping.  Let's assume we fakeret to the
                     # next instruction after the block
@@ -4336,9 +4009,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     # Such as looking for constant values of LR in this block for ARM stuff.
                     fakeret_edge = FunctionFakeRetEdge(cfg_node, return_site, current_function_addr, confirmed=None)
                     func_edges.append(fakeret_edge)
-                    fr = FunctionReturn(new_function_addr, current_function_addr, addr, return_site)
-                    if fr not in self._function_returns[new_function_addr]:
-                        self._function_returns[new_function_addr].add(fr)
+                    self._function_returns.add_function_return(target_addr, current_function_addr, addr, return_site)
                     ce = CFGJob(
                         return_site,
                         current_function_addr,
@@ -4347,7 +4018,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         src_node=cfg_node,
                         src_stmt_idx=stmt_idx,
                         src_ins_addr=ins_addr,
-                        returning_source=new_function_addr,
+                        returning_source=target_addr,
                         syscall=is_syscall,
                         func_edges=func_edges,
                     )
@@ -4509,9 +4180,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: None
         """
 
-        if irsb.data_refs is not None:
+        data_refs = irsb.data_refs
+        if data_refs is not None:
             # pyvex has collected data refs for us
-            self._process_irsb_data_refs(irsb.addr, irsb.data_refs)
+            self._process_irsb_data_refs(irsb.addr, data_refs)
         elif irsb.statements:
             # no data refs collected by pyvex, so we fall back to scanning the statements ourselves
             self._collect_data_references_by_scanning_stmts(irsb, irsb_addr)
@@ -4838,7 +4510,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             or data_addr == insn_addr + 8
         ):
             return
-        self.insn_addr_to_memory_data[insn_addr] = self.model.memory_data[data_addr]
+        self.model._insn_to_data.set(insn_addr, data_addr)
 
     def _process_metadata_regions(self):
         # Mark metadata regions (PE import/export tables, IAT, etc.) as data
@@ -4930,27 +4602,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         source_addr = jump.addr
 
         if jump.jumptable:
-            # Fill in the jump_tables dict
-            self.jump_tables[jump.addr] = jump
-            # occupy the jump table region
-            for jumptable_info in jump.jumptables:
-                if jumptable_info.addr is None:
-                    continue
-                self._seg_list.occupy(jumptable_info.addr, jumptable_info.size, "data")
-                if self._collect_data_ref:
-                    if jumptable_info.addr in self._memory_data:
-                        memory_data = self._memory_data[jumptable_info.addr]
-                        memory_data.size = jumptable_info.size
-                        memory_data.max_size = jumptable_info.size
-                        memory_data.sort = MemoryDataSort.Unknown
-                    else:
-                        memory_data = MemoryData(
-                            jumptable_info.addr,
-                            jumptable_info.size,
-                            MemoryDataSort.Unknown,
-                            max_size=jumptable_info.size,
-                        )
-                        self._memory_data[jumptable_info.addr] = memory_data
+            self._record_jump_tables(jump)
 
         jump.resolved_targets = targets
         all_targets = set(targets)
@@ -4997,6 +4649,36 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         self._deregister_analysis_job(jump.func_addr, jump)
 
+        self._indirect_jump_resolved_done(jump, resolved_by, targets)
+
+    def _record_jump_tables(self, jump: IndirectJump) -> None:
+        """
+        Fill in the jump_tables dict and occupy the regions of the jump's tables.
+        """
+        self.jump_tables[jump.addr] = jump
+        for jumptable_info in jump.jumptables:
+            if jumptable_info.addr is None:
+                continue
+            self._seg_list.occupy(jumptable_info.addr, jumptable_info.size, "data")
+            if self._collect_data_ref:
+                if jumptable_info.addr in self._memory_data:
+                    memory_data = self._memory_data[jumptable_info.addr]
+                    memory_data.size = jumptable_info.size
+                    memory_data.max_size = jumptable_info.size
+                    memory_data.sort = MemoryDataSort.Unknown
+                else:
+                    memory_data = MemoryData(
+                        jumptable_info.addr,
+                        jumptable_info.size,
+                        MemoryDataSort.Unknown,
+                        max_size=jumptable_info.size,
+                    )
+                    self._memory_data[jumptable_info.addr] = memory_data
+
+    def _indirect_jump_resolved_done(self, jump: IndirectJump, resolved_by, targets: list[int]) -> None:
+        """
+        The bookkeeping after a resolved jump's jobs are created.
+        """
         self._transitory_resolved_indirect_jumps += 1
         self._calculate_progress_and_notify(skip_percentage=True)
 
@@ -5105,231 +4787,255 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         This method enumerates all blocks and remove overlapping blocks if one of them is aligned to the specified
         alignment and the other contains only garbage bytes.
 
+        The walks over the sorted node keys run in Rust (OverlapScan); lifting and the graph and function updates for
+        each candidate happen here.
+
         :return: None
         """
-
-        sorted_node_keys: list[CFGNODE_K] = sorted(block_key for block_key in self.graph.node_keys)
 
         all_plt_stub_addrs = set(
             itertools.chain.from_iterable(
                 obj.reverse_plt.keys() for obj in self.project.loader.all_objects if isinstance(obj, cle.MetaELF)
             )
         )
+        simos = self.project.simos
+        # on x86, blocks lifted from the loader's bytes can often be classified by their first instruction
+        x86 = self.project.arch.name in {"X86", "AMD64"} and self._base_state is None
+        scan = OverlapScan(
+            self.graph._graph,
+            set(self.project._sim_procedures),
+            all_plt_stub_addrs,
+            self._syscall_addr_floor(),
+            None if simos is None else simos.is_syscall_addr,
+            is_arm_arch(self.project.arch),
+            function_alignment=function_alignment,
+            x86_snapshot=self._loader_snapshot if x86 else None,
+            x86_64=self.project.arch.name == "AMD64",
+        )
+        functions = self.functions
+        functions_store = functions._store if isinstance(functions, RecoveryFunctionManager) else functions
 
         # go over the list. for each node that is the beginning of a function and is not properly aligned, if its
         # leading instruction is a single-byte or multi-byte nop, make sure there is another CFGNode starts after the
         # nop instruction
-
         node_keys_to_append = {}
-        # pylint:disable=too-many-nested-blocks
-        for node_key in sorted_node_keys:
-            addr = block_key_to_addr(node_key)
-            if addr in self.functions and addr not in all_plt_stub_addrs and not self._addr_hooked_or_syscall(addr):
-                a = self.model.get_any_node(addr)
-                all_in_edges = self.graph.in_edges(a, data=True)
-                if not any(data["jumpkind"] == "Ijk_Call" for _, _, data in all_in_edges):
-                    # no one is calling it
-                    # this function might be created from linear sweeping
-                    a_real_addr = a.addr & 0xFFFF_FFFE if is_arm else a.addr
-                    try:
-                        block = self._lift(a.addr, size=function_alignment - (a_real_addr % function_alignment))
-                    except SimTranslationError:
-                        continue
-
-                    nop_length = None
-
-                    if self._is_noop_block(self.project.arch, block):
-                        # fast path: in most cases, the entire block is a single byte or multi-byte nop, which VEX
-                        # optimizer is able to tell
-                        nop_length = block.size
-
-                    else:
-                        # this is not a no-op block. Determine where nop instructions terminate.
-                        insns = block.capstone.insns
-                        if insns:
-                            if (
-                                self.project.simos is not None
-                                and self.project.simos.name == "Win32"
-                                and insns[0].mnemonic == "mov"
-                            ):
-                                op0, op1 = insns[0].operands
-                                if op0.type == 1 and op1.type == 1 and op0.reg == op1.reg:
-                                    # hot-patch points on Windows DLLs
-                                    # https://devblogs.microsoft.com/oldnewthing/20110921-00/?p=9583
-                                    nop_length = None
-                            else:
-                                nop_length = self._get_nop_length(insns)
-
-                    if nop_length is None or nop_length <= 0:
-                        continue
-
-                    # leading nop for alignment.
-                    next_node_addr = a.addr + nop_length
-                    if nop_length < a.size and not (
-                        self.model.has_node_addr(next_node_addr) or next_node_addr in node_keys_to_append
-                    ):
-                        # create a new CFGNode that starts there
-                        next_node_size = a.size - nop_length
-                        next_node = CFGNode(
-                            next_node_addr,
-                            next_node_size,
-                            self.model,
-                            function_address=next_node_addr,
-                            instruction_addrs=[
-                                i for i in a.instruction_addrs if next_node_addr <= i < next_node_addr + next_node_size
-                            ],
-                            thumb=a.thumb,
-                            byte_string=None if a.byte_string is None else a.byte_string[nop_length:],
-                            block_id=next_node_addr,
-                            uses_x87_stack=a.uses_x87_stack,
-                        )
-                        self.graph.add_node(next_node)
-
-                        # create edges accordingly
-                        all_out_edges = self.graph.out_edges(a, data=True)
-                        for _, dst, data in all_out_edges:
-                            self.graph.add_edge(next_node, dst, **data)
-
-                        node_keys_to_append[next_node_addr] = get_block_key(next_node)
-
-                        # make sure there is a function begins there
-                        if not self.functions.contains_addr(next_node_addr):
-                            try:
-                                snippet = self._to_snippet(
-                                    addr=next_node_addr, size=next_node_size, base_state=self._base_state
-                                )
-                                self.functions.add_node(next_node_addr, snippet)
-                                # create function edges going to the next node as outside transitions
-                                for _, dst, _ in all_out_edges:
-                                    self.functions.add_outside_transition_to(
-                                        next_node_addr,
-                                        snippet,
-                                        dst.addr,
-                                        to_function_addr=dst.function_address,
-                                        ins_addr=next_node.instruction_addrs[-1]
-                                        if next_node.instruction_addrs
-                                        else next_node.addr,
-                                        stmt_idx=DEFAULT_STATEMENT,
-                                    )
-                            except (SimEngineError, SimMemoryError):
-                                continue
+        while (head := scan.next_head(self.graph._graph, functions_store)) is not None:
+            self._split_leading_nops(head[0], function_alignment, is_arm, node_keys_to_append, nop_length=head[2])
 
         # append all new nodes to sorted nodes
         if node_keys_to_append:
-            sorted_node_keys = sorted(sorted_node_keys + list(node_keys_to_append.values()))
+            scan.append_keys(list(node_keys_to_append.values()))
 
-        removed_node_keys = set()
+        while (pair := scan.next_overlap(self.graph._graph)) is not None:
+            scan.resolve(self._resolve_overlapping_blocks(*pair))
 
-        a_key = None  # a is always the most recent non-removed node
-        is_arm = is_arm_arch(self.project.arch)
+    def _syscall_addr_floor(self) -> int | None:
+        """
+        The lowest address that project.simos.is_syscall_addr() may accept, or None if it accepts none.
+        """
+        simos = self.project.simos
+        if simos is None:
+            return None
+        is_syscall_addr = type(simos).is_syscall_addr
+        if is_syscall_addr is SimOS.is_syscall_addr:
+            return None
+        if is_syscall_addr is SimUserland.is_syscall_addr:
+            assert isinstance(simos, SimUserland)
+            return simos.kernel_base
+        if is_syscall_addr is SimWindows.is_syscall_addr:
+            assert isinstance(simos, SimWindows)
+            return min(simos._syscall_handlers, default=None)
+        return 0
 
-        for i in range(len(sorted_node_keys)):  # pylint:disable=consider-using-enumerate
-            if a_key is None:
-                a_key = sorted_node_keys[0]
-                continue
+    def _split_leading_nops(
+        self,
+        addr: int,
+        function_alignment: int,
+        is_arm: bool,
+        node_keys_to_append: dict[int, CFGNODE_K],
+        nop_length: int | None = None,
+    ) -> None:
+        """
+        If the function at `addr` (not called by anyone) starts with alignment nops, create a node and a function
+        that start right after the nops. The block is lifted to find the length of the leading nops if `nop_length` is
+        None.
+        """
 
-            b_key = sorted_node_keys[i]
-            if self._addr_hooked_or_syscall(block_key_to_addr(b_key)):
-                continue
+        a = self.model.get_any_node(addr)
+        assert a is not None
+        if nop_length is None:
+            nop_length = self._leading_nop_length(a, function_alignment, is_arm)
+        if nop_length is None or nop_length <= 0:
+            return
 
-            if b_key in removed_node_keys:
-                # skip all removed nodes
-                continue
+        # leading nop for alignment.
+        next_node_addr = a.addr + nop_length
+        if nop_length < a.size and not (
+            self.model.has_node_addr(next_node_addr) or next_node_addr in node_keys_to_append
+        ):
+            # create a new CFGNode that starts there
+            next_node_size = a.size - nop_length
+            next_node = CFGNode(
+                next_node_addr,
+                next_node_size,
+                self.model,
+                function_address=next_node_addr,
+                instruction_addrs=[
+                    i for i in a.instruction_addrs if next_node_addr <= i < next_node_addr + next_node_size
+                ],
+                thumb=a.thumb,
+                byte_string=None if a.byte_string is None else a.byte_string[nop_length:],
+                block_id=next_node_addr,
+                uses_x87_stack=a.uses_x87_stack,
+            )
+            self.graph.add_node(next_node)
 
-            a_addr = block_key_to_addr(a_key)
-            b_addr = block_key_to_addr(b_key)
-            a_size = block_key_to_size(a_key)
-            b_size = block_key_to_size(b_key)
+            # create edges accordingly
+            all_out_edges = self.graph.out_edges(a, data=True)
+            for _, dst, data in all_out_edges:
+                self.graph.add_edge(next_node, dst, **data)
 
-            # handle ARM vs THUMB...
-            if is_arm:
-                a_real_addr = a_addr & 0xFFFF_FFFE
-                b_real_addr = b_addr & 0xFFFF_FFFE
-            else:
-                a_real_addr = a_addr
-                b_real_addr = b_addr
+            node_keys_to_append[next_node_addr] = get_block_key(next_node)
 
-            if a_real_addr <= b_real_addr < a_real_addr + a_size:
-                # They are overlapping
-
+            # make sure there is a function begins there
+            if not self.functions.contains_addr(next_node_addr):
                 try:
-                    block = self.project.factory.fresh_block(
-                        a_addr, b_real_addr - a_real_addr, backup_state=self._base_state
-                    )
-                except SimTranslationError:
-                    a_key = b_key
-                    continue
-                if block.capstone.insns and all(self._is_noop_insn(insn) for insn in block.capstone.insns):
-                    # It's a big nop - no function starts with nop
-                    a = self.graph.get_node_by_key(a_key)
-                    b = self.graph.get_node_by_key(b_key)
+                    snippet = self._to_snippet(addr=next_node_addr, size=next_node_size, base_state=self._base_state)
+                    self.functions.add_node(next_node_addr, snippet)
+                    # create function edges going to the next node as outside transitions
+                    native_specs = isinstance(self.functions, RecoveryFunctionManager)
+                    for _, dst, _ in all_out_edges:
+                        dst_spec = self._block_node_spec(dst.addr) if native_specs else None
+                        self.functions.add_outside_transition_to(
+                            next_node_addr,
+                            snippet,
+                            dst.addr if dst_spec is None else dst_spec,
+                            to_function_addr=dst.function_address,
+                            ins_addr=next_node.instruction_addrs[-1] if next_node.instruction_addrs else next_node.addr,
+                            stmt_idx=DEFAULT_STATEMENT,
+                        )
+                except (SimEngineError, SimMemoryError):
+                    return
 
-                    # add b to indices
-                    self._model.add_node(b_addr, b)
+    def _leading_nop_length(self, a: CFGNode, function_alignment: int, is_arm: bool) -> int | None:
+        """
+        The length of the alignment nops that the block of the node starts with, up to the next aligned address.
+        """
+        # this function might be created from linear sweeping
+        a_real_addr = a.addr & 0xFFFF_FFFE if is_arm else a.addr
+        try:
+            block = self._lift(a.addr, size=function_alignment - (a_real_addr % function_alignment))
+        except SimTranslationError:
+            return None
 
-                    # shrink a
-                    self._shrink_node(a, b_addr - a_addr, remove_function=False)
+        if self._is_noop_block(self.project.arch, block):
+            # fast path: in most cases, the entire block is a single byte or multi-byte nop, which VEX
+            # optimizer is able to tell
+            return block.size
 
-                    a_key = b_key
-                    continue
+        # this is not a no-op block. Determine where nop instructions terminate.
+        insns = block.capstone.insns
+        if not insns:
+            return None
+        if self.project.simos is not None and self.project.simos.name == "Win32" and insns[0].mnemonic == "mov":
+            # hot-patch points on Windows DLLs
+            # https://devblogs.microsoft.com/oldnewthing/20110921-00/?p=9583
+            return None
+        return self._get_nop_length(insns)
 
-                all_functions = self.kb.functions
+    def _resolve_overlapping_blocks(self, a_key: CFGNODE_K, b_key: CFGNODE_K, big_nop: bool | None = None) -> bool:
+        """
+        Handle two overlapping blocks a and b (a starts first). Returns True if b was removed, in which case a stays
+        the block that the following blocks are compared with. big_nop tells whether the bytes between a and b are
+        all nops; they are lifted to find out if it is None.
+        """
 
-                # now things are a little harder
-                # if there is no incoming edge to b, we should replace b with a
-                # this is mostly because we misidentified the function beginning. In fact a is the function beginning,
-                # but somehow we thought b is the beginning
-                if a_addr + a_size == b_addr + b_size:
-                    b = self.graph.get_node_by_key(b_key)
-                    in_edges = len([_ for _, _, data in self.graph.in_edges([b], data=True)])
-                    if in_edges == 0 and b in self.graph:
-                        # we use node a to replace node b
-                        # link all successors of b to a
-                        a = self.graph.get_node_by_key(a_key)
-                        for _, dst, data in self.graph.out_edges([b], data=True):
-                            self.graph.add_edge(a, dst, **data)
+        a_addr = block_key_to_addr(a_key)
+        b_addr = block_key_to_addr(b_key)
+        a_size = block_key_to_size(a_key)
+        b_size = block_key_to_size(b_key)
+        assert a_size is not None and b_size is not None
 
-                        self._model.remove_node(b_addr, b)
-                        self.graph.remove_node(b)
+        # handle ARM vs THUMB...
+        if is_arm_arch(self.project.arch):
+            a_real_addr = a_addr & 0xFFFF_FFFE
+            b_real_addr = b_addr & 0xFFFF_FFFE
+        else:
+            a_real_addr = a_addr
+            b_real_addr = b_addr
 
-                        if b_addr in all_functions:
-                            del all_functions[b_addr]
+        if big_nop is None:
+            try:
+                block = self.project.factory.fresh_block(
+                    a_addr, b_real_addr - a_real_addr, backup_state=self._base_state
+                )
+            except SimTranslationError:
+                return False
+            big_nop = bool(block.capstone.insns) and all(self._is_noop_insn(insn) for insn in block.capstone.insns)
+        if big_nop:
+            # It's a big nop - no function starts with nop
+            a = self.graph.get_node_by_key(a_key)
+            b = self.graph.get_node_by_key(b_key)
 
-                        # skip b
-                        removed_node_keys.add(b_key)
+            # add b to indices
+            self._model.add_node(b_addr, b)
 
-                        continue
+            # shrink a
+            self._shrink_node(a, b_addr - a_addr, remove_function=False)
+            return False
 
-                # next case - if b is directly from function prologue detection, or a basic block that is a successor of
-                # a wrongly identified basic block, we might be totally misdecoding b
+        all_functions = self.kb.functions
+
+        # now things are a little harder
+        # if there is no incoming edge to b, we should replace b with a
+        # this is mostly because we misidentified the function beginning. In fact a is the function beginning,
+        # but somehow we thought b is the beginning
+        if a_addr + a_size == b_addr + b_size:
+            b = self.graph.get_node_by_key(b_key)
+            in_edges = len([_ for _, _, data in self.graph.in_edges([b], data=True)])
+            if in_edges == 0 and b in self.graph:
+                # we use node a to replace node b
+                # link all successors of b to a
                 a = self.graph.get_node_by_key(a_key)
-                b = self.graph.get_node_by_key(b_key)
-                if (not b.instruction_addrs or b.instruction_addrs[0] not in a.instruction_addrs) and b in self.graph:
-                    # use a, truncate b
+                for _, dst, data in self.graph.out_edges([b], data=True):
+                    self.graph.add_edge(a, dst, **data)
 
-                    new_b_addr = a_addr + a_size  # b starts right after a terminates
-                    new_b_size = b_addr + b_size - new_b_addr  # this may not be the size we want, since b might be
-                    # misdecoded
+                self._model.remove_node(b_addr, b)
+                self.graph.remove_node(b)
 
-                    # totally remove b
-                    self._model.remove_node(b_addr, b)
-                    self.graph.remove_node(b)
+                if b_addr in all_functions:
+                    del all_functions[b_addr]
 
-                    if b_addr in all_functions:
-                        del all_functions[b_addr]
+                # skip b
+                return True
 
-                    removed_node_keys.add(b_key)
+        # next case - if b is directly from function prologue detection, or a basic block that is a successor of
+        # a wrongly identified basic block, we might be totally misdecoding b
+        a = self.graph.get_node_by_key(a_key)
+        b = self.graph.get_node_by_key(b_key)
+        if (not b.instruction_addrs or b.instruction_addrs[0] not in a.instruction_addrs) and b in self.graph:
+            # use a, truncate b
 
-                    if new_b_size > 0:
-                        # there are still some parts left in node b - we don't want to lose it
-                        dummy_job = CFGJob(new_b_addr, a.function_address, "Ijk_Boring", job_type=CFGJobType.NORMAL)
-                        self._scan_block(dummy_job)
+            new_b_addr = a_addr + a_size  # b starts right after a terminates
+            new_b_size = b_addr + b_size - new_b_addr  # this may not be the size we want, since b might be
+            # misdecoded
 
-                    continue
+            # totally remove b
+            self._model.remove_node(b_addr, b)
+            self.graph.remove_node(b)
 
-                # for other cases, we'll let them be for now
+            if b_addr in all_functions:
+                del all_functions[b_addr]
 
-            a_key = b_key  # update a
+            if new_b_size > 0:
+                # there are still some parts left in node b - we don't want to lose it
+                dummy_job = CFGJob(new_b_addr, a.function_address, "Ijk_Boring", job_type=CFGJobType.NORMAL)
+                self._scan_block(dummy_job)
+
+            return True
+
+        # for other cases, we'll let them be for now
+        return False
 
     def _remove_node(self, node):
         """
@@ -5496,14 +5202,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                             full_funcs_to_remove.append(func_addr)
                             break
 
-                    if out_degree < 2:
-                        block = self._lift(block_addr)
-                        if block.vex.jumpkind == "Ijk_NoDecode":
-                            l.debug(
-                                "Removing function at %#x because of block at #%x jumps to data", func_addr, block.addr
-                            )
-                            full_funcs_to_remove.append(func_addr)
-                            break
+                    if out_degree < 2 and self._lift_jumpkind(block_addr) == "Ijk_NoDecode":
+                        l.debug("Removing function at %#x because of block at #%x jumps to data", func_addr, block_addr)
+                        full_funcs_to_remove.append(func_addr)
+                        break
                 # TODO: Handle Ijk_Privileged in user-space binaries
                 # TODO: Include conditional jumps that jump to data
 
@@ -5543,43 +5245,39 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             for returning_function_addr in new_returning_functions:
                 self._pending_jobs.add_returning_function(returning_function_addr)
-                if returning_function_addr in self._function_returns:
-                    for fr in self._function_returns[returning_function_addr]:
+                frs = self._function_returns.take_function_returns(returning_function_addr)
+                if frs is not None:
+                    for callee_func_addr, caller_func_addr, _, return_to in frs:
                         # Confirm them all
-                        if not self.kb.functions.contains_addr(fr.caller_func_addr):
+                        if not self.kb.functions.contains_addr(caller_func_addr):
                             # FIXME: A potential bug might arise here. After post processing (phase 2), if the function
                             # specified by fr.caller_func_addr has been merged to another function during phase 2, we
                             # will simply skip this FunctionReturn here. It might lead to unconfirmed fake_ret edges
                             # in the newly merged function. Fix this bug in the future when it becomes an issue.
                             continue
 
-                        if self.kb.functions.get_by_addr(fr.caller_func_addr, meta_only=True).returning is not True:
-                            self._updated_nonreturning_functions.add(fr.caller_func_addr)
+                        if self.kb.functions.get_by_addr(caller_func_addr, meta_only=True).returning is not True:
+                            self._updated_nonreturning_functions.add(caller_func_addr)
 
-                        return_to_node = next(self.model.nodes_by_addr(fr.return_to), None)
+                        return_to_node = next(self.model.nodes_by_addr(return_to), None)
                         if return_to_node is None:
-                            return_to_snippet = self._to_snippet(addr=fr.return_to, base_state=self._base_state)
+                            return_to_snippet = self._snippet_spec(addr=return_to, base_state=self._base_state)
                         else:
-                            return_to_snippet = self._to_snippet(cfg_node=return_to_node)
+                            return_to_snippet = self._snippet_spec(cfg_node=return_to_node)
 
-                        self.kb.functions.add_return_from_call(
-                            fr.caller_func_addr, fr.callee_func_addr, return_to_snippet
-                        )
-
-                    del self._function_returns[returning_function_addr]
+                        self.kb.functions.add_return_from_call(caller_func_addr, callee_func_addr, return_to_snippet)
 
             for nonreturning_function_addr in new_not_returning_functions:
                 self._pending_jobs.add_nonreturning_function(nonreturning_function_addr)
-                if nonreturning_function_addr in self._function_returns:
-                    for fr in self._function_returns[nonreturning_function_addr]:
+                frs = self._function_returns.take_function_returns(nonreturning_function_addr)
+                if frs is not None:
+                    for _, caller_func_addr, _, _ in frs:
                         # Remove all pending FakeRet edges
                         if (
-                            self.kb.functions.contains_addr(fr.caller_func_addr)
-                            and self.kb.functions.get_by_addr(fr.caller_func_addr).returning is not True
+                            self.kb.functions.contains_addr(caller_func_addr)
+                            and self.kb.functions.get_by_addr(caller_func_addr).returning is not True
                         ):
-                            self._updated_nonreturning_functions.add(fr.caller_func_addr)
-
-                    del self._function_returns[nonreturning_function_addr]
+                            self._updated_nonreturning_functions.add(caller_func_addr)
 
     def _pop_pending_job(self, returning=True) -> CFGJob | None:
         while self._pending_jobs:
@@ -5747,6 +5445,164 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     # Function utils
     #
 
+    def _install_recovery_functions(self) -> None:
+        """
+        Replace kb.functions with a RecoveryFunctionManager for the duration of the scan. make_functions() builds
+        the final FunctionManager from it.
+        """
+        existing = self.kb.functions
+        if not isinstance(existing, RecoveryFunctionManager):
+            self.kb.functions = RecoveryFunctionManager(self.kb, existing=existing)
+
+    def _uninstall_recovery_functions(self) -> None:
+        """
+        Put a plain FunctionManager back when the analysis ends before make_functions() replaced kb.functions.
+        """
+        if isinstance(self.kb.functions, RecoveryFunctionManager):
+            self.kb.functions = self.kb.functions.to_function_manager()
+
+    #
+    # make_functions() in Rust
+    #
+
+    def _functions_builder(self, tmp_functions) -> FunctionsBuilder | None:
+        if (
+            not isinstance(tmp_functions, RecoveryFunctionManager)
+            or self._detect_tail_calls
+            or self.graph.addr_type != "int"
+            or self.graph._extra_edge_attrs
+            or not self._make_functions_methods_unchanged()
+        ):
+            return None
+        project = self.project
+        hooks = {addr: hooker.kwargs.get("length", 0) or 0 for addr, hooker in project._sim_procedures.items()}
+        return FunctionsBuilder(
+            self.graph._graph,
+            tmp_functions.store,
+            hooks,
+            self._syscall_addr_floor(),
+            project.simos.is_syscall_addr,
+            self._new_function_traits,
+            self._snippet_for_builder,
+            self._loader_snapshot,
+            self._addrs_belong_to_same_section,
+            is_arm_arch(project.arch),
+            self._skip_unmapped_addrs,
+        )
+
+    def _normalize_with_rust(self) -> bool:
+        graph = self.graph
+        if (
+            graph.addr_type != "int"
+            or graph._extra_edge_attrs
+            or graph._node_attrs
+            or type(self)._normalize_core is not CFGBase._normalize_core
+        ):
+            return False
+
+        keys = graph._keys
+
+        def _detach(idx: int) -> None:
+            node = keys._drop(idx)
+            if node is not None:
+                node._detach()
+
+        no_return, groups, warnings = normalize_cfg_graph(graph._graph, _detach, is_arm_arch(self.project.arch))
+        model = self.model
+        for addr in no_return:
+            model.mark_node_addr_has_return(addr, has_return=False)
+        for smallest_addr, other_addrs in groups:
+            self._normalize_jump_tables(smallest_addr, other_addrs)
+        for kind, a, b in warnings:
+            if kind == 0:
+                l.warning("Unexpected edge with ins_addr being None: %#x -> %#x.", a, b)
+            else:
+                l.warning(
+                    "Found completely overlapping nodes at %#x and %#x. It usually indicates an error in CFG "
+                    "recovery. Skip.",
+                    a,
+                    b,
+                )
+        self.normalized = True
+        return True
+
+    def _alignment_verdicts(self, func_addrs: list[int]) -> list[bool | None] | None:
+        fm = self.kb.functions
+        return self._alignment_verdicts_from_graphs([fm.get_by_addr(a)._graph for a in func_addrs])
+
+    def _alignment_verdicts_from_graphs(self, graphs: list[FunctionGraph]) -> list[bool | None] | None:
+        arch = self.project.arch
+        if (
+            arch.name not in ("X86", "AMD64")
+            or self._loader_snapshot is None
+            or self.project.kb.patches.values()
+            or type(self)._is_noop_block is not CFGBase._is_noop_block
+            or type(self)._is_noop_insn is not CFGBase._is_noop_insn
+        ):
+            return None
+        return x86_alignment_verdicts(self._loader_snapshot, self.graph._graph, graphs, arch.name == "AMD64")
+
+    def _make_functions_methods_unchanged(self) -> bool:
+        """
+        Whether this class keeps the CFGBase versions of the methods that the FunctionsBuilder replaces.
+        """
+        cls = type(self)
+        return (
+            cls._graph_bfs_custom is CFGBase._graph_bfs_custom
+            and cls._graph_traversal_handler is CFGBase._graph_traversal_handler
+            and cls._addr_to_funcaddr is CFGBase._addr_to_funcaddr
+            and cls._to_snippet is CFGBase._to_snippet
+            and cls._node_key_to_snippet is CFGBase._node_key_to_snippet
+            and cls._addrs_belong_to_same_section is CFGBase._addrs_belong_to_same_section
+            and cls._one_fakeret_node_key is CFGBase._one_fakeret_node_key
+        )
+
+    def _new_function_traits(self, addr: int) -> tuple[bool, bool, bool | None, str]:
+        """
+        (is_syscall, is_simprocedure, returning, name) of a function that FunctionManager would create at addr.
+        """
+        func = Function(self.kb.functions, addr)
+        return func.is_syscall, func.is_simprocedure, func.returning, func.name
+
+    def _snippet_for_builder(self, addr: int, size: int | None, thumb: bool, mode: int):
+        """
+        The node spec of a snippet the FunctionsBuilder does not build itself. mode: 0 is _to_snippet(), 2 is
+        project.factory.snippet(); odd modes return None on SimEngineError.
+        """
+        try:
+            if mode < 2:
+                node = self._to_snippet(addr=addr, size=size, thumb=thumb, base_state=self._base_state)
+            else:
+                node = self.project.factory.snippet(addr)
+        except SimEngineError:
+            if mode & 1:
+                return None
+            raise
+        return node_spec(node)
+
+    def _snippet_spec(self, cfg_node=None, addr=None, size=None, thumb=False, jumpkind=None, base_state=None):
+        """
+        The (kind, addr, size, thumb) node spec that _to_snippet() would build a CodeNode for, without the object.
+        """
+        if cfg_node is not None:
+            addr = cfg_node.addr
+            size = cfg_node.size
+            thumb = cfg_node.thumb
+
+        if addr is None:
+            raise ValueError("_snippet_spec(): Either cfg_node or addr must be provided.")
+
+        if self.project.is_hooked(addr) and jumpkind != "Ijk_NoHook":
+            hooker = self.project._sim_procedures[addr]
+            return NodeKind.HOOK, addr, hooker.kwargs.get("length", 0) or 0, False
+
+        if cfg_node is not None and not cfg_node.is_simprocedure and not cfg_node.is_syscall:
+            return NodeKind.BLOCK, addr, size, bool(thumb)
+        # fall back to using the factory to create a snippet
+        return node_spec(
+            self.project.factory.snippet(addr, size=size, jumpkind=jumpkind, thumb=thumb, backup_state=base_state)
+        )
+
     def _function_add_node(self, cfg_node, function_addr):
         """
         Adds node to function manager, converting address to CodeNode if
@@ -5756,7 +5612,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :param int function_addr:   Address of the current function.
         :return: None
         """
-        snippet = self._to_snippet(cfg_node=cfg_node)
+        snippet = self._snippet_spec(cfg_node=cfg_node)
         self.kb.functions.add_node(function_addr, snippet)
         self._function_add_x87_node(function_addr, cfg_node)
 
@@ -5785,15 +5641,15 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         try:
             target_node = next(self.model.nodes_by_addr(dst_addr), None)
             if target_node is None:
-                target_snippet = self._to_snippet(addr=dst_addr, base_state=self._base_state)
+                target_snippet = self._snippet_spec(addr=dst_addr, base_state=self._base_state)
             else:
-                target_snippet = self._to_snippet(cfg_node=target_node)
+                target_snippet = self._snippet_spec(cfg_node=target_node)
 
             if src_node is None:
                 # Add this basic block into the function manager
                 self.kb.functions.add_node(src_func_addr, target_snippet)
             else:
-                src_snippet = self._to_snippet(cfg_node=src_node)
+                src_snippet = self._snippet_spec(cfg_node=src_node)
                 if not to_outside:
                     self.kb.functions.add_transition_to(
                         src_func_addr,
@@ -5835,7 +5691,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if src_node is None:
                 self.kb.functions.add_node(function_addr, addr, syscall=syscall)
             else:
-                src_snippet = self._to_snippet(cfg_node=src_node)
+                src_snippet = self._snippet_spec(cfg_node=src_node)
 
                 return_to_outside = False
 
@@ -5869,14 +5725,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         target_node = next(self.model.nodes_by_addr(addr))
         if target_node is None:
-            target_snippet = self._to_snippet(addr=addr, base_state=self._base_state)
+            target_snippet = self._snippet_spec(addr=addr, base_state=self._base_state)
         else:
-            target_snippet = self._to_snippet(cfg_node=target_node)
+            target_snippet = self._snippet_spec(cfg_node=target_node)
 
         if src_node is None:
             self.kb.functions.add_node(src_func_addr, target_snippet)
         else:
-            src_snippet = self._to_snippet(cfg_node=src_node)
+            src_snippet = self._snippet_spec(cfg_node=src_node)
             self.kb.functions.add_fakeret_to(src_func_addr, src_snippet, target_snippet, confirmed=confirmed)
 
     def _function_add_return_site(self, addr, function_addr):
@@ -5889,7 +5745,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         :return: None
         """
         node = next(self.model.nodes_by_addr(addr), None)
-        target = self._to_snippet(node) if node is not None else addr
+        target = self._snippet_spec(node) if node is not None else addr
         self.kb.functions.add_return_from(function_addr, target)
 
     def _function_add_return_edge(self, return_from_addr, return_to_addr, function_addr):
@@ -5905,10 +5761,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         return_to_node = next(self.model.nodes_by_addr(return_to_addr), None)
         if return_to_node is None:
-            return_to_snippet = self._to_snippet(addr=return_to_addr, base_state=self._base_state)
+            return_to_snippet = self._snippet_spec(addr=return_to_addr, base_state=self._base_state)
             to_outside = False
         else:
-            return_to_snippet = self._to_snippet(cfg_node=return_to_node)
+            return_to_snippet = self._snippet_spec(cfg_node=return_to_node)
             to_outside = return_to_node.function_address != function_addr
 
         self.kb.functions.add_return_from_call(
@@ -6070,7 +5926,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     irsb.jumpkind = "Ijk_Ret"
 
     def _lifter_register_readonly_regions(self):
-        pyvex.pvc.deregister_all_readonly_regions()
+        deregister_all_readonly_regions()
 
         if self.project.arch.name in {"MIPS64", "MIPS32"} or is_arm_arch(self.project.arch):
             self._ro_region_cdata_cache = []
@@ -6095,7 +5951,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         except KeyError:
                             continue
                         self._ro_region_cdata_cache.append(content)
-                        pyvex.pvc.register_readonly_region(start, len(content), content)
+                        register_readonly_region(start, len(content), content)
 
             if self.project.arch.name in {"MIPS64", "MIPS32"}:
                 # also map .got
@@ -6106,7 +5962,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         except KeyError:
                             continue
                         self._ro_region_cdata_cache.append(content)
-                        pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
+                        register_readonly_region(section.vaddr, len(content), content)
 
         elif self.project.arch.name in {"AMD64", "X86"} and isinstance(self.project.simos, SimWindows):
             # register sections that hold jump/call targets so that rip-relative import calls and jumps
@@ -6128,7 +5984,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     except KeyError:
                         continue
                     self._ro_region_cdata_cache.append(content)
-                    pyvex.pvc.register_readonly_region(section.vaddr, len(content), content)
+                    register_readonly_region(section.vaddr, len(content), content)
             self._fold_ro_const_loads = bool(self._ro_region_cdata_cache)
 
     @staticmethod
@@ -6147,8 +6003,98 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return result
 
     def _lifter_deregister_readonly_regions(self):
-        pyvex.pvc.deregister_all_readonly_regions()
+        deregister_all_readonly_regions()
         self._ro_region_cdata_cache = None
+        self._rust_lifter = None
+
+    def _init_rust_lifter(self) -> VexLifter | None:
+        """
+        Set up direct libVEX lifting for the main scan, or return None when the Python lifting path must be used
+        for every block: the Rust lifter reproduces exactly one configuration of ``Block.vex_nostmt`` (the default
+        VEX engine lifting from the loader's read-only memory view with libVEX as the first registered lifter and no
+        post-processors), and anything else (pcode, self-modifying code, patches/base state, extra lifters) keeps
+        the Python path. A CFBlanket gets lazily lifted Blocks for the Rust-lifted blocks (_cfb_profile).
+        """
+        engine = self.project.factory.default_engine
+        if not isinstance(engine, VEXLifter) or engine.selfmodifying_code or engine._single_step:
+            return None
+        if self._base_state is not None or self.project.kb.patches.values():
+            return None
+        arch = self.project.arch
+        arch_lifters = pyvex_lifters.get(arch.name)
+        if not arch_lifters or arch_lifters[0] is not LibVEXLifter or pyvex_postprocessors.get(arch.name):
+            return None
+        if arch.vex_archinfo is None or not isinstance(arch.vex_arch, str):
+            return None
+        memory = self.project.loader.memory_ro_view
+        if memory is None:
+            return None
+        try:
+            return VexLifter(
+                arch.vex_arch,
+                arch.vex_archinfo,
+                isinstance(arch, ArchARM),
+                memory._flattened_backers,
+                _libvex_lock,
+            )
+        except (RuntimeError, ValueError, TypeError) as ex:
+            l.debug("Direct libVEX lifting unavailable: %s", ex)
+            return None
+
+    def _lift_jumpkind(self, addr: int) -> str:
+        """
+        ``self._lift(addr).vex.jumpkind``, through the Rust lifter when it can lift the block.
+        """
+        lifter = self._rust_lifter
+        if lifter is not None and not self.project.is_hooked(addr):
+            jumpkind = lifter.lift_jumpkind(addr)
+            if jumpkind is not None:
+                return jumpkind
+        return self._lift(addr).vex.jumpkind
+
+    def _lift_exit_summary(self, addr: int) -> tuple[int, int, str, int | None] | None:
+        """
+        The size, the instruction count, the jumpkind and the constant default exit target of
+        ``project.factory.block(addr).vex`` through the Rust lifter. None when the block must take the Python lifting
+        path.
+        """
+        lifter = self._rust_lifter
+        if lifter is None:
+            return None
+        engine = self.project.factory.default_engine
+        assert isinstance(engine, VEXLifter)
+        return lifter.lift_exit_summary(
+            addr, engine._default_opt_level, engine.default_strict_block_end, self.project._sim_procedures
+        )
+
+    def _block_node_spec(self, addr: int) -> NodeSpec | None:
+        """
+        The node spec of ``project.factory.snippet(addr)`` if it is a block that the Rust lifter can lift. None
+        otherwise.
+        """
+        simos = self.project.simos
+        if simos is None or self.project.is_hooked(addr) or simos.is_syscall_addr(addr):
+            return None
+        summary = self._lift_exit_summary(addr)
+        if summary is None:
+            return None
+        return NodeKind.BLOCK, addr, summary[0], isinstance(self.project.arch, ArchARM) and addr & 1 == 1
+
+    def _lift_summary(self, addr: int, max_size: int, initial_regs) -> tuple[LiftSummary | None, bytes | None]:
+        """
+        The statement-less main-scan lift through the Rust lifter. Returns (None, None) when the block must take the
+        Python lifting path; the second item holds the block bytes when they lie within one loader backer.
+        """
+        lifter = self._rust_lifter
+        if lifter is None:
+            return None, None
+        result = lifter.lift(addr, max_size, initial_regs, self._fold_ro_const_loads)
+        if result is None:
+            self._lift_stats["python"] += 1
+            self._lift_stats[f"fallback:{lifter.last_fallback}"] += 1
+            return None, None
+        self._lift_stats["rust"] += 1
+        return result
 
     #
     # Initial registers
@@ -6425,41 +6371,49 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
             # Let's try to create the pyvex IRSB directly, since it's much faster
             nodecode = False
-            irsb: pyvex.IRSB | PcodeIRSB | None = None
-            lifted_block: Block = None  # type: ignore
-            try:
-                lifted_block = self._lift(
-                    addr,
-                    size=distance,
-                    collect_data_refs=True,
-                    strict_block_end=True,
-                    load_from_ro_regions=True,
-                    const_prop=self._fold_ro_const_loads,
-                    initial_regs=initial_regs,
-                )
-                irsb = lifted_block.vex_nostmt  # may raise SimTranslationError
-            except SimTranslationError:
-                nodecode = True
-
+            irsb: LiftSummary | pyvex.IRSB | PcodeIRSB | None = None
+            lifted_block: Block | None = None
             irsb_string: bytes = b""
-            lifted_block_bytes = lifted_block.bytes if lifted_block.bytes is not None else b""
-            if lifted_block is not None:
-                irsb_string = lifted_block_bytes[: irsb.size] if irsb is not None else lifted_block_bytes
+            summary, summary_bytes = self._lift_summary(addr, distance, initial_regs)
+            if summary is not None:
+                irsb = summary
+                irsb_string = (
+                    summary_bytes
+                    if summary_bytes is not None
+                    else self.project.loader.memory_ro_view.load(real_addr, irsb.size)
+                )
+            else:
+                try:
+                    lifted_block = self._lift(
+                        addr,
+                        size=distance,
+                        collect_data_refs=True,
+                        strict_block_end=True,
+                        load_from_ro_regions=True,
+                        const_prop=self._fold_ro_const_loads,
+                        initial_regs=initial_regs,
+                    )
+                    irsb = lifted_block.vex_nostmt  # may raise SimTranslationError
+                except SimTranslationError:
+                    nodecode = True
+
+                lifted_block_bytes = lifted_block.bytes if lifted_block.bytes is not None else b""
+                if lifted_block is not None:
+                    irsb_string = lifted_block_bytes[: irsb.size] if irsb is not None else lifted_block_bytes
 
             # special logic during the complete scanning phase
             if cfg_job.job_type == CFGJobType.COMPLETE_SCANNING and is_arm_arch(self.project.arch) and irsb is not None:
                 # it's way too easy to incorrectly disassemble THUMB code contains 0x4f as ARM code svc?? #????
                 # if we get a single block that getting decoded to svc?? under ARM mode, we treat it as nodecode
-                if (
-                    addr % 4 == 0
-                    and irsb.jumpkind == "Ijk_Sys_syscall"
-                    and (
-                        lifted_block.capstone.insns
-                        and lifted_block.capstone.insns[-1].mnemonic.startswith("svc")
-                        and lifted_block.capstone.insns[-1].operands[0].imm > 255
-                    )
-                ):
-                    nodecode = True
+                if addr % 4 == 0 and irsb.jumpkind == "Ijk_Sys_syscall":
+                    # the Rust path has no Block; a size-bound Block disassembles the same bytes without lifting
+                    capstone_block = lifted_block if lifted_block is not None else self._lift(addr, size=irsb.size)
+                    if (
+                        capstone_block.capstone.insns
+                        and capstone_block.capstone.insns[-1].mnemonic.startswith("svc")
+                        and capstone_block.capstone.insns[-1].operands[0].imm > 255
+                    ):
+                        nodecode = True
 
                 if (nodecode or irsb.size == 0 or irsb.jumpkind == "Ijk_NoDecode") and switch_mode_on_nodecode:
                     # maybe the current mode is wrong?
@@ -6472,21 +6426,31 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         irsb = cfg_node.irsb
                         return addr_0, cfg_node.function_address, cfg_node, irsb
 
-                    try:
-                        lifted_block = self._lift(
-                            addr_0,
-                            size=distance,
-                            collect_data_refs=True,
-                            strict_block_end=True,
-                            load_from_ro_regions=True,
-                            const_prop=self._fold_ro_const_loads,
-                            initial_regs=initial_regs,
+                    summary, summary_bytes = self._lift_summary(addr_0, distance, initial_regs)
+                    if summary is not None:
+                        irsb = summary
+                        lifted_block = None
+                        irsb_string = (
+                            summary_bytes
+                            if summary_bytes is not None
+                            else self.project.loader.memory_ro_view.load(real_addr, irsb.size)
                         )
-                        irsb = lifted_block.vex_nostmt
-                    except SimTranslationError:
-                        nodecode = True
+                    else:
+                        try:
+                            lifted_block = self._lift(
+                                addr_0,
+                                size=distance,
+                                collect_data_refs=True,
+                                strict_block_end=True,
+                                load_from_ro_regions=True,
+                                const_prop=self._fold_ro_const_loads,
+                                initial_regs=initial_regs,
+                            )
+                            irsb = lifted_block.vex_nostmt
+                        except SimTranslationError:
+                            nodecode = True
 
-                    irsb_string = lifted_block.bytes[: irsb.size] if irsb is not None else lifted_block.bytes
+                        irsb_string = lifted_block.bytes[: irsb.size] if irsb is not None else lifted_block.bytes
 
                     if not (nodecode or irsb.size == 0 or irsb.jumpkind == "Ijk_NoDecode"):
                         # it is decodeable
@@ -6640,6 +6604,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 if nodecode_size > 0:
                     self._seg_list.occupy(real_addr + irsb_size, nodecode_size, "nodecode")
 
+            # the CFB gets the block as lifted, before the shrink below
+            cfb_block_size = irsb.size if irsb is not None else 0
             if (
                 irsb is not None
                 and next_func_addr is not None
@@ -6648,16 +6614,28 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 and next_func_addr in irsb.instruction_addresses
             ):
                 # the next function address is not in the middle of an instruction of this block; we gotta shrink it
-                irsb._size = (next_func_addr & (~1) if is_arm_arch(self.project.arch) else next_func_addr) - real_addr
-                irsb._instruction_addresses = tuple(
-                    ins_addr for ins_addr in irsb.instruction_addresses if ins_addr < next_func_addr
-                )
-                if irsb.data_refs is not None:
+                new_size = (next_func_addr & (~1) if is_arm_arch(self.project.arch) else next_func_addr) - real_addr
+                if isinstance(irsb, LiftSummary):
+                    irsb.size = new_size
+                    irsb.instruction_addresses = tuple(
+                        ins_addr for ins_addr in irsb.instruction_addresses if ins_addr < next_func_addr
+                    )
                     irsb.data_refs = [dr for dr in irsb.data_refs if dr.ins_addr < next_func_addr]
-                irsb._exit_statements = tuple(x for x in irsb.exit_statements if x[0] < next_func_addr)
-                irsb.next = pyvex.expr.Const(
-                    pyvex.const.U32(next_func_addr) if self.project.arch.bits == 32 else pyvex.const.U64(next_func_addr)
-                )
+                    irsb.exits = [ex for ex in irsb.exits if ex.ins_addr < next_func_addr]
+                    irsb.next = next_func_addr
+                else:
+                    irsb._size = new_size
+                    irsb._instruction_addresses = tuple(
+                        ins_addr for ins_addr in irsb.instruction_addresses if ins_addr < next_func_addr
+                    )
+                    if irsb.data_refs is not None:
+                        irsb.data_refs = [dr for dr in irsb.data_refs if dr.ins_addr < next_func_addr]
+                    irsb._exit_statements = tuple(x for x in irsb.exit_statements if x[0] < next_func_addr)
+                    irsb.next = pyvex.expr.Const(
+                        pyvex.const.U32(next_func_addr)
+                        if self.project.arch.bits == 32
+                        else pyvex.const.U64(next_func_addr)
+                    )
                 irsb_string = irsb_string[: irsb.size]
 
             if (
@@ -6684,10 +6662,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 irsb=irsb,
                 thumb=is_thumb,
                 byte_string=irsb_string,
-                uses_x87_stack=irsb.uses_x87_stack if isinstance(irsb, pyvex.IRSB) else None,
+                uses_x87_stack=irsb.uses_x87_stack if isinstance(irsb, (pyvex.IRSB, LiftSummary)) else None,
             )
             if self._cfb is not None:
-                self._cfb.add_obj(real_addr, lifted_block)
+                if lifted_block is not None:
+                    self._cfb.add_obj(real_addr, lifted_block)
+                else:
+                    # the Rust lifter lifted the block
+                    self._cfb.add_scan_block(real_addr, addr, cfb_block_size, self._cfb_profile())
 
             self._model.add_node(addr, cfg_node)
 
@@ -6725,8 +6707,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     "lr_saved_on_stack" in self.functions[func_addr].info
                     and self.functions[func_addr].info["lr_saved_on_stack"]
                     and irsb.jumpkind == "Ijk_Boring"
-                    and irsb.next is not None
-                    and isinstance(irsb.next, pyvex.IRExpr.RdTmp)
+                    and (
+                        irsb.next_tmp is not None
+                        if isinstance(irsb, LiftSummary)
+                        else isinstance(irsb.next, pyvex.IRExpr.RdTmp)
+                    )
                 ):
                     # do a bunch of checks to avoid unnecessary simulation from happening
                     self._arm_track_read_lr_from_stack(irsb, self.functions[func_addr])
@@ -6836,65 +6821,40 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             if addr == func_addr or 0 < addr - func_addr <= 0x20:
                 func = self.kb.functions.get_by_addr(func_addr)
                 if "bp_as_gpr" not in func.info:
-                    ebp_as_gpr = True
-                    cap = self._lift(addr, size=cfg_node.size).capstone
-                    for insn in cap.insns:
-                        if (
-                            insn.mnemonic == "mov"
-                            and len(insn.operands) == 2
-                            and insn.operands[0].type == capstone.x86.X86_OP_REG
-                            and insn.operands[1].type == capstone.x86.X86_OP_REG
-                        ):
-                            if (
-                                insn.operands[0].reg == capstone.x86.X86_REG_EBP
-                                and insn.operands[1].reg == capstone.x86.X86_REG_ESP
-                            ):
-                                ebp_as_gpr = False
-                                break
-                        elif (
-                            insn.mnemonic == "lea"
-                            and len(insn.operands) == 2
-                            and insn.operands[0].type == capstone.x86.X86_OP_REG
-                            and insn.operands[1].type == capstone.x86.X86_OP_MEM
-                        ) and (
-                            insn.operands[0].reg == capstone.x86.X86_REG_EBP
-                            and insn.operands[1].mem.base == capstone.x86.X86_REG_ESP
-                        ):
-                            ebp_as_gpr = False
-                            break
-                    func.info["bp_as_gpr"] = ebp_as_gpr
+                    func.info["bp_as_gpr"] = self._bp_as_gpr_by_capstone(addr, cfg_node.size)
 
         elif self.project.arch.name == "AMD64" and (addr == func_addr or 0 < addr - func_addr <= 0x20):
             # determine if the function uses rbp as a general purpose register or not
             func = self.kb.functions.get_by_addr(func_addr)
             if "bp_as_gpr" not in func.info:
-                rbp_as_gpr = True
-                cap = self._lift(addr, size=cfg_node.size).capstone
-                for insn in cap.insns:
-                    if (
-                        insn.mnemonic == "mov"
-                        and len(insn.operands) == 2
-                        and insn.operands[0].type == capstone.x86.X86_OP_REG
-                        and insn.operands[1].type == capstone.x86.X86_OP_REG
-                    ):
-                        if (
-                            insn.operands[0].reg == capstone.x86.X86_REG_RBP
-                            and insn.operands[1].reg == capstone.x86.X86_REG_RSP
-                        ):
-                            rbp_as_gpr = False
-                            break
-                    elif (
-                        insn.mnemonic == "lea"
-                        and len(insn.operands) == 2
-                        and insn.operands[0].type == capstone.x86.X86_OP_REG
-                        and insn.operands[1].type == capstone.x86.X86_OP_MEM
-                    ) and (
-                        insn.operands[0].reg == capstone.x86.X86_REG_RBP
-                        and insn.operands[1].mem.base == capstone.x86.X86_REG_RSP
-                    ):
-                        rbp_as_gpr = False
-                        break
-                func.info["bp_as_gpr"] = rbp_as_gpr
+                func.info["bp_as_gpr"] = self._bp_as_gpr_by_capstone(addr, cfg_node.size)
+
+    def _bp_as_gpr_by_capstone(self, addr: int, size: int) -> bool:
+        """
+        Does the block not set up the frame pointer (`mov ebp/rbp, esp/rsp` or `lea ebp/rbp, [esp/rsp ...]`)?
+        """
+        if self.project.arch.name == "AMD64":
+            bp, sp = capstone.x86.X86_REG_RBP, capstone.x86.X86_REG_RSP
+        else:
+            bp, sp = capstone.x86.X86_REG_EBP, capstone.x86.X86_REG_ESP
+        cap = self._lift(addr, size=size).capstone
+        for insn in cap.insns:
+            if (
+                insn.mnemonic == "mov"
+                and len(insn.operands) == 2
+                and insn.operands[0].type == capstone.x86.X86_OP_REG
+                and insn.operands[1].type == capstone.x86.X86_OP_REG
+            ):
+                if insn.operands[0].reg == bp and insn.operands[1].reg == sp:
+                    return False
+            elif (
+                insn.mnemonic == "lea"
+                and len(insn.operands) == 2
+                and insn.operands[0].type == capstone.x86.X86_OP_REG
+                and insn.operands[1].type == capstone.x86.X86_OP_MEM
+            ) and (insn.operands[0].reg == bp and insn.operands[1].mem.base == sp):
+                return False
+        return True
 
     def _extract_node_cluster_by_dependency(self, addr, include_successors=False) -> set[int]:
         to_remove = {addr}
@@ -6974,7 +6934,19 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         )
 
     def _remove_jobs_by_source_node_addr(self, addr: int):
-        self._remove_job(lambda j: j.src_node is not None and j.src_node.addr == addr)
+        assert self._scan_state is not None
+        self._scan_state.remove_jobs_by_src_addr(addr)
+
+    def _orphan_scan_node(self, node: CFGNode) -> None:
+        """
+        Call before removing a node from the graph during the scan: queued and pending jobs that reference it keep
+        the (then detached) node object, as they did when jobs held CFGNode objects.
+        """
+        if self._scan_state is None:
+            return
+        idx = self.graph._id_of_node(node)
+        if idx is not None:
+            self._scan_state.orphan_node(idx, node)
 
     def _cascading_remove_lifted_blocks(self, addr: int):
         # first let's consider both predecessors and successors
@@ -7007,11 +6979,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self._update_unscanned_addr(assumption.addr)
             existing_node_arm = next(self.model.nodes_by_addr(assumption_addr), None)
             if existing_node_arm is not None:
+                self._orphan_scan_node(existing_node_arm)
                 self._model.remove_node(assumption_addr, existing_node_arm)
             existing_node_thumb = None
             if existing_node_arm is None:
                 existing_node_thumb = next(self.model.nodes_by_addr(assumption_addr + 1), None)
                 if existing_node_thumb is not None:
+                    self._orphan_scan_node(existing_node_thumb)
                     self._model.remove_node(assumption_addr + 1, existing_node_thumb)
 
             for existing_node in [existing_node_arm, existing_node_thumb]:
@@ -7026,7 +7000,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
                 # update indirect_jumps_to_resolve
                 self._indirect_jumps_to_resolve = {
-                    ij for ij in self._indirect_jumps_to_resolve if ij.addr != existing_node.addr
+                    ij: None for ij in self._indirect_jumps_to_resolve if ij.addr != existing_node.addr
                 }
 
                 self._remove_jobs_by_source_node_addr(existing_node.addr)
@@ -7051,22 +7025,32 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             irsb = self.project.factory.block(irsb.addr, size=irsb.size, opt_level=1, cross_insn_opt=False).vex
 
         # the lui/daddu/daddiu sequence may be interleaved with other prologue instructions, so scan the whole block
+        gp_offset = self.project.arch.registers["gp"][0]
         insn_addr = irsb.addr
         last_gp_setting_insn_addr = None
         for stmt in irsb.statements:
             if isinstance(stmt, pyvex.IRStmt.IMark):
                 insn_ctr += 1
                 insn_addr = stmt.addr
-            elif isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == self.project.arch.registers["gp"][0]:
+            elif isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == gp_offset:
                 last_gp_setting_insn_id = insn_ctr
                 last_gp_setting_insn_addr = insn_addr
 
         if last_gp_setting_insn_id is None or last_gp_setting_insn_addr is None:
             return None
         # a block that ends right after lui only yields the upper half of $gp
-        insns = self.project.factory.block(last_gp_setting_insn_addr, size=4).capstone.insns
-        if insns and insns[0].mnemonic == "lui":
-            return None
+        if self.project.arch.bits == 32:
+            # capstone decodes opcode 0x0f as lui only when rs is 0
+            word = self.project.loader.memory.unpack_word(last_gp_setting_insn_addr, size=4)
+            if word & 0xFFE0_0000 == 0x3C00_0000:
+                return None
+            decided, gp_value = self._mips_gp_from_statements(irsb, last_gp_setting_insn_id, insn_ctr, func_addr)
+            if decided:
+                return gp_value
+        else:
+            insns = self.project.factory.block(last_gp_setting_insn_addr, size=4).capstone.insns
+            if insns and insns[0].mnemonic == "lui":
+                return None
 
         # Prudently search for $gp values
         state = self.project.factory.blank_state(
@@ -7096,6 +7080,54 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if not gp.symbolic and state.solver.is_false(gp == 0xFFFFFFFF):
             return gp.concrete_value
         return None
+
+    def _mips_gp_from_statements(
+        self, irsb: pyvex.IRSB, last_gp_insn: int, insn_count: int, func_addr: int
+    ) -> tuple[bool, int | None]:
+        """
+        Run instructions 1..last_gp_insn+1 of a MIPS32 block over $gp = 0xffffffff and $t9 = func_addr, like the
+        symbolic stepping in _mips_determine_function_gp. Returns (False, None) when only symbolic stepping can
+        decide.
+        """
+        # instruction last_gp_insn+1 must exist and must not be a branch whose delay slot would run with it
+        if insn_count < last_gp_insn + 3:
+            return False, None
+        arch = self.project.arch
+        gp_offset = arch.registers["gp"][0]
+        t9_offset = arch.registers["t9"][0]
+        regs: dict[int, int | None] = {gp_offset: 0xFFFF_FFFF, t9_offset: func_addr}
+        tmps: dict[int, int | None] = {}
+
+        def ev(e: pyvex.IRExpr) -> int | None:
+            if isinstance(e, pyvex.IRExpr.Const):
+                return e.con.value
+            if isinstance(e, pyvex.IRExpr.RdTmp):
+                return tmps.get(e.tmp)
+            if isinstance(e, pyvex.IRExpr.Get):
+                return regs.get(e.offset) if e.ty == "Ity_I32" else None
+            if isinstance(e, pyvex.IRExpr.Binop) and e.op == "Iop_Add32":
+                a = ev(e.args[0])
+                b = ev(e.args[1])
+                return None if a is None or b is None else (a + b) & 0xFFFF_FFFF
+            return None
+
+        insn_ctr = 0
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.IRStmt.IMark):
+                insn_ctr += 1
+                if insn_ctr > last_gp_insn + 1:
+                    break
+            elif isinstance(stmt, pyvex.IRStmt.WrTmp):
+                tmps[stmt.tmp] = ev(stmt.data)
+            elif isinstance(stmt, pyvex.IRStmt.Put):
+                if stmt.offset in regs:
+                    regs[stmt.offset] = ev(stmt.data)
+            elif not isinstance(stmt, (pyvex.IRStmt.NoOp, pyvex.IRStmt.AbiHint)):
+                return False, None
+        gp = regs[gp_offset]
+        if gp is None:
+            return False, None
+        return True, (None if gp == 0xFFFF_FFFF else gp)
 
     def _find_thunks(self):
         if self.project.arch.name not in self.SPECIAL_THUNKS:
@@ -7287,7 +7319,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         return None
 
     def _lift(self, addr, *args, opt_level=1, cross_insn_opt=False, **kwargs):  # pylint:disable=arguments-differ
-        kwargs["extra_stop_points"] = set(self._known_thunks)
+        kwargs["extra_stop_points"] = self._known_thunk_addrs
         return super()._lift(addr, *args, opt_level=opt_level, cross_insn_opt=cross_insn_opt, **kwargs)
 
     #
@@ -7302,6 +7334,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 continue
             setattr(n, attr, value)
 
+        n._abort_flag = AbortFlag(self._abort_flag.get())
         n._exec_mem_regions = self._exec_mem_regions[::]
         n._seg_list = self._seg_list.copy()
         n._function_addresses_from_symbols = self._function_addresses_from_symbols.copy()

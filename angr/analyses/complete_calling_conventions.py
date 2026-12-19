@@ -15,7 +15,7 @@ import networkx
 from angr import claripy
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.analyses.calling_convention import CallingConventionAnalysis
-from angr.analyses.cfg import CFGFast
+from angr.analyses.cfg import CFGBase
 from angr.analyses.variable_recovery import VariableRecoveryFast
 from angr.errors import AngrRuntimeError
 from angr.knowledge_plugins.cfg import CFGModel
@@ -67,7 +67,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         recover_variables=False,
         low_priority=False,
         force=False,
-        cfg: CFGFast | CFGModel | None = None,
+        cfg: CFGBase | CFGModel | None = None,
         analyze_callsites: bool = False,
         skip_signature_matched_functions: bool = False,
         max_function_blocks: int | None = None,
@@ -107,7 +107,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         self._recover_variables = recover_variables
         self._low_priority = low_priority
         self._force = force
-        self._cfg: CFGModel | None = cfg.model if isinstance(cfg, CFGFast) else cfg
+        self._cfg: CFGModel | None = cfg.model if isinstance(cfg, CFGBase) else cfg
         self._analyze_callsites = analyze_callsites
         self._skip_signature_matched_functions = skip_signature_matched_functions
         self._max_function_blocks = max_function_blocks
@@ -155,15 +155,16 @@ class CompleteCallingConventionsAnalysis(Analysis):
         """
 
         # The sorter reads successor addresses, which are unique even with parallel call edges.
-        # Use the call graph directly so a small selection never copies the entire program.
-        directed_callgraph = self.kb.functions.callgraph
+        selected = None
         if self._prioritize_func_addrs and self._skip_other_funcs:
             if len(self._prioritize_func_addrs) == 1:
                 self._func_addrs = list(self._prioritize_func_addrs)
                 self._total_funcs = 1
                 return
-            directed_callgraph = directed_callgraph.subgraph(self._prioritize_func_addrs)
-        sorted_funcs = GraphUtils.quasi_topological_sort_nodes(directed_callgraph)
+            selected = self._prioritize_func_addrs
+        # the successors come from the callgraph without building a networkx graph of the whole program
+        successors = self.kb.functions.callgraph.successor_map(selected)
+        sorted_funcs = GraphUtils.quasi_topological_sort_successors(successors)
 
         total_funcs = 0
         for func_addr in reversed(sorted_funcs):

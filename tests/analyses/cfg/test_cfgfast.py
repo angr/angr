@@ -9,14 +9,16 @@ import logging
 import os
 import random
 import unittest
+from unittest import mock
 
 import archinfo
 
 import angr
-from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
+from angr.analyses.cfg.cfg_fast import CFGFast
+from angr.analyses.cfg.indirect_jump_resolvers import ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode
-from tests.common import bin_location, broken
+from tests.common import bin_location, broken, python_indirect_jump_resolvers
 
 l = logging.getLogger("angr.tests.test_cfgfast")
 
@@ -713,13 +715,42 @@ class TestCfgfast(unittest.TestCase):
 
         propagations.update = record_update
         propagations.discard = record_discard
-        proj.analyses.CFGFast()
+        # the Python ConstantResolver caches its results in kb.propagations
+        proj.analyses.CFGFast(indirect_jump_resolvers=python_indirect_jump_resolvers(proj, ConstantResolver))
 
         assert cached_func_addrs
         # the cached result of each function is discarded when the function is completed
         assert discarded_func_addrs == cached_func_addrs
         for func_addr in cached_func_addrs:
             assert not propagations.exists(("FCP", func_addr))
+
+    def test_rust_constant_resolver_cache_is_discarded(self):
+        # the Rust ConstantResolver caches its results in the resolver chain
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        discard = CFGFast._discard_constant_propagations
+        release = CFGFast._release_ijr_chain
+        discarded_func_addrs: set[int] = set()
+        left: list[int] = []
+
+        def record_discard(cfg, func_addrs):
+            cached = set(cfg._ijr_chain.cached_functions())
+            discarded_func_addrs.update(cached.intersection(func_addrs))
+            discard(cfg, func_addrs)
+            assert not cached.intersection(func_addrs).intersection(cfg._ijr_chain.cached_functions())
+
+        def record_release(cfg):
+            left.extend(cfg._ijr_chain.cached_functions())
+            release(cfg)
+
+        with (
+            mock.patch.object(CFGFast, "_discard_constant_propagations", record_discard),
+            mock.patch.object(CFGFast, "_release_ijr_chain", record_release),
+        ):
+            cfg = proj.analyses.CFGFast()
+        assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
+        assert discarded_func_addrs and not left
+        assert not proj.kb.propagations._propagations
 
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")

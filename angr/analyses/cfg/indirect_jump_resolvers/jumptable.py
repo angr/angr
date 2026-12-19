@@ -7,7 +7,6 @@ import logging
 import re
 import struct
 from collections import OrderedDict, defaultdict
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, cast
 
 import pyvex
@@ -800,6 +799,55 @@ class ShrBoundsConstraintHook:
         return claripy.ULE(value_expr, bound) if is_le else claripy.UGT(value_expr, bound)
 
 
+class BitCountHook:
+    """
+    Hook for tmp writes of trailing and leading zero counts.
+
+    angr lowers CtzNat/ClzNat to a chain over every bit of the operand that ends at the width for a zero operand, so
+    under VSA `bsf` of a nonzero 16-bit mask counts to [0, 64]. Count only the bits the operand's value can set; the
+    result is the same for every value up to the operand's maximum.
+    """
+
+    CTZ = frozenset({"Iop_CtzNat32", "Iop_CtzNat64"})
+    CLZ = frozenset({"Iop_ClzNat32", "Iop_ClzNat64"})
+
+    def __init__(self, b: Blade):
+        # (block address, tmp) -> (is ctz, operand tmp) for the counts in the slice
+        self.counts: dict[tuple[int, int], tuple[bool, int]] = {}
+        for block_addr, stmt_idx in b.slice.nodes():
+            if stmt_idx == DEFAULT_STATEMENT:
+                continue
+            stmt = b.get_block(block_addr).vex.statements[stmt_idx]
+            if (
+                isinstance(stmt, pyvex.IRStmt.WrTmp)
+                and isinstance(stmt.data, pyvex.IRExpr.Unop)
+                and stmt.data.op in self.CTZ | self.CLZ
+                and isinstance(stmt.data.args[0], pyvex.IRExpr.RdTmp)
+            ):
+                self.counts[(block_addr, stmt.tmp)] = (stmt.data.op in self.CTZ, stmt.data.args[0].tmp)
+
+    def hook(self, state):
+        count = self.counts.get((state.scratch.bbl_addr, state.inspect.attrs.tmp_write_num))
+        if count is None:
+            return
+        is_ctz, operand = count
+        x = state.scratch.tmp_expr(operand)
+        width = x.size()
+        k = state.solver.max(x).bit_length()
+        if not 0 < k < width:
+            return
+        # a nonzero operand below 2**k has a set bit below k
+        if is_ctz:
+            r = claripy.BVV(k - 1, width)
+            for bit in reversed(range(k - 1)):
+                r = claripy.If(x[bit] == 1, claripy.BVV(bit, width), r)
+        else:
+            r = claripy.BVV(width - 1, width)
+            for bit in range(1, k):
+                r = claripy.If(x[bit] == 1, claripy.BVV(width - bit - 1, width), r)
+        state.inspect.attrs.tmp_write_expr = claripy.If(x == 0, claripy.BVV(width, width), r)
+
+
 class RegisterInitializerHook:
     """
     Hook for register init.
@@ -926,10 +974,32 @@ class JumpTableResolver(IndirectJumpResolver):
     table cannot be determined, a *guess* will be made based on how many entries in the table *appear* valid.
     """
 
-    def __init__(self, project, resolve_calls: bool = True):
+    MAX_TABLE_ENTRIES = 4096
+
+    def __init__(
+        self,
+        project,
+        resolve_calls: bool = True,
+        check_tables: bool | None = None,
+    ):
+        """
+        :param resolve_calls:       Resolve indirect calls through call tables too.
+        :param check_tables:        Check tables as the Rust resolver does: reject more than MAX_TABLE_ENTRIES entries;
+                                    a table that runs past the next referenced data with a target that does not decode
+                                    is cut at that data when every entry before it decodes and the bound is at most
+                                    twice the kept entries, and rejected otherwise. Vtables are exempt. None: on in a
+                                    CFGFast run where the Rust JumpTableResolver answers first, off otherwise.
+        """
         super().__init__(project, timeless=False)
 
         self.resolve_calls = resolve_calls
+        self.check_tables = check_tables
+        # what a check_tables of None means in the current CFGFast run
+        self.check_tables_in_run = False
+        # (jump, table, entries, entry size, reason) of every table check_tables rejected
+        self.rejected_tables: list[tuple[int, int, int, int, str]] = []
+        # (jump, table, entries, entries kept, entry size) of every table check_tables truncated
+        self.truncated_tables: list[tuple[int, int, int, int, int]] = []
 
         self._writable_regions: list[tuple[int, int, bool]] = []
         # the maximum number of resolved targets. Will be initialized from CFG.
@@ -989,10 +1059,25 @@ class JumpTableResolver(IndirectJumpResolver):
         potential_call_table = jumpkind == "Ijk_Call" or self._sp_moved_up(block) or len(func.block_addrs_set) <= 5
         # we only perform full-function propagation for jump tables or call tables in really small functions
         if not potential_call_table or len(func.block_addrs_set) <= 5:
-            cv_manager = ConstantValueManager(self.project, cfg.kb, func, addr)
+            cv_manager = ConstantValueManager(self.project, cfg.kb, func, addr, fcp=cfg._ijr_fcp, cfg=cfg)
         else:
             cv_manager = None
 
+        try:
+            return self._resolve_with_slices(cfg, addr, func, cv_manager, potential_call_table, func_graph_complete)
+        finally:
+            if cv_manager is not None:
+                cv_manager.release()
+
+    def _resolve_with_slices(
+        self,
+        cfg,
+        addr: int,
+        func: Function,
+        cv_manager: ConstantValueManager | None,
+        potential_call_table: bool,
+        func_graph_complete: bool,
+    ):
         # blocks lifted for one slice are reused by the deeper slices and by the precheck
         block_cache: dict[int, Block] = {}
 
@@ -1061,7 +1146,7 @@ class JumpTableResolver(IndirectJumpResolver):
         cv_manager: ConstantValueManager | None,
         potential_call_table: bool = False,
         func_graph_complete: bool = True,
-    ) -> tuple[bool, Sequence[int] | None]:
+    ):
         """
         Internal method for resolving jump tables.
 
@@ -1231,6 +1316,7 @@ class JumpTableResolver(IndirectJumpResolver):
 
         # Get all sources
         sources = [n_ for n_ in b.slice.nodes() if b.slice.in_degree(n_) == 0]
+        bit_counts = BitCountHook(b)
 
         # pylint: disable=too-many-nested-blocks
         for block_addr, _ in sources:
@@ -1248,6 +1334,10 @@ class JumpTableResolver(IndirectJumpResolver):
             # rewrite folded bound-check constraints (Shr(x, k) == 0) into forms that VSA can narrow x with
             shr_bounds_bp = BP(when=BP_BEFORE, enabled=True, action=ShrBoundsConstraintHook.hook)
             start_state.inspect.add_breakpoint("constraints", shr_bounds_bp)
+            if bit_counts.counts:
+                # count only the bits of Ctz/Clz operands that can be set
+                bit_count_bp = BP(when=BP_BEFORE, enabled=True, action=bit_counts.hook)
+                start_state.inspect.add_breakpoint("tmp_write", bit_count_bp)
 
             # constant value manager
             if cv_manager is not None:
@@ -1342,6 +1432,22 @@ class JumpTableResolver(IndirectJumpResolver):
                 if needs_two_targets and len(set(all_targets)) != 2:
                     l.debug("Jump table at %#x does not select between two targets in its own block. Skip.", addr)
                     continue
+                check_tables = self.check_tables_in_run if self.check_tables is None else self.check_tables
+                if check_tables and load_stmt is not None and sort != "vtable" and jumptable_addr is not None:
+                    checked = self._check_table(
+                        cfg, jumptable_addr, entry_size, jump_table, all_targets if jt2 is None else None
+                    )
+                    if isinstance(checked, str):
+                        l.debug(
+                            "Jump table at %#x for %#x rejected: %s. Try the next state.", jumptable_addr, addr, checked
+                        )
+                        self.rejected_tables.append((addr, jumptable_addr, len(jump_table), entry_size, checked))
+                        continue
+                    if checked is not None:
+                        self.truncated_tables.append((addr, jumptable_addr, len(jump_table), checked, entry_size))
+                        jump_table = jump_table[:checked]
+                        all_targets = all_targets[:checked]
+                        jumptable_size = checked * entry_size
 
                 # finally, we filter jump targets according to the alignment of the architecture
                 if is_arm_arch(self.project.arch):
@@ -2870,6 +2976,34 @@ class JumpTableResolver(IndirectJumpResolver):
         )
         offset_after = spt.offset_after(block.addr, self.project.arch.sp_offset)
         return offset_after is not None and offset_after > 0
+
+    def _check_table(
+        self, cfg, table_addr: int, entry_size: int, entries: list[int], targets: list[int] | None
+    ) -> str | int | None:
+        """
+        The Rust resolver's acceptance checks on a resolved table: the reason it fails them, the number of entries to
+        keep when it runs past the next referenced data with every entry before that decoding, or None.
+
+        :param targets: The table's targets when they are its entries one to one (truncation is possible), else None.
+        """
+        if len(entries) > self.MAX_TABLE_ENTRIES:
+            return "too_many"
+        next_ref = cfg.kb.xrefs.get_next_xref_addr_by_dst(table_addr + 1)
+        if next_ref is None or table_addr + len(entries) * entry_size <= next_ref:
+            return None
+        if all(self._is_jumptarget_legal(t) for t in sorted(set(entries))):
+            return None
+        # over-read into the next data: keep the prefix when it decodes and the bound is not far past it
+        keep = (next_ref - table_addr) // entry_size
+        if (
+            targets is not None
+            and targets == entries
+            and keep > 0
+            and len(entries) <= 2 * keep
+            and all(self._is_jumptarget_legal(t) for t in sorted(set(entries[:keep])))
+        ):
+            return keep
+        return "illegal_past_next_ref"
 
     def _is_jumptarget_legal(self, target):
         try:

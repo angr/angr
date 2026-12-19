@@ -13,6 +13,8 @@ use pyo3::types::{PyBytes, PyDict, PyType};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::cfg_scan::signed_distance;
+
 const FORMAT_VERSION: u8 = 2;
 
 /// Function graph edge attributes.
@@ -182,24 +184,78 @@ impl EndpointKind {
 
 type NodeKey = (NodeKind, u64, u32, bool);
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+const NIL: u32 = u32::MAX;
+
+/// A node with more out-edges than this also has its out-edges in `Side::hub_edges`, so that looking up one of
+/// its edges does not walk the whole list. Smaller nodes are walked. A tuning value.
+const HUB_MIN_DEGREE: usize = 8;
+/// A graph with at least this many addresses (or call sites) also indexes them in a hash map. Smaller tables are
+/// scanned. A tuning value.
+const INDEX_MIN_LEN: usize = 16;
+
+const N_THUMB: u8 = 1;
+const N_IN_GRAPH: u8 = 2;
+const N_HUB: u8 = 4;
+
+/// A node and the heads and tails of its edge lists. An edge list keeps the order in which the edges were added.
+#[derive(Clone, Copy, Debug)]
 struct Node {
+    addr: u64,
+    size: u32,
+    /// `addr + delta` is where the block's bytes live (-1 for Thumb blocks, 0 for other blocks).
+    delta: i32,
+    first_out: u32,
+    last_out: u32,
+    first_in: u32,
+    last_in: u32,
+    /// The next node with the same address.
+    next_at_addr: u32,
+    kind: NodeKind,
+    /// `N_*`
+    bits: u8,
+    /// Site and endpoint bits.
+    flags: u8,
+}
+
+impl Node {
+    fn key(&self) -> NodeKey {
+        (self.kind, self.addr, self.size, self.thumb())
+    }
+
+    fn thumb(&self) -> bool {
+        self.bits & N_THUMB != 0
+    }
+
+    fn in_graph(&self) -> bool {
+        self.bits & N_IN_GRAPH != 0
+    }
+
+    fn set_in_graph(&mut self, v: bool) {
+        if v {
+            self.bits |= N_IN_GRAPH;
+        } else {
+            self.bits &= !N_IN_GRAPH;
+        }
+    }
+
+    fn is_hub(&self) -> bool {
+        self.bits & N_HUB != 0
+    }
+}
+
+/// The serialized form of a node.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct NodeRec {
     addr: u64,
     size: u32,
     kind: NodeKind,
     thumb: bool,
     in_graph: bool,
     flags: u8,
-    /// `addr + delta` is where the block's bytes live (-1 for Thumb blocks, 0 for other blocks).
     delta: i32,
 }
 
-impl Node {
-    fn key(&self) -> NodeKey {
-        (self.kind, self.addr, self.size, self.thumb)
-    }
-}
-
+/// The attributes of an edge: what the edge-data dict of the networkx graph holds.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Edge {
     kind: EdgeKind,
@@ -250,21 +306,128 @@ impl Edge {
         }
         Ok(d)
     }
+}
 
+const E_OUTSIDE: u8 = 1;
+const E_CONFIRMED: u8 = 2;
+const E_HAS_INS_ADDR: u8 = 4;
+const E_HAS_STMT_IDX: u8 = 8;
+
+/// An edge in the edge table. It is a member of the out-list of `src` and of the in-list of `dst`. A free slot is
+/// linked through `next_out`.
+#[derive(Clone, Copy, Debug)]
+struct EdgeSlot {
+    src: u32,
+    dst: u32,
+    next_out: u32,
+    next_in: u32,
+    ins_addr: u64,
+    stmt_idx: i64,
+    kind: EdgeKind,
+    present: u8,
+    /// `E_*`
+    bits: u8,
+}
+
+impl EdgeSlot {
+    fn new(src: u32, dst: u32, e: &Edge) -> Self {
+        let mut slot = EdgeSlot {
+            src,
+            dst,
+            next_out: NIL,
+            next_in: NIL,
+            ins_addr: 0,
+            stmt_idx: 0,
+            kind: e.kind,
+            present: 0,
+            bits: 0,
+        };
+        slot.set(e);
+        slot
+    }
+
+    fn set(&mut self, e: &Edge) {
+        self.kind = e.kind;
+        self.present = e.present;
+        self.ins_addr = e.ins_addr.unwrap_or(0);
+        self.stmt_idx = e.stmt_idx.unwrap_or(0);
+        self.bits = (if e.outside { E_OUTSIDE } else { 0 })
+            | (if e.confirmed { E_CONFIRMED } else { 0 })
+            | (if e.ins_addr.is_some() {
+                E_HAS_INS_ADDR
+            } else {
+                0
+            })
+            | (if e.stmt_idx.is_some() {
+                E_HAS_STMT_IDX
+            } else {
+                0
+            });
+    }
+
+    fn edge(&self) -> Edge {
+        Edge {
+            kind: self.kind,
+            present: self.present,
+            outside: self.outside(),
+            ins_addr: (self.bits & E_HAS_INS_ADDR != 0).then_some(self.ins_addr),
+            stmt_idx: (self.bits & E_HAS_STMT_IDX != 0).then_some(self.stmt_idx),
+            confirmed: self.bits & E_CONFIRMED != 0,
+        }
+    }
+
+    fn outside(&self) -> bool {
+        self.bits & E_OUTSIDE != 0
+    }
+
+    fn has_kind(&self, kind: EdgeKind) -> bool {
+        self.present & PRESENT_TYPE != 0 && self.kind == kind
+    }
+
+    /// Whether the edge is in the local (intra-function) view.
     fn is_local(&self) -> bool {
         self.present & PRESENT_TYPE != 0
             && matches!(
                 self.kind,
                 EdgeKind::Transition | EdgeKind::Exception | EdgeKind::FakeReturn
             )
-            && !(self.present & PRESENT_OUTSIDE != 0 && self.outside)
+            && !(self.present & PRESENT_OUTSIDE != 0 && self.outside())
     }
+}
+
+/// What the graph knows about one address: its nodes, and its entries in the `local_at`, `addr_to_block` and
+/// `block_sizes` maps of `Function`.
+#[derive(Clone, Copy, Debug)]
+struct AddrRec {
+    addr: u64,
+    /// The first node at this address; the others follow through `Node::next_at_addr`.
+    head: u32,
+    /// `addr_to_block[addr]`
+    block: u32,
+    /// `local_at[addr]`
+    local: u32,
+    /// `block_sizes[addr]` when `has_size`
+    size: u32,
+    has_size: bool,
+}
+
+/// What few graphs have: the hash indexes of large tables, and user-supplied bytes.
+#[derive(Clone, Default)]
+struct Side {
+    /// address -> index into `addrs`; filled once `addrs` has `INDEX_MIN_LEN` entries
+    addr_index: FxHashMap<u64, u32>,
+    /// call site address -> index into `call_sites`; filled once `call_sites` has `INDEX_MIN_LEN` entries
+    call_index: FxHashMap<u64, u32>,
+    /// `(src, dst)` -> edge slot, for the out-edges of hub nodes
+    hub_edges: FxHashMap<(u32, u32), u32>,
+    /// User-supplied bytes for blocks, by node id.
+    node_bytes: FxHashMap<u32, Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Payload {
     func_addr: u64,
-    nodes: Vec<Node>,
+    nodes: Vec<NodeRec>,
     edges: Vec<(u32, u32, Edge)>,
     startpoint: Option<u32>,
     local_at: Vec<(u64, u32)>,
@@ -280,39 +443,221 @@ struct Payload {
 pub struct FunctionGraph {
     func_addr: u64,
     nodes: Vec<Node>,
-    by_key: FxHashMap<NodeKey, u32>,
-    edges: FxHashMap<(u32, u32), Edge>,
-    out_adj: Vec<Vec<u32>>,
-    in_adj: Vec<Vec<u32>>,
+    edges: Vec<EdgeSlot>,
+    /// One record per address that a node or a map entry has.
+    addrs: Vec<AddrRec>,
+    /// Indices into `addrs` of the local blocks, in the insertion order of `local_at`.
+    locals: Vec<u32>,
+    /// `(call site, target, return address)` in insertion order.
+    call_sites: Vec<(u64, Option<u64>, Option<u64>)>,
     startpoint: Option<u32>,
-    local_at: IndexMap<u64, u32>,
-    addr_to_block: FxHashMap<u64, u32>,
-    block_sizes: FxHashMap<u64, u32>,
-    call_sites: IndexMap<u64, (Option<u64>, Option<u64>)>,
-    node_bytes: FxHashMap<u32, Vec<u8>>,
+    /// The first free slot of `edges`.
+    free_edge: u32,
+    n_edges: u32,
+    side: Option<Box<Side>>,
+}
+
+/// Walks an edge list.
+struct EdgeIter<'a> {
+    edges: &'a [EdgeSlot],
+    cur: u32,
+    out: bool,
+}
+
+impl<'a> Iterator for EdgeIter<'a> {
+    type Item = &'a EdgeSlot;
+
+    fn next(&mut self) -> Option<&'a EdgeSlot> {
+        if self.cur == NIL {
+            return None;
+        }
+        let e = &self.edges[self.cur as usize];
+        self.cur = if self.out { e.next_out } else { e.next_in };
+        Some(e)
+    }
 }
 
 impl FunctionGraph {
+    /// Give back the unused capacity of the tables.
+    pub fn shrink(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.edges.shrink_to_fit();
+        self.addrs.shrink_to_fit();
+        self.locals.shrink_to_fit();
+        self.call_sites.shrink_to_fit();
+    }
+
+    pub fn new(func_addr: u64) -> Self {
+        FunctionGraph {
+            func_addr,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            addrs: Vec::new(),
+            locals: Vec::new(),
+            call_sites: Vec::new(),
+            startpoint: None,
+            free_edge: NIL,
+            n_edges: 0,
+            side: None,
+        }
+    }
+
+    /// Wrap a graph in a Python object that the cycle collector does not track. A FunctionGraph holds no Python
+    /// references, so it can never be part of a cycle; untracking it keeps it out of every collection.
+    pub fn untracked(py: Python<'_>, graph: FunctionGraph) -> PyResult<Py<FunctionGraph>> {
+        let obj = Py::new(py, graph)?;
+        // SAFETY: obj is a live, GC-tracked object that we own a reference to
+        unsafe { pyo3::ffi::PyObject_GC_UnTrack(obj.as_ptr().cast()) };
+        Ok(obj)
+    }
+
+    /// Whether a node has user-supplied bytes.
+    pub fn has_node_bytes(&self, idx: u32) -> bool {
+        self.side
+            .as_ref()
+            .is_some_and(|s| s.node_bytes.contains_key(&idx))
+    }
+
+    fn bytes_of(&self, idx: u32) -> Option<&Vec<u8>> {
+        self.side.as_ref()?.node_bytes.get(&idx)
+    }
+
+    fn side_mut(&mut self) -> &mut Side {
+        self.side.get_or_insert_default()
+    }
+
     fn node_ref(&self, idx: u32) -> PyResult<&Node> {
         self.nodes
             .get(idx as usize)
             .ok_or_else(|| PyKeyError::new_err(format!("no node with id {idx}")))
     }
 
+    // --- addresses -----------------------------------------------------------------------------
+
+    /// The index of the record of an address.
+    fn addr_rec(&self, addr: u64) -> Option<usize> {
+        if self.addrs.len() >= INDEX_MIN_LEN {
+            return self
+                .side
+                .as_ref()?
+                .addr_index
+                .get(&addr)
+                .map(|&i| i as usize);
+        }
+        self.addrs.iter().position(|r| r.addr == addr)
+    }
+
+    fn rec(&self, addr: u64) -> Option<&AddrRec> {
+        self.addr_rec(addr).map(|i| &self.addrs[i])
+    }
+
+    /// The index of the record of an address, which is created if missing.
+    fn addr_rec_or_new(&mut self, addr: u64) -> usize {
+        if let Some(i) = self.addr_rec(addr) {
+            return i;
+        }
+        let i = self.addrs.len();
+        self.addrs.push(AddrRec {
+            addr,
+            head: NIL,
+            block: NIL,
+            local: NIL,
+            size: 0,
+            has_size: false,
+        });
+        if self.addrs.len() == INDEX_MIN_LEN {
+            let index: FxHashMap<u64, u32> = self
+                .addrs
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.addr, i as u32))
+                .collect();
+            self.side_mut().addr_index = index;
+        } else if self.addrs.len() > INDEX_MIN_LEN {
+            self.side_mut().addr_index.insert(addr, i as u32);
+        }
+        i
+    }
+
+    fn local_get(&self, addr: u64) -> Option<u32> {
+        self.rec(addr).map(|r| r.local).filter(|&i| i != NIL)
+    }
+
+    /// `local_at[addr] = idx`: a new key goes to the end, an existing key keeps its position.
+    fn local_insert(&mut self, addr: u64, idx: u32) {
+        let r = self.addr_rec_or_new(addr);
+        if self.addrs[r].local == NIL {
+            self.locals.push(r as u32);
+        }
+        self.addrs[r].local = idx;
+    }
+
+    fn local_remove(&mut self, addr: u64) {
+        if let Some(r) = self.addr_rec(addr)
+            && self.addrs[r].local != NIL
+        {
+            self.addrs[r].local = NIL;
+            self.locals.retain(|&x| x as usize != r);
+        }
+    }
+
+    fn local_iter(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.locals.iter().map(|&r| {
+            let rec = &self.addrs[r as usize];
+            (rec.addr, rec.local)
+        })
+    }
+
+    fn block_get(&self, addr: u64) -> Option<u32> {
+        self.rec(addr).map(|r| r.block).filter(|&i| i != NIL)
+    }
+
+    fn block_insert(&mut self, addr: u64, idx: u32) {
+        let r = self.addr_rec_or_new(addr);
+        self.addrs[r].block = idx;
+    }
+
+    fn size_get(&self, addr: u64) -> Option<u32> {
+        self.rec(addr).filter(|r| r.has_size).map(|r| r.size)
+    }
+
+    fn size_insert(&mut self, addr: u64, size: u32) {
+        let r = self.addr_rec_or_new(addr);
+        self.addrs[r].size = size;
+        self.addrs[r].has_size = true;
+    }
+
+    // --- nodes ---------------------------------------------------------------------------------
+
+    fn find_key(&self, key: NodeKey) -> Option<u32> {
+        let mut cur = self.rec(key.1)?.head;
+        while cur != NIL {
+            let n = &self.nodes[cur as usize];
+            if n.key() == key {
+                return Some(cur);
+            }
+            cur = n.next_at_addr;
+        }
+        None
+    }
+
     fn new_entry(&mut self, kind: NodeKind, addr: u64, size: u32, thumb: bool, delta: i32) -> u32 {
         let idx = self.nodes.len() as u32;
+        let r = self.addr_rec_or_new(addr);
         self.nodes.push(Node {
             addr,
             size,
-            kind,
-            thumb,
-            in_graph: false,
-            flags: 0,
             delta,
+            first_out: NIL,
+            last_out: NIL,
+            first_in: NIL,
+            last_in: NIL,
+            next_at_addr: self.addrs[r].head,
+            kind,
+            bits: if thumb { N_THUMB } else { 0 },
+            flags: 0,
         });
-        self.by_key.insert((kind, addr, size, thumb), idx);
-        self.out_adj.push(Vec::new());
-        self.in_adj.push(Vec::new());
+        self.addrs[r].head = idx;
         idx
     }
 
@@ -325,62 +670,220 @@ impl FunctionGraph {
         thumb: bool,
         delta: i32,
     ) -> (u32, bool) {
-        match self.by_key.get(&(kind, addr, size, thumb)) {
-            Some(&idx) => (idx, false),
+        match self.find_key((kind, addr, size, thumb)) {
+            Some(idx) => (idx, false),
             None => (self.new_entry(kind, addr, size, thumb, delta), true),
         }
     }
 
+    // --- edges ---------------------------------------------------------------------------------
+
+    fn outs(&self, idx: u32) -> EdgeIter<'_> {
+        EdgeIter {
+            edges: &self.edges,
+            cur: self.nodes[idx as usize].first_out,
+            out: true,
+        }
+    }
+
+    fn ins(&self, idx: u32) -> EdgeIter<'_> {
+        EdgeIter {
+            edges: &self.edges,
+            cur: self.nodes[idx as usize].first_in,
+            out: false,
+        }
+    }
+
+    /// The slot of an edge.
+    fn find_edge(&self, src: u32, dst: u32) -> Option<u32> {
+        let n = self.nodes.get(src as usize)?;
+        if n.is_hub() {
+            return self.side.as_ref()?.hub_edges.get(&(src, dst)).copied();
+        }
+        let mut cur = n.first_out;
+        while cur != NIL {
+            let e = &self.edges[cur as usize];
+            if e.dst == dst {
+                return Some(cur);
+            }
+            cur = e.next_out;
+        }
+        None
+    }
+
+    fn slot(&self, src: u32, dst: u32) -> Option<&EdgeSlot> {
+        self.find_edge(src, dst).map(|s| &self.edges[s as usize])
+    }
+
+    /// Appends a new edge to the edge lists of its ends. The edge must not exist.
+    fn link_edge(&mut self, src: u32, dst: u32, edge: &Edge) {
+        let slot = EdgeSlot::new(src, dst, edge);
+        let s = if self.free_edge != NIL {
+            let s = self.free_edge;
+            self.free_edge = self.edges[s as usize].next_out;
+            self.edges[s as usize] = slot;
+            s
+        } else {
+            self.edges.push(slot);
+            (self.edges.len() - 1) as u32
+        };
+        let last_out = self.nodes[src as usize].last_out;
+        if last_out == NIL {
+            self.nodes[src as usize].first_out = s;
+        } else {
+            self.edges[last_out as usize].next_out = s;
+        }
+        self.nodes[src as usize].last_out = s;
+        let last_in = self.nodes[dst as usize].last_in;
+        if last_in == NIL {
+            self.nodes[dst as usize].first_in = s;
+        } else {
+            self.edges[last_in as usize].next_in = s;
+        }
+        self.nodes[dst as usize].last_in = s;
+        self.n_edges += 1;
+
+        if self.nodes[src as usize].is_hub() {
+            self.side_mut().hub_edges.insert((src, dst), s);
+        } else if self.outs(src).nth(HUB_MIN_DEGREE).is_some() {
+            self.nodes[src as usize].bits |= N_HUB;
+            let all: Vec<(u32, u32)> = {
+                let mut out = Vec::new();
+                let mut cur = self.nodes[src as usize].first_out;
+                while cur != NIL {
+                    out.push((self.edges[cur as usize].dst, cur));
+                    cur = self.edges[cur as usize].next_out;
+                }
+                out
+            };
+            let hub = &mut self.side_mut().hub_edges;
+            for (d, slot) in all {
+                hub.insert((src, d), slot);
+            }
+        }
+    }
+
     fn insert_edge(&mut self, src: u32, dst: u32, edge: Edge) -> bool {
-        if let Some(existing) = self.edges.get_mut(&(src, dst)) {
-            existing.merge(&edge);
+        if let Some(s) = self.find_edge(src, dst) {
+            let mut merged = self.edges[s as usize].edge();
+            merged.merge(&edge);
+            self.edges[s as usize].set(&merged);
             return false;
         }
-        self.nodes[src as usize].in_graph = true;
-        self.nodes[dst as usize].in_graph = true;
-        self.edges.insert((src, dst), edge);
-        self.out_adj[src as usize].push(dst);
-        self.in_adj[dst as usize].push(src);
+        self.nodes[src as usize].set_in_graph(true);
+        self.nodes[dst as usize].set_in_graph(true);
+        self.link_edge(src, dst, &edge);
         true
     }
 
-    fn delete_edge(&mut self, src: u32, dst: u32) -> bool {
-        if self.edges.remove(&(src, dst)).is_none() {
-            return false;
+    /// Takes a slot out of the out-list of its source.
+    fn unlink_out(&mut self, s: u32) {
+        let (src, next) = {
+            let e = &self.edges[s as usize];
+            (e.src as usize, e.next_out)
+        };
+        let mut prev = NIL;
+        let mut cur = self.nodes[src].first_out;
+        while cur != s {
+            prev = cur;
+            cur = self.edges[cur as usize].next_out;
         }
-        self.out_adj[src as usize].retain(|&d| d != dst);
-        self.in_adj[dst as usize].retain(|&s| s != src);
+        if prev == NIL {
+            self.nodes[src].first_out = next;
+        } else {
+            self.edges[prev as usize].next_out = next;
+        }
+        if self.nodes[src].last_out == s {
+            self.nodes[src].last_out = prev;
+        }
+    }
+
+    /// Takes a slot out of the in-list of its destination.
+    fn unlink_in(&mut self, s: u32) {
+        let (dst, next) = {
+            let e = &self.edges[s as usize];
+            (e.dst as usize, e.next_in)
+        };
+        let mut prev = NIL;
+        let mut cur = self.nodes[dst].first_in;
+        while cur != s {
+            prev = cur;
+            cur = self.edges[cur as usize].next_in;
+        }
+        if prev == NIL {
+            self.nodes[dst].first_in = next;
+        } else {
+            self.edges[prev as usize].next_in = next;
+        }
+        if self.nodes[dst].last_in == s {
+            self.nodes[dst].last_in = prev;
+        }
+    }
+
+    /// Frees a slot that is in no list anymore.
+    fn free_slot(&mut self, s: u32) {
+        let (src, dst) = (self.edges[s as usize].src, self.edges[s as usize].dst);
+        if self.nodes[src as usize].is_hub()
+            && let Some(side) = self.side.as_mut()
+        {
+            side.hub_edges.remove(&(src, dst));
+        }
+        self.edges[s as usize].next_out = self.free_edge;
+        self.free_edge = s;
+        self.n_edges -= 1;
+    }
+
+    fn delete_edge(&mut self, src: u32, dst: u32) -> bool {
+        let Some(s) = self.find_edge(src, dst) else {
+            return false;
+        };
+        self.unlink_out(s);
+        self.unlink_in(s);
+        self.free_slot(s);
         true
     }
 
     fn detach_node(&mut self, idx: u32) -> bool {
-        let node = &mut self.nodes[idx as usize];
-        if !node.in_graph {
+        if !self.nodes[idx as usize].in_graph() {
             return false;
         }
-        node.in_graph = false;
-        for dst in std::mem::take(&mut self.out_adj[idx as usize]) {
-            self.edges.remove(&(idx, dst));
-            self.in_adj[dst as usize].retain(|&s| s != idx);
+        self.nodes[idx as usize].set_in_graph(false);
+        let mut cur = self.nodes[idx as usize].first_out;
+        while cur != NIL {
+            let next = self.edges[cur as usize].next_out;
+            self.unlink_in(cur);
+            self.free_slot(cur);
+            cur = next;
         }
-        for src in std::mem::take(&mut self.in_adj[idx as usize]) {
-            self.edges.remove(&(src, idx));
-            self.out_adj[src as usize].retain(|&d| d != idx);
+        self.nodes[idx as usize].first_out = NIL;
+        self.nodes[idx as usize].last_out = NIL;
+        let mut cur = self.nodes[idx as usize].first_in;
+        while cur != NIL {
+            let next = self.edges[cur as usize].next_in;
+            self.unlink_out(cur);
+            self.free_slot(cur);
+            cur = next;
         }
+        self.nodes[idx as usize].first_in = NIL;
+        self.nodes[idx as usize].last_in = NIL;
         true
+    }
+
+    fn local_succs(&self, idx: u32) -> impl Iterator<Item = u32> + '_ {
+        self.outs(idx).filter(|e| e.is_local()).map(|e| e.dst)
     }
 
     fn graph_nodes(&self) -> impl Iterator<Item = u32> + '_ {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.in_graph)
+            .filter(|(_, n)| n.in_graph())
             .map(|(i, _)| i as u32)
     }
 
-    fn edge_pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.graph_nodes()
-            .flat_map(move |u| self.out_adj[u as usize].iter().map(move |&v| (u, v)))
+    /// Every edge, in networkx iteration order.
+    fn all_edges(&self) -> impl Iterator<Item = &EdgeSlot> + '_ {
+        self.graph_nodes().flat_map(move |u| self.outs(u))
     }
 
     fn nodes_with_flag(&self, bit: u8) -> Vec<u32> {
@@ -392,18 +895,33 @@ impl FunctionGraph {
             .collect()
     }
 
+    fn call_site_pos(&self, addr: u64) -> Option<usize> {
+        if self.call_sites.len() >= INDEX_MIN_LEN {
+            return self
+                .side
+                .as_ref()?
+                .call_index
+                .get(&addr)
+                .map(|&i| i as usize);
+        }
+        self.call_sites.iter().position(|c| c.0 == addr)
+    }
+
     fn to_payload(&self) -> Payload {
         let mut keep = vec![false; self.nodes.len()];
         for (i, n) in self.nodes.iter().enumerate() {
-            keep[i] = n.in_graph || n.flags != 0;
+            keep[i] = n.in_graph() || n.flags != 0;
         }
-        for &idx in self
-            .local_at
-            .values()
-            .chain(self.addr_to_block.values())
-            .chain(self.startpoint.iter())
-        {
-            keep[idx as usize] = true;
+        for r in &self.addrs {
+            if r.local != NIL {
+                keep[r.local as usize] = true;
+            }
+            if r.block != NIL {
+                keep[r.block as usize] = true;
+            }
+        }
+        if let Some(sp) = self.startpoint {
+            keep[sp as usize] = true;
         }
         let mut remap = vec![u32::MAX; self.nodes.len()];
         let mut nodes = Vec::new();
@@ -411,23 +929,36 @@ impl FunctionGraph {
         for (i, n) in self.nodes.iter().enumerate() {
             if keep[i] {
                 remap[i] = nodes.len() as u32;
-                nodes.push(*n);
-                if let Some(b) = self.node_bytes.get(&(i as u32)) {
+                nodes.push(NodeRec {
+                    addr: n.addr,
+                    size: n.size,
+                    kind: n.kind,
+                    thumb: n.thumb(),
+                    in_graph: n.in_graph(),
+                    flags: n.flags,
+                    delta: n.delta,
+                });
+                if let Some(b) = self.bytes_of(i as u32) {
                     node_bytes.push((remap[i], b.clone()));
                 }
             }
         }
         let edges = self
-            .edge_pairs()
-            .map(|(u, v)| (remap[u as usize], remap[v as usize], self.edges[&(u, v)]))
+            .all_edges()
+            .map(|e| (remap[e.src as usize], remap[e.dst as usize], e.edge()))
             .collect();
-        let mut block_sizes: Vec<(u64, u32)> =
-            self.block_sizes.iter().map(|(&a, &s)| (a, s)).collect();
+        let mut block_sizes: Vec<(u64, u32)> = self
+            .addrs
+            .iter()
+            .filter(|r| r.has_size)
+            .map(|r| (r.addr, r.size))
+            .collect();
         block_sizes.sort_unstable();
         let mut addr_to_block: Vec<(u64, u32)> = self
-            .addr_to_block
+            .addrs
             .iter()
-            .map(|(&a, &i)| (a, remap[i as usize]))
+            .filter(|r| r.block != NIL)
+            .map(|r| (r.addr, remap[r.block as usize]))
             .collect();
         addr_to_block.sort_unstable();
         Payload {
@@ -436,17 +967,12 @@ impl FunctionGraph {
             edges,
             startpoint: self.startpoint.map(|i| remap[i as usize]),
             local_at: self
-                .local_at
-                .iter()
-                .map(|(&a, &i)| (a, remap[i as usize]))
+                .local_iter()
+                .map(|(a, i)| (a, remap[i as usize]))
                 .collect(),
             addr_to_block,
             block_sizes,
-            call_sites: self
-                .call_sites
-                .iter()
-                .map(|(&a, &(t, r))| (a, t, r))
-                .collect(),
+            call_sites: self.call_sites.clone(),
             node_bytes,
         }
     }
@@ -462,47 +988,76 @@ impl FunctionGraph {
                 ))
             }
         };
-        let mut g = FunctionGraph {
-            func_addr: p.func_addr,
-            nodes: p.nodes,
-            by_key: FxHashMap::default(),
-            edges: FxHashMap::default(),
-            out_adj: vec![Vec::new(); n],
-            in_adj: vec![Vec::new(); n],
-            startpoint: p.startpoint.map(check).transpose()?,
-            local_at: IndexMap::with_capacity(p.local_at.len()),
-            addr_to_block: FxHashMap::default(),
-            block_sizes: p.block_sizes.into_iter().collect(),
-            call_sites: p
-                .call_sites
-                .into_iter()
-                .map(|(a, t, r)| (a, (t, r)))
-                .collect(),
-            node_bytes: FxHashMap::default(),
-        };
-        for (i, b) in p.node_bytes {
-            g.node_bytes.insert(check(i)?, b);
+        let mut g = FunctionGraph::new(p.func_addr);
+        g.nodes.reserve_exact(n);
+        g.edges.reserve_exact(p.edges.len());
+        for node in &p.nodes {
+            let idx = g.new_entry(node.kind, node.addr, node.size, node.thumb, node.delta);
+            let entry = &mut g.nodes[idx as usize];
+            entry.set_in_graph(node.in_graph);
+            entry.flags = node.flags;
         }
-        for (i, node) in g.nodes.iter().enumerate() {
-            g.by_key.insert(node.key(), i as u32);
+        g.startpoint = p.startpoint.map(check).transpose()?;
+        for (a, s) in p.block_sizes {
+            g.size_insert(a, s);
+        }
+        for (a, t, r) in p.call_sites {
+            g.put_call_site(a, t, r);
+        }
+        for (i, b) in p.node_bytes {
+            let i = check(i)?;
+            g.side_mut().node_bytes.insert(i, b);
         }
         for (src, dst, edge) in p.edges {
             check(src)?;
             check(dst)?;
-            g.edges.insert((src, dst), edge);
-            g.out_adj[src as usize].push(dst);
-            g.in_adj[dst as usize].push(src);
+            match g.find_edge(src, dst) {
+                Some(s) => g.edges[s as usize].set(&edge),
+                None => g.link_edge(src, dst, &edge),
+            }
         }
         for (a, i) in p.local_at {
-            g.local_at.insert(a, check(i)?);
+            g.local_insert(a, check(i)?);
         }
         for (a, i) in p.addr_to_block {
-            g.addr_to_block.insert(a, check(i)?);
+            g.block_insert(a, check(i)?);
         }
+        g.addrs.shrink_to_fit();
+        g.locals.shrink_to_fit();
+        g.call_sites.shrink_to_fit();
         Ok(g)
     }
 
-    fn decode(data: &[u8]) -> PyResult<Self> {
+    /// `call_sites[addr] = (target, ret)`: a new key goes to the end, an existing key keeps its position.
+    fn put_call_site(&mut self, addr: u64, target: Option<u64>, ret: Option<u64>) {
+        if let Some(i) = self.call_site_pos(addr) {
+            self.call_sites[i] = (addr, target, ret);
+            return;
+        }
+        let i = self.call_sites.len();
+        self.call_sites.push((addr, target, ret));
+        if self.call_sites.len() == INDEX_MIN_LEN {
+            let index: FxHashMap<u64, u32> = self
+                .call_sites
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.0, i as u32))
+                .collect();
+            self.side_mut().call_index = index;
+        } else if self.call_sites.len() > INDEX_MIN_LEN {
+            self.side_mut().call_index.insert(addr, i as u32);
+        }
+    }
+
+    /// The bytes of `to_bytes`.
+    pub(crate) fn encode(&self) -> PyResult<Vec<u8>> {
+        let mut out = vec![FORMAT_VERSION];
+        postcard::to_io(&self.to_payload(), &mut out)
+            .map_err(|e| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}")))?;
+        Ok(out)
+    }
+
+    pub(crate) fn decode(data: &[u8]) -> PyResult<Self> {
         match data.split_first() {
             Some((&FORMAT_VERSION, rest)) => {
                 let payload: Payload = postcard::from_bytes(rest)
@@ -520,30 +1075,17 @@ impl FunctionGraph {
 #[pymethods]
 impl FunctionGraph {
     #[new]
-    pub fn new(func_addr: u64) -> Self {
-        FunctionGraph {
-            func_addr,
-            nodes: Vec::new(),
-            by_key: FxHashMap::default(),
-            edges: FxHashMap::default(),
-            out_adj: Vec::new(),
-            in_adj: Vec::new(),
-            startpoint: None,
-            local_at: IndexMap::new(),
-            addr_to_block: FxHashMap::default(),
-            block_sizes: FxHashMap::default(),
-            call_sites: IndexMap::new(),
-            node_bytes: FxHashMap::default(),
-        }
+    fn py_new(py: Python<'_>, func_addr: u64) -> PyResult<Py<Self>> {
+        Self::untracked(py, Self::new(func_addr))
     }
 
     #[getter]
-    fn func_addr(&self) -> u64 {
+    pub fn func_addr(&self) -> u64 {
         self.func_addr
     }
 
-    pub fn copy(&self) -> Self {
-        self.clone()
+    pub fn copy(&self, py: Python<'_>) -> PyResult<Py<Self>> {
+        Self::untracked(py, self.clone())
     }
 
     fn __repr__(&self) -> String {
@@ -551,7 +1093,7 @@ impl FunctionGraph {
             "<FunctionGraph {:#x}: {} nodes, {} edges>",
             self.func_addr,
             self.number_of_nodes(),
-            self.edges.len()
+            self.n_edges
         )
     }
 
@@ -562,7 +1104,12 @@ impl FunctionGraph {
     }
 
     pub fn number_of_edges(&self) -> usize {
-        self.edges.len()
+        self.n_edges as usize
+    }
+
+    /// E - N + 2.
+    pub fn cyclomatic_complexity(&self) -> i64 {
+        self.number_of_edges() as i64 - self.number_of_nodes() as i64 + 2
     }
 
     /// Insert a node into the graph (networkx `add_node`). Returns `(id, created)`.
@@ -576,7 +1123,7 @@ impl FunctionGraph {
         delta: i32,
     ) -> (u32, bool) {
         let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta);
-        self.nodes[idx as usize].in_graph = true;
+        self.nodes[idx as usize].set_in_graph(true);
         (idx, created)
     }
 
@@ -592,13 +1139,13 @@ impl FunctionGraph {
         idx: u32,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         self.node_ref(idx)?;
-        Ok(self.node_bytes.get(&idx).map(|b| PyBytes::new(py, b)))
+        Ok(self.bytes_of(idx).map(|b| PyBytes::new(py, b)))
     }
 
     /// Store user-supplied bytes for a node.
     pub fn set_node_bytes(&mut self, idx: u32, data: &[u8]) -> PyResult<()> {
         self.node_ref(idx)?;
-        self.node_bytes.insert(idx, data.to_vec());
+        self.side_mut().node_bytes.insert(idx, data.to_vec());
         Ok(())
     }
 
@@ -617,17 +1164,20 @@ impl FunctionGraph {
     ) -> (u32, bool, bool, bool) {
         let key = (kind, addr, size, thumb);
         if is_local
-            && let Some(&idx) = self.local_at.get(&addr)
+            && let Some(idx) = self.local_get(addr)
             && self.nodes[idx as usize].key() == key
         {
             return (idx, false, false, false);
         }
         let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta);
-        if !self.block_sizes.contains_key(&addr) {
-            self.nodes[idx as usize].in_graph = true;
+        // the node has this address, so its record exists
+        let r = self.addr_rec_or_new(addr);
+        if !self.addrs[r].has_size {
+            self.nodes[idx as usize].set_in_graph(true);
         }
-        if self.block_sizes.get(&addr).copied().unwrap_or(0) == 0 {
-            self.block_sizes.insert(addr, size);
+        if !self.addrs[r].has_size || self.addrs[r].size == 0 {
+            self.addrs[r].size = size;
+            self.addrs[r].has_size = true;
         }
         if addr == self.func_addr {
             let startpoint_is_hook = self
@@ -639,31 +1189,32 @@ impl FunctionGraph {
             }
         }
         let mut new_local = false;
-        if is_local && !self.local_at.contains_key(&addr) {
-            self.local_at.insert(addr, idx);
+        if is_local && self.addrs[r].local == NIL {
+            self.addrs[r].local = idx;
+            self.locals.push(r as u32);
             new_local = true;
         }
-        if kind == NodeKind::Block && !self.addr_to_block.contains_key(&addr) {
-            self.addr_to_block.insert(addr, idx);
+        if kind == NodeKind::Block && self.addrs[r].block == NIL {
+            self.addrs[r].block = idx;
         }
         (idx, created, new_local, true)
     }
 
     pub fn find_node(&self, kind: NodeKind, addr: u64, size: u32, thumb: bool) -> Option<u32> {
-        self.by_key.get(&(kind, addr, size, thumb)).copied()
+        self.find_key((kind, addr, size, thumb))
     }
 
     pub fn contains_node(&self, idx: u32) -> bool {
         self.nodes
             .get(idx as usize)
-            .map(|n| n.in_graph)
+            .map(|n| n.in_graph())
             .unwrap_or(false)
     }
 
     /// `(kind, addr, size, thumb)` of a node id.
     pub fn node(&self, idx: u32) -> PyResult<(NodeKind, u64, u32, bool)> {
         let n = self.node_ref(idx)?;
-        Ok((n.kind, n.addr, n.size, n.thumb))
+        Ok((n.kind, n.addr, n.size, n.thumb()))
     }
 
     pub fn node_addr(&self, idx: u32) -> PyResult<u64> {
@@ -726,7 +1277,7 @@ impl FunctionGraph {
     }
 
     pub fn has_edge(&self, src: u32, dst: u32) -> bool {
-        self.edges.contains_key(&(src, dst))
+        self.find_edge(src, dst).is_some()
     }
 
     /// The edge-data dict of an edge, or None.
@@ -736,48 +1287,44 @@ impl FunctionGraph {
         src: u32,
         dst: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.edges
-            .get(&(src, dst))
-            .map(|e| e.to_dict(py))
+        self.slot(src, dst)
+            .map(|e| e.edge().to_dict(py))
             .transpose()
     }
 
     pub fn set_edge_confirmed(&mut self, src: u32, dst: u32, confirmed: bool) -> PyResult<()> {
-        let edge = self
-            .edges
-            .get_mut(&(src, dst))
+        let s = self
+            .find_edge(src, dst)
             .ok_or_else(|| PyKeyError::new_err(format!("no edge ({src}, {dst})")))?;
-        edge.confirmed = confirmed;
+        let edge = &mut self.edges[s as usize];
+        if confirmed {
+            edge.bits |= E_CONFIRMED;
+        } else {
+            edge.bits &= !E_CONFIRMED;
+        }
         edge.present |= PRESENT_CONFIRMED;
         Ok(())
     }
 
     pub fn edge_kind(&self, src: u32, dst: u32) -> Option<EdgeKind> {
-        self.edges
-            .get(&(src, dst))
+        self.slot(src, dst)
             .filter(|e| e.present & PRESENT_TYPE != 0)
             .map(|e| e.kind)
     }
 
     pub fn edge_is_outside(&self, src: u32, dst: u32) -> Option<bool> {
-        self.edges
-            .get(&(src, dst))
-            .map(|e| e.present & PRESENT_OUTSIDE != 0 && e.outside)
+        self.slot(src, dst)
+            .map(|e| e.present & PRESENT_OUTSIDE != 0 && e.outside())
     }
 
     pub fn edge_confirmed(&self, src: u32, dst: u32) -> Option<Option<bool>> {
-        self.edges.get(&(src, dst)).map(|e| {
-            if e.present & PRESENT_CONFIRMED != 0 {
-                Some(e.confirmed)
-            } else {
-                None
-            }
-        })
+        self.slot(src, dst)
+            .map(|e| (e.present & PRESENT_CONFIRMED != 0).then_some(e.bits & E_CONFIRMED != 0))
     }
 
     /// `(src, dst)` pairs in networkx iteration order.
     pub fn edges(&self) -> Vec<(u32, u32)> {
-        self.edge_pairs().collect()
+        self.all_edges().map(|e| (e.src, e.dst)).collect()
     }
 
     /// `(src, dst, data)` triples in networkx iteration order.
@@ -785,8 +1332,8 @@ impl FunctionGraph {
         &self,
         py: Python<'py>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.edge_pairs()
-            .map(|(u, v)| Ok((u, v, self.edges[&(u, v)].to_dict(py)?)))
+        self.all_edges()
+            .map(|e| Ok((e.src, e.dst, e.edge().to_dict(py)?)))
             .collect()
     }
 
@@ -795,16 +1342,17 @@ impl FunctionGraph {
         &self,
         py: Python<'py>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.edge_pairs()
-            .filter(|(u, v)| self.edges[&(*u, *v)].is_local())
-            .map(|(u, v)| Ok((u, v, self.edges[&(u, v)].to_dict(py)?)))
+        self.all_edges()
+            .filter(|e| e.is_local())
+            .map(|e| Ok((e.src, e.dst, e.edge().to_dict(py)?)))
             .collect()
     }
 
     /// `(src, dst)` pairs of the edges of the local (intra-function) view.
     pub fn local_edges(&self) -> Vec<(u32, u32)> {
-        self.edge_pairs()
-            .filter(|(u, v)| self.edges[&(*u, *v)].is_local())
+        self.all_edges()
+            .filter(|e| e.is_local())
+            .map(|e| (e.src, e.dst))
             .collect()
     }
 
@@ -812,31 +1360,29 @@ impl FunctionGraph {
     /// have thousands of block successors, none of which need a Python object for this query.
     pub fn first_non_block_successor(&self, idx: u32) -> PyResult<Option<u32>> {
         self.node_ref(idx)?;
-        Ok(self.out_adj[idx as usize]
-            .iter()
-            .copied()
+        Ok(self
+            .outs(idx)
+            .map(|e| e.dst)
             .find(|&dst| self.nodes[dst as usize].kind != NodeKind::Block))
     }
 
     /// Successors of a node in the local view, in edge insertion order.
     pub fn local_successors(&self, idx: u32) -> PyResult<Vec<(u32, EdgeKind)>> {
         self.node_ref(idx)?;
-        Ok(self.out_adj[idx as usize]
-            .iter()
-            .filter_map(|&dst| {
-                let edge = &self.edges[&(idx, dst)];
-                edge.is_local().then_some((dst, edge.kind))
-            })
+        Ok(self
+            .outs(idx)
+            .filter(|e| e.is_local())
+            .map(|e| (e.dst, e.kind))
             .collect())
     }
 
     /// The local view is populated in source node order, including for edges inserted later.
     pub fn local_predecessors(&self, idx: u32) -> PyResult<Vec<u32>> {
         self.node_ref(idx)?;
-        let mut preds: Vec<_> = self.in_adj[idx as usize]
-            .iter()
-            .copied()
-            .filter(|&src| self.edges[&(src, idx)].is_local())
+        let mut preds: Vec<_> = self
+            .ins(idx)
+            .filter(|e| e.is_local())
+            .map(|e| e.src)
             .collect();
         preds.sort_unstable();
         Ok(preds)
@@ -852,13 +1398,14 @@ impl FunctionGraph {
         // the DFS could change which incoming edges of a loop are available during the pass.
         let mut visited = vec![false; self.nodes.len()];
         let mut postorder = Vec::new();
-        let mut stack = vec![(start, self.out_adj[start as usize].iter())];
+        let mut stack = vec![(start, self.outs(start))];
         visited[start as usize] = true;
         while let Some((src, children)) = stack.last_mut() {
-            if let Some(&dst) = children.next() {
-                if !visited[dst as usize] && self.edges[&(*src, dst)].is_local() {
+            if let Some(e) = children.next() {
+                let dst = e.dst;
+                if !visited[dst as usize] && e.is_local() {
                     visited[dst as usize] = true;
-                    stack.push((dst, self.out_adj[dst as usize].iter()));
+                    stack.push((dst, self.outs(dst)));
                 }
             } else {
                 postorder.push(*src);
@@ -889,48 +1436,125 @@ impl FunctionGraph {
     }
 
     pub fn edges_of_kind(&self, kind: EdgeKind) -> Vec<(u32, u32)> {
-        self.edge_pairs()
-            .filter(|(u, v)| {
-                let e = &self.edges[&(*u, *v)];
-                e.present & PRESENT_TYPE != 0 && e.kind == kind
-            })
+        self.all_edges()
+            .filter(|e| e.has_kind(kind))
+            .map(|e| (e.src, e.dst))
             .collect()
     }
 
     pub fn out_edges(&self, idx: u32) -> PyResult<Vec<(u32, u32)>> {
         self.node_ref(idx)?;
-        Ok(self.out_adj[idx as usize]
-            .iter()
-            .map(|&v| (idx, v))
-            .collect())
+        Ok(self.outs(idx).map(|e| (idx, e.dst)).collect())
     }
 
     pub fn in_edges(&self, idx: u32) -> PyResult<Vec<(u32, u32)>> {
         self.node_ref(idx)?;
-        Ok(self.in_adj[idx as usize]
-            .iter()
-            .map(|&u| (u, idx))
-            .collect())
+        Ok(self.ins(idx).map(|e| (e.src, idx)).collect())
     }
 
     pub fn successors(&self, idx: u32) -> PyResult<Vec<u32>> {
         self.node_ref(idx)?;
-        Ok(self.out_adj[idx as usize].clone())
+        Ok(self.outs(idx).map(|e| e.dst).collect())
     }
 
     pub fn predecessors(&self, idx: u32) -> PyResult<Vec<u32>> {
         self.node_ref(idx)?;
-        Ok(self.in_adj[idx as usize].clone())
+        Ok(self.ins(idx).map(|e| e.src).collect())
     }
 
     pub fn out_degree(&self, idx: u32) -> PyResult<usize> {
         self.node_ref(idx)?;
-        Ok(self.out_adj[idx as usize].len())
+        Ok(self.outs(idx).count())
     }
 
     pub fn in_degree(&self, idx: u32) -> PyResult<usize> {
         self.node_ref(idx)?;
-        Ok(self.in_adj[idx as usize].len())
+        Ok(self.ins(idx).count())
+    }
+
+    // --- local view: reads in the order of the `Function.graph` networkx view, without building it ----------
+
+    /// Whether a node is in the local view (startpoint, a local block, or an end of a local edge).
+    pub fn in_local_view(&self, idx: u32) -> bool {
+        let Some(n) = self.nodes.get(idx as usize) else {
+            return false;
+        };
+        if self.startpoint == Some(idx) || self.local_get(n.addr) == Some(idx) {
+            return true;
+        }
+        n.in_graph()
+            && (self.outs(idx).any(|e| e.is_local()) || self.ins(idx).any(|e| e.is_local()))
+    }
+
+    /// Local successors in `Function.graph.successors()` order.
+    pub fn local_view_successors(&self, idx: u32) -> PyResult<Vec<u32>> {
+        self.node_ref(idx)?;
+        Ok(self.local_succs(idx).collect())
+    }
+
+    /// Local predecessors in `Function.graph.predecessors()` order (the view adds edges by source id).
+    pub fn local_view_predecessors(&self, idx: u32) -> PyResult<Vec<u32>> {
+        self.node_ref(idx)?;
+        let mut preds: Vec<u32> = self
+            .ins(idx)
+            .filter(|e| e.is_local())
+            .map(|e| e.src)
+            .collect();
+        preds.sort_unstable();
+        Ok(preds)
+    }
+
+    /// `(dst, data)` of the local out-edges, in `Function.graph.out_edges(node, data=True)` order.
+    pub fn local_out_edges_with_data<'py>(
+        &self,
+        py: Python<'py>,
+        idx: u32,
+    ) -> PyResult<Vec<(u32, Bound<'py, PyDict>)>> {
+        self.node_ref(idx)?;
+        self.outs(idx)
+            .filter(|e| e.is_local())
+            .map(|e| Ok((e.dst, e.edge().to_dict(py)?)))
+            .collect()
+    }
+
+    /// `networkx.dfs_postorder_nodes(Function.graph, source)`.
+    pub fn local_dfs_postorder(&self, source: u32) -> PyResult<Vec<u32>> {
+        self.node_ref(source)?;
+        let mut visited = vec![false; self.nodes.len()];
+        let mut out = Vec::new();
+        visited[source as usize] = true;
+        let mut stack: Vec<(u32, EdgeIter<'_>)> = vec![(source, self.outs(source))];
+        while let Some(&mut (parent, ref mut children)) = stack.last_mut() {
+            let next = children.find(|e| e.is_local()).map(|e| e.dst);
+            match next {
+                Some(child) => {
+                    if !visited[child as usize] {
+                        visited[child as usize] = true;
+                        stack.push((child, self.outs(child)));
+                    }
+                }
+                None => {
+                    out.push(parent);
+                    stack.pop();
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The first FuncNode/HookNode/SyscallNode successor in `transition_graph.successors()` order, or None
+    /// when the node is not in the graph or has none.
+    pub fn first_callee_successor(&self, idx: u32) -> Option<u32> {
+        let n = self.nodes.get(idx as usize)?;
+        if !n.in_graph() {
+            return None;
+        }
+        self.outs(idx).map(|e| e.dst).find(|&v| {
+            matches!(
+                self.nodes[v as usize].kind,
+                NodeKind::Func | NodeKind::Hook | NodeKind::Syscall
+            )
+        })
     }
 
     pub fn outgoing_function_targets(&self) -> Vec<(u64, bool)> {
@@ -942,12 +1566,8 @@ impl FunctionGraph {
             }
             if matches!(n.kind, NodeKind::Func | NodeKind::Hook | NodeKind::Syscall) {
                 out.push((n.addr, true));
-            } else if self.in_adj[idx as usize].iter().any(|&u| {
-                let e = &self.edges[&(u, idx)];
-                e.present & PRESENT_TYPE != 0
-                    && e.kind == EdgeKind::Transition
-                    && e.present & PRESENT_OUTSIDE != 0
-                    && e.outside
+            } else if self.ins(idx).any(|e| {
+                e.has_kind(EdgeKind::Transition) && e.present & PRESENT_OUTSIDE != 0 && e.outside()
             }) {
                 out.push((n.addr, false));
             }
@@ -972,59 +1592,61 @@ impl FunctionGraph {
     }
 
     pub fn local_at(&self, addr: u64) -> Option<u32> {
-        self.local_at.get(&addr).copied()
+        self.local_get(addr)
     }
 
     pub fn set_local_at(&mut self, addr: u64, idx: u32) -> PyResult<()> {
         self.node_ref(idx)?;
-        self.local_at.insert(addr, idx);
+        self.local_insert(addr, idx);
         Ok(())
     }
 
     pub fn is_local(&self, addr: u64) -> bool {
-        self.local_at.contains_key(&addr)
+        self.local_get(addr).is_some()
     }
 
     pub fn local_addrs(&self) -> Vec<u64> {
-        self.local_at.keys().copied().collect()
+        self.local_iter().map(|(a, _)| a).collect()
     }
 
     pub fn local_items(&self) -> Vec<(u64, u32)> {
-        self.local_at.iter().map(|(&a, &i)| (a, i)).collect()
+        self.local_iter().collect()
     }
 
     pub fn local_count(&self) -> usize {
-        self.local_at.len()
+        self.locals.len()
     }
 
     /// Sum of the recorded block sizes of all local blocks (`Function.size`).
     pub fn local_size(&self) -> u64 {
-        self.local_at
-            .keys()
-            .map(|a| self.block_sizes.get(a).copied().unwrap_or(0) as u64)
+        self.locals
+            .iter()
+            .map(|&r| &self.addrs[r as usize])
+            .filter(|r| r.has_size)
+            .map(|r| r.size as u64)
             .sum()
     }
 
     pub fn block_node_at(&self, addr: u64) -> Option<u32> {
-        self.addr_to_block.get(&addr).copied()
+        self.block_get(addr)
     }
 
     pub fn set_block_node_at(&mut self, addr: u64, idx: u32) -> PyResult<()> {
         self.node_ref(idx)?;
-        self.addr_to_block.insert(addr, idx);
+        self.block_insert(addr, idx);
         Ok(())
     }
 
     pub fn block_size(&self, addr: u64) -> Option<u32> {
-        self.block_sizes.get(&addr).copied()
+        self.size_get(addr)
     }
 
     pub fn set_block_size(&mut self, addr: u64, size: u32) {
-        self.block_sizes.insert(addr, size);
+        self.size_insert(addr, size);
     }
 
     pub fn has_block_size(&self, addr: u64) -> bool {
-        self.block_sizes.contains_key(&addr)
+        self.size_get(addr).is_some()
     }
 
     // --- sites and endpoints -------------------------------------------------------------------
@@ -1066,25 +1688,40 @@ impl FunctionGraph {
     // --- call sites ----------------------------------------------------------------------------
 
     pub fn add_call_site(&mut self, addr: u64, target: Option<u64>, ret: Option<u64>) {
-        self.call_sites.insert(addr, (target, ret));
+        self.put_call_site(addr, target, ret);
     }
 
     pub fn call_site(&self, addr: u64) -> Option<(Option<u64>, Option<u64>)> {
-        self.call_sites.get(&addr).copied()
+        self.call_site_pos(addr).map(|i| {
+            let (_, target, ret) = self.call_sites[i];
+            (target, ret)
+        })
     }
 
     pub fn call_sites(&self) -> Vec<(u64, Option<u64>, Option<u64>)> {
-        self.call_sites
-            .iter()
-            .map(|(&a, &(t, r))| (a, t, r))
-            .collect()
+        self.call_sites.clone()
     }
 
     pub fn call_site_addrs(&self) -> Vec<u64> {
-        self.call_sites.keys().copied().collect()
+        self.call_sites.iter().map(|c| c.0).collect()
     }
 
     // --- normalization -------------------------------------------------------------------------
+
+    /// Whether `normalize` would split a block: two blocks of the graph end at the same address.
+    pub fn has_same_end_blocks(&self) -> bool {
+        let mut ends = FxHashSet::default();
+        for idx in self.graph_nodes() {
+            let n = &self.nodes[idx as usize];
+            if n.kind == NodeKind::Block
+                && n.size != 0
+                && !ends.insert(n.addr.wrapping_add(n.size as u64))
+            {
+                return true;
+            }
+        }
+        false
+    }
 
     /// Port of `Function.normalize`: split overlapping blocks that share an end address.
     /// `branch_ins_addr(addr, size)` lifts a block and returns the address of its branch instruction.
@@ -1106,14 +1743,14 @@ impl FunctionGraph {
             all_nodes.sort_by_key(|&i| self.nodes[i as usize].size);
             let smallest = all_nodes[0];
             let others: Vec<u32> = all_nodes[1..].to_vec();
-            let is_outside_node = !self.nodes[smallest as usize].in_graph;
+            let is_outside_node = !self.nodes[smallest as usize].in_graph();
 
             for &n in &others {
                 let n_addr = self.nodes[n as usize].addr;
-                let n_thumb = self.nodes[n as usize].thumb;
+                let n_thumb = self.nodes[n as usize].thumb();
                 let n_delta = self.nodes[n as usize].delta;
                 let new_size =
-                    real(self.nodes[smallest as usize].addr) as i64 - real(n_addr) as i64;
+                    signed_distance(real(self.nodes[smallest as usize].addr), real(n_addr));
                 if new_size <= 0 {
                     continue;
                 }
@@ -1135,25 +1772,19 @@ impl FunctionGraph {
                             n_thumb,
                             n_delta,
                         );
-                        if let Some(b) = self.node_bytes.get(&n) {
+                        if let Some(b) = self.bytes_of(n) {
                             let cut = b[..b.len().min(new_size as usize)].to_vec();
-                            self.node_bytes.insert(i, cut);
+                            self.side_mut().node_bytes.insert(i, cut);
                         }
-                        self.block_sizes.insert(n_addr, new_size);
-                        self.addr_to_block.insert(n_addr, i);
+                        self.size_insert(n_addr, new_size);
+                        self.block_insert(n_addr, i);
                         end_addresses.entry(new_end).or_default().push(i);
                         i
                     }
                 };
 
-                let preds: Vec<(u32, Edge)> = self.in_adj[n as usize]
-                    .iter()
-                    .map(|&p| (p, self.edges[&(p, n)]))
-                    .collect();
-                let succs: Vec<(u32, Edge)> = self.out_adj[n as usize]
-                    .iter()
-                    .map(|&d| (d, self.edges[&(n, d)]))
-                    .collect();
+                let preds: Vec<(u32, Edge)> = self.ins(n).map(|e| (e.src, e.edge())).collect();
+                let succs: Vec<(u32, Edge)> = self.outs(n).map(|e| (e.dst, e.edge())).collect();
 
                 for &(d, data) in &succs {
                     if data.present & PRESENT_INS_ADDR != 0
@@ -1162,23 +1793,23 @@ impl FunctionGraph {
                     {
                         continue;
                     }
-                    if !self.edges.contains_key(&(smallest, d)) {
+                    if self.find_edge(smallest, d).is_none() {
                         let target = if d == n { new_node } else { d };
                         self.insert_edge(smallest, target, data);
                     }
                 }
                 self.detach_node(n);
 
-                if let Some(&local) = self.local_at.get(&n_addr)
+                if let Some(local) = self.local_get(n_addr)
                     && self.nodes[local as usize].size != new_size
                 {
-                    self.local_at.shift_remove(&n_addr);
-                    self.local_at.insert(n_addr, new_node);
+                    self.local_remove(n_addr);
+                    self.local_insert(n_addr, new_node);
                 }
-                if let Some(&size) = self.block_sizes.get(&n_addr)
+                if let Some(size) = self.size_get(n_addr)
                     && size != new_size
                 {
-                    self.block_sizes.insert(n_addr, new_size);
+                    self.size_insert(n_addr, new_size);
                 }
                 for &(p, data) in &preds {
                     if !others.contains(&p) {
@@ -1217,8 +1848,8 @@ impl FunctionGraph {
 
         if let Some(sp) = self.startpoint {
             let sp_node = self.nodes[sp as usize];
-            if self.block_sizes.get(&sp_node.addr).copied() != Some(sp_node.size) {
-                self.startpoint = self.addr_to_block.get(&sp_node.addr).copied();
+            if self.size_get(sp_node.addr) != Some(sp_node.size) {
+                self.startpoint = self.block_get(sp_node.addr);
             }
         }
         Ok(())
@@ -1227,21 +1858,25 @@ impl FunctionGraph {
     // --- serialization -------------------------------------------------------------------------
 
     pub fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let mut out = vec![FORMAT_VERSION];
-        postcard::to_io(&self.to_payload(), &mut out)
-            .map_err(|e| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}")))?;
-        Ok(PyBytes::new(py, &out))
+        Ok(PyBytes::new(py, &self.encode()?))
     }
 
     #[classmethod]
-    pub fn from_bytes(_cls: &Bound<'_, PyType>, data: &[u8]) -> PyResult<Self> {
-        Self::decode(data)
+    pub fn from_bytes(cls: &Bound<'_, PyType>, data: &[u8]) -> PyResult<Py<Self>> {
+        Self::untracked(cls.py(), Self::decode(data)?)
     }
 
     /// Local block addresses of a serialized graph, without keeping the graph.
     #[staticmethod]
     pub fn local_block_addrs_from_bytes(data: &[u8]) -> PyResult<Vec<u64>> {
         Ok(Self::decode(data)?.local_addrs())
+    }
+
+    /// (local size, cyclomatic complexity) of a serialized graph, without keeping the graph.
+    #[staticmethod]
+    pub fn size_info_from_bytes(data: &[u8]) -> PyResult<(u64, i64)> {
+        let g = Self::decode(data)?;
+        Ok((g.local_size(), g.cyclomatic_complexity()))
     }
 
     fn __reduce__<'py>(
@@ -1316,9 +1951,43 @@ mod tests {
         assert_eq!(back.sites(SiteKind::Ret), vec![1]);
         assert_eq!(back.endpoints(EndpointKind::Return), vec![1]);
         assert_eq!(back.call_sites(), vec![(0x1008, Some(0x2000), None)]);
-        let e = back.edges[&(1, 2)];
+        let e = back.slot(1, 2).unwrap().edge();
         assert_eq!(e.stmt_idx, Some(-2));
         assert_eq!(e.present, PRESENT_TYPE | PRESENT_STMT_IDX);
+    }
+
+    #[test]
+    fn normalize_splits_a_block_across_2_63() {
+        const BASE: u64 = (1 << 63) - 8;
+        let mut g = FunctionGraph::new(BASE);
+        let (big, _, _, _) = g.register_node(true, NodeKind::Block, BASE, 0x10, false, 0);
+        let (small, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 8, 8, false, 0);
+        let (tail, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 0x10, 4, false, 0);
+        for src in [big, small] {
+            g.add_edge(
+                src,
+                tail,
+                EdgeKind::Transition,
+                PRESENT_TYPE | PRESENT_INS_ADDR,
+                false,
+                Some(BASE + 0xe),
+                None,
+                false,
+            )
+            .unwrap();
+        }
+        Python::initialize();
+        Python::attach(|py| {
+            let branch_ins_addr = py
+                .eval(c"lambda addr, size: addr + size - 2", None, None)
+                .unwrap();
+            g.normalize(false, &branch_ins_addr).unwrap();
+        });
+        assert_eq!(g.block_size(BASE), Some(8));
+        assert_eq!(g.block_size(BASE + 8), Some(8));
+        let head = g.block_node_at(BASE).unwrap();
+        assert_ne!(head, big);
+        assert!(g.find_edge(head, small).is_some());
     }
 
     #[test]
@@ -1397,12 +2066,56 @@ mod tests {
             false,
         )
         .unwrap();
-        let e = g.edges[&(a, b)];
+        let e = g.slot(a, b).unwrap().edge();
         assert_eq!(e.kind, EdgeKind::Transition);
         assert!(!e.outside);
         assert_eq!(e.ins_addr, Some(7));
         assert_eq!(e.present, PRESENT_TYPE | PRESENT_OUTSIDE | PRESENT_INS_ADDR);
         assert_eq!(g.number_of_edges(), 1);
+    }
+
+    #[test]
+    fn shrink_keeps_the_graph() {
+        let mut g = FunctionGraph::new(0x10);
+        let mut prev = None;
+        for i in 0..20u64 {
+            let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x10 + i, 1, false, 0);
+            if let Some(p) = prev {
+                g.add_edge(
+                    p,
+                    n,
+                    EdgeKind::Transition,
+                    PRESENT_TYPE,
+                    false,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap();
+            }
+            g.add_call_site(0x10 + i, Some(0x1000), None);
+            prev = Some(n);
+        }
+        let before = postcard::to_stdvec(&g.to_payload()).unwrap();
+        g.shrink();
+        assert_eq!(g.nodes.capacity(), g.nodes.len());
+        assert_eq!(g.edges.capacity(), g.edges.len());
+        assert_eq!(postcard::to_stdvec(&g.to_payload()).unwrap(), before);
+        // the graph grows again after a shrink
+        let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x100, 1, false, 0);
+        g.add_edge(
+            prev.unwrap(),
+            n,
+            EdgeKind::Transition,
+            PRESENT_TYPE,
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(g.number_of_edges(), 20);
+        assert_eq!(g.local_at(0x100), Some(n));
     }
 
     #[test]
