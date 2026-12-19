@@ -57,6 +57,7 @@ from angr.rustylib.ailment import (  # pylint:disable=import-error
     block_has_ccalls,
     block_has_dirty_or_reinterpret,
 )
+from angr.rustylib.ailment import narrow_exprs as _rust_narrow_exprs
 from angr.sim_variable import SimMemoryVariable, SimStackVariable, SimVariable
 from angr.utils.ail import (
     HasExprWalker,
@@ -80,8 +81,7 @@ from .block_walkers import HasCallExprWalker, HasCallNotification
 from .ccall_rewriters import CCALL_REWRITERS
 from .counters.expression_counters import SingleExpressionCounter
 from .dirty_rewriters import DIRTY_REWRITERS
-from angr.rustylib.ailment import narrow_exprs as _rust_narrow_exprs
-from .expression_narrower import EffectiveSizeExtractor, ExpressionNarrower, ExprNarrowingInfo
+from .expression_narrower import EffectiveSizeExtractor, ExprNarrowingInfo
 from .stackarg_offset_manager import StackArgOffsetManager
 
 if TYPE_CHECKING:
