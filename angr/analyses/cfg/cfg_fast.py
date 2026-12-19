@@ -1082,6 +1082,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._ro_region_cdata_cache: list | None = None
         self._job_ctr = 0
         self._decoding_assumptions: dict[int, DecodingAssumption] = {}
+        self._arm_mode_evidence_checked = False
+        # The ARMDecodingMode that the force scan does not guess. None to allow both decoding modes.
+        self._arm_mode_without_evidence: int | None = None
         self._decoding_assumption_relations: networkx.DiGraph = None  # type: ignore
 
         # A mapping between address and the actual data in memory
@@ -2106,6 +2109,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # assumption management
         self._decoding_assumptions: dict[int, DecodingAssumption] = {}
+        self._arm_mode_evidence_checked = False
+        # The ARMDecodingMode that the force scan does not guess. None to allow both decoding modes.
+        self._arm_mode_without_evidence: int | None = None
         self._decoding_assumption_relations = networkx.DiGraph()
 
         # register read-only regions to PyVEX
@@ -2747,36 +2753,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 l.debug("Force-scanning to %#x", addr)
 
             if addr is not None:
-                # if this is ARM and addr % 4 != 0, it has to be THUMB
                 if is_arm_arch(self.project.arch):
-                    if (
-                        "has_arm_code" in self._arch_options
-                        and self._arch_options["has_arm_code"] is False
-                        and addr % 2 == 0
-                    ):
-                        addr |= 1
-
-                    if addr % 2 == 0 and addr % 4 != 0:
-                        # it's not aligned by 4, so it's definitely not ARM mode
-                        addr |= 1
-                    else:
-                        # load 8 bytes and test with THUMB-mode prologues
-                        bytes_prefix = self._fast_memory_load_bytes(addr, 8)
-                        if bytes_prefix is None:
-                            # we are out of the mapped memory range - just return
-                            return
-                        if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
-                            addr |= 1
-
-                    if addr % 2 == 0:
-                        # another heuristics: take a look at the closest function. if it's THUMB mode, this address
-                        # should be THUMB, too.
-                        func = self.functions.floor_func(addr)
-                        if func is None:
-                            func = self.functions.ceiling_func(addr)
-                        if func is not None and func.addr % 2 == 1:
-                            addr |= 1
-                            # print(f"GUESSING: {hex(addr)} because of function {repr(func)}.")
+                    addr = self._force_scan_arm_addr(addr)
+                    if addr is None:
+                        # we are out of the mapped memory range - just return
+                        return
 
                 job = CFGJob(addr, addr, "Ijk_Boring", last_addr=None, job_type=CFGJobType.COMPLETE_SCANNING)
                 self._insert_job(job)
@@ -2786,6 +2767,80 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # Nothing else is left to traverse, so the data references that bound unbounded jump tables are as
             # complete as they will get. Resolve the jump tables that were postponed for that reason.
             self._resolve_deferred_indirect_jumps()
+
+    def _force_scan_arm_addr(self, addr: int) -> int | None:
+        """
+        Decide whether the force scan decodes the code at an address of an ARM binary in THUMB mode. We do not guess a
+        decoding mode that no code reachable from the entry point and the function symbols uses.
+
+        :return: The address to scan, with the THUMB bit set or cleared. None if the address is not mapped.
+        """
+        if "has_arm_code" in self._arch_options and self._arch_options["has_arm_code"] is False and addr % 2 == 0:
+            addr |= 1
+        else:
+            if not self._arm_mode_evidence_checked:
+                self._arm_mode_evidence_checked = True
+                self._arm_mode_without_evidence = self._find_arm_mode_without_evidence()
+            if self._arm_mode_without_evidence == ARMDecodingMode.THUMB:
+                if addr % 4 != 0:
+                    # ARM instructions do not start at unaligned addresses
+                    aligned_addr = (addr + 3) & ~3
+                    self._seg_list.occupy(addr, aligned_addr - addr, "alignment")
+                    return aligned_addr if self._fast_memory_load_bytes(aligned_addr, 4) is not None else None
+                return addr if self._fast_memory_load_bytes(addr, 8) is not None else None
+            if self._arm_mode_without_evidence == ARMDecodingMode.ARM:
+                return addr | 1 if self._fast_memory_load_bytes(addr, 8) is not None else None
+
+        if addr % 2 == 0 and addr % 4 != 0:
+            # it's not aligned by 4, so it's definitely not ARM mode
+            addr |= 1
+        else:
+            # load 8 bytes and test with THUMB-mode prologues
+            bytes_prefix = self._fast_memory_load_bytes(addr, 8)
+            if bytes_prefix is None:
+                return None
+            if any(re.match(prolog, bytes_prefix) for prolog in self.project.arch.thumb_prologs):
+                addr |= 1
+
+        if addr % 2 == 0:
+            # another heuristics: take a look at the closest function. if it's THUMB mode, this address
+            # should be THUMB, too.
+            func = self.functions.floor_func(addr)
+            if func is None:
+                func = self.functions.ceiling_func(addr)
+            if func is not None and func.addr % 2 == 1:
+                addr |= 1
+
+        return addr
+
+    def _find_arm_mode_without_evidence(self) -> int | None:
+        """
+        Find the decoding mode that the force scan of an ARM binary should not guess.
+
+        :return: The ARMDecodingMode that no block reachable from the entry point and the function symbols uses. None
+                 if both decoding modes are used or if fewer than half of the blocks are reachable.
+        """
+        graph = self.graph
+        roots = {self.project.entry, *self._function_addresses_from_symbols}
+        stack = [node for root in roots for node in self.model.get_all_nodes(root)]
+        seen: set[tuple[int, int]] = set()
+        counts = [0, 0]
+        while stack:
+            node = stack.pop()
+            key = (node.addr, node.size)
+            if key in seen:
+                continue
+            seen.add(key)
+            counts[node.addr & 1] += 1
+            stack.extend(graph.successors(node))
+
+        if len(seen) * 2 < graph.number_of_nodes():
+            return None
+        if counts[ARMDecodingMode.THUMB] == 0 and counts[ARMDecodingMode.ARM]:
+            return ARMDecodingMode.THUMB
+        if counts[ARMDecodingMode.ARM] == 0 and counts[ARMDecodingMode.THUMB]:
+            return ARMDecodingMode.ARM
+        return None
 
     def _resolve_deferred_indirect_jumps(self):
         """
@@ -6382,9 +6437,19 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             switch_mode_on_nodecode = False
             if is_arm_arch(self.project.arch):
                 switch_mode_on_nodecode = self._arch_options.switch_mode_on_nodecode
+                # We do not retry force-scan jobs in the decoding mode without evidence
+                mode_not_retried = (
+                    self._arm_mode_without_evidence if cfg_job.job_type == CFGJobType.COMPLETE_SCANNING else None
+                )
+                if mode_not_retried is not None:
+                    switch_mode_on_nodecode = False
                 if real_addr in self._decoding_assumptions:
                     # we have come across this address before
                     assumption = self._decoding_assumptions[real_addr]
+                    if mode_not_retried == ARMDecodingMode.THUMB and assumption.attempted_arm:
+                        assumption.attempted_thumb = True
+                    elif mode_not_retried == ARMDecodingMode.ARM and assumption.attempted_thumb:
+                        assumption.attempted_arm = True
                     if assumption.attempted_thumb and assumption.attempted_arm:
                         # unfortunately, we have attempted both, and it couldn't be decoded as any. time to give up
                         self._seg_list.occupy(real_addr, self.project.arch.instruction_alignment, "nodecode")

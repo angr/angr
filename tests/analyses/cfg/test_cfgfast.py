@@ -1332,6 +1332,16 @@ class TestCfgfast(unittest.TestCase):
 
         assert sorted(cfg.graph.node_keys) == [(0, 8), (3, 2)]
 
+    def test_force_scan_does_not_guess_thumb_in_arm_only_code(self):
+        # The function has three instructions, which are push {r4, lr}, mov r0, #0 and pop {r4, pc}
+        func = bytes.fromhex("10402de90000a0e31080bde8")
+        # A word between the two functions that does not decode in ARM mode and is `bx lr` in THUMB mode
+        proj = self._blob_project(func + bytes.fromhex("7047ffff") + func, arch="ARMEL")
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        assert sorted(cfg.graph.node_keys) == [(0x0, 12), (0x10, 12)]
+        assert sorted(cfg.kb.functions) == [0x0, 0x10]
+
 
 if __name__ == "__main__":
     unittest.main()
