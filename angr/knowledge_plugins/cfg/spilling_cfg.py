@@ -213,6 +213,13 @@ class _ObjKeys:
     def bind(self, graph: CfgGraph) -> None:
         self._g = graph
 
+    def bind_model(self, model: CFGModel) -> None:
+        """
+        Set the CFG model of every node.
+        """
+        for node in self._objs.values():
+            node._cfg_model = model
+
     #
     # Nodes
     #
@@ -861,6 +868,9 @@ class SpillingCFG:
     @_cfg_model.setter
     def _cfg_model(self, value: CFGModel | None) -> None:
         self._cfg_model_ref = weakref.ref(value) if value is not None else None
+        # Unpickled and copied node objects do not have a CFG model yet
+        if value is not None and isinstance(self._keys, _ObjKeys):
+            self._keys.bind_model(value)
 
     @property
     def _nodes(self) -> _NodeMap:
