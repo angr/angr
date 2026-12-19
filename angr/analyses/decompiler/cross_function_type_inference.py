@@ -4,12 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from cle import SymbolType
-
 from angr import ailment
 from angr.ailment import Assignment
 from angr.analyses.typehoon import typevars
 from angr.errors import AngrTypeError
+from angr.knowledge_plugins.variables.data_symbols import data_symbol_table
 from angr.sim_type import (
     SimStruct,
     SimType,
@@ -1008,14 +1007,5 @@ class CrossFunctionTypeInference:
         Populate a global variable manager with the boundaries of known global data objects, so that variable recovery
         groups accesses landing inside the same object.
         """
-        for symbol in self.project.loader.main_object.symbols:
-            if symbol.type != SymbolType.TYPE_OBJECT or not symbol.size:
-                continue
-            addr = symbol.rebased_addr
-            if global_manager.get_global_variables(addr):
-                continue
-            variable = SimMemoryVariable(
-                addr, symbol.size, name=symbol.name, ident=global_manager.next_variable_ident("global")
-            )
-            variable.renamed = True
-            global_manager.set_variable("global", addr, variable)
+        table = data_symbol_table(self.project.loader.main_object)
+        global_manager.add_data_symbol_variables(table, sized_only=True)

@@ -9,7 +9,6 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import networkx
-from cle import SymbolType
 
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
@@ -21,9 +20,10 @@ from angr.errors import AngrAIError, AngrDecompilationComplexityError
 from angr.go.optimization_passes import get_go_optimization_passes
 from angr.go.typehoon.typehoon import GoTypehoon
 from angr.knowledge_plugins.functions.function import Function
+from angr.knowledge_plugins.variables.data_symbols import data_symbol_table
 from angr.rust.optimization_passes import get_rust_optimization_passes
 from angr.rust.typehoon.typehoon import RustTypehoon
-from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils import timethis
 from angr.utils.garbage_collection import large_young_generation
 from angr.utils.loader import is_in_readonly_section, is_in_readonly_segment
@@ -1000,21 +1000,8 @@ class Decompiler(Analysis):
         return seq_node
 
     def _set_global_variables(self):
-        global_variables = self.kb.variables["global"]
-        for symbol in self.project.loader.main_object.symbols:
-            if symbol.type == SymbolType.TYPE_OBJECT:
-                # we do not recreate a global variable that already exists, because we would lose the types that earlier
-                # decompilations inferred for the global variable
-                if global_variables.get_global_variables(symbol.rebased_addr):
-                    continue
-                ident = global_variables.next_variable_ident("global")
-                variable = SimMemoryVariable(symbol.rebased_addr, symbol.size or 1, name=symbol.name, ident=ident)
-                variable.renamed = True
-                global_variables.set_variable(
-                    "global",
-                    symbol.rebased_addr,
-                    variable,
-                )
+        table = data_symbol_table(self.project.loader.main_object)
+        self.kb.variables["global"].add_data_symbol_variables(table)
 
     def reflow_variable_types(self, cache: DecompilationCache):
         """
