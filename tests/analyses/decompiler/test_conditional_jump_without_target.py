@@ -8,18 +8,15 @@ import os
 import unittest
 
 import angr
+from angr.ailment import BinaryOp, BinaryOpKind, Block, Const, Expr, Manager, Stmt
+from angr.analyses.decompiler.structurer_nodes import MultiNode, SequenceNode
+from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
 from tests.common import bin_location, complete_calling_conventions_for
 
 test_location = os.path.join(bin_location, "tests")
 
 
 class TestConditionalJumpWithoutTarget(unittest.TestCase):
-    """
-    Structuring drops the target of a conditional jump that falls through to the next node. It can
-    reach the same statement twice, and then the statement names no target at all. The code generator
-    cannot render that, so the branch used to reach the output as raw AIL instead of as C.
-    """
-
     def test_a_conditional_jump_with_no_target_left_is_dropped(self):
         func_addr = 0x408B90
         proj = angr.Project(os.path.join(test_location, "i386", "windows", "rain32.upx"), auto_load_libs=False)
@@ -28,8 +25,47 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg.model)
 
         assert dec.codegen is not None and dec.codegen.text is not None
-        # a target-less conditional jump reaches the output as raw AIL through CUnsupportedStatement
+        assert dec.codegen.text.strip()
         assert "Goto None" not in dec.codegen.text
+
+    def test_fallthrough_keeps_the_call_in_the_condition(self):
+        manager = Manager()
+        call = Expr.Call(0, Const(1, 0x3000, 64), args=[], bits=64, ins_addr=0x1004)
+        cond = BinaryOp(2, BinaryOpKind.CmpNE, [call, Const(3, 0, 64)], bits=1)
+        dest = Const(4, 0x2000, 64)
+        jump = Stmt.ConditionalJump(5, cond, dest, dest, ins_addr=0x1008)
+        block = Block(0x1000, 12, statements=[jump])
+        seq = SequenceNode(block.addr, [block, Block(0x2000, 4)])
+
+        StructurerBase.remove_redundant_jumps(seq, manager)
+        StructurerBase.remove_redundant_jumps(seq, manager)
+        (effect,) = block.statements
+        assert isinstance(effect, Stmt.SideEffectStatement)
+        assert effect.expr == call
+        assert effect.tags["ins_addr"] == 0x1004
+
+    def test_guarded_call_stays_conditional(self):
+        call = Expr.Call(0, Const(1, 0x3000, 64), args=[], bits=1)
+        cond = BinaryOp(2, BinaryOpKind.LogicalAnd, [Expr.Register(3, 0, 1), call], bits=1)
+        jump = Stmt.ConditionalJump(4, cond, Const(5, 0x2000, 64), None)
+        block = Block(0x1000, 4, statements=[jump])
+        seq = SequenceNode(block.addr, [block, Block(0x2000, 4)])
+
+        StructurerBase.remove_redundant_jumps(seq, Manager())
+        assert block.statements == [jump]
+
+    def test_two_blocks_at_the_same_address(self):
+        dest = Const(0, 0x2000, 64)
+        jump = Stmt.ConditionalJump(1, Expr.Register(2, 0, 1), dest, dest, true_target_idx=1, false_target_idx=2)
+        block = Block(0x1000, 4, statements=[jump])
+        node = MultiNode([block, Block(0x2000, 4, idx=2)])
+
+        StructurerBase.remove_redundant_jumps(node, Manager())
+        StructurerBase.remove_redundant_jumps(node, Manager())
+        (remaining,) = block.statements
+        assert isinstance(remaining, Stmt.ConditionalJump)
+        assert remaining.true_target == dest and remaining.true_target_idx == 1
+        assert remaining.false_target is None
 
 
 if __name__ == "__main__":
