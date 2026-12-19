@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, TypeVar, cast, overload
 import cle
 import lmdb
 import networkx
+from archinfo.arch_arm import is_arm_arch
 from archinfo.arch_soot import SootMethodDescriptor
 from cachetools import LRUCache
 from sortedcontainers import SortedDict, SortedItemsView, SortedKeysView, SortedList, SortedValuesView
@@ -1298,6 +1299,90 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         :param int addr: Address of the function.
         """
         return addr in self._function_map
+
+    def function_addr_containing(self, addr: int) -> int | None:
+        """
+        Find the address of the function that contains an address. This method does not load any function.
+
+        A function contains an address if one of its blocks covers the address.
+        A block with bytes covers the addresses in `[start, start + size)`.
+        A block without bytes covers its own address only. The blocks of hooked functions, syscalls and extern
+        functions do not have bytes, so only their start addresses resolve to these functions. An undecodable block
+        inside an ordinary function does not have bytes either, and its address resolves to the function that owns it.
+        On ARM, the bytes of a Thumb block start at the block address without the Thumb bit, and a Thumb block address
+        resolves with or without the Thumb bit.
+
+        When the blocks of several functions cover the address, we prefer a block that starts at the address, and then
+        the block with the lowest start address. Blocks only overlap in CFGs that are not normalized.
+
+        We read the block owners from the most accurate CFG model in the knowledge base. If the knowledge base does not
+        have any CFG node, we scan the blocks of all functions instead, which loads every function.
+        Functions that are edited by hand after CFG recovery are not reflected until the CFG is updated.
+        During CFG recovery, the result is provisional and may change until the recovery finishes.
+
+        This method does not raise exceptions for negative addresses, addresses beyond 64 bits, or non-integers.
+
+        :param addr:    The address to look up.
+        :return:        The address of the function, or None if no function contains the address.
+        """
+
+        if not isinstance(addr, int):
+            return None
+        model = self._kb.cfgs.get_most_accurate()
+        if model is None or len(model.graph) == 0:
+            return self._scan_function_addr_containing(addr)
+
+        node = None
+        if model.is_arm and not addr & 1:
+            # the address of a Thumb block that starts at an even address has the Thumb bit
+            node = model.get_any_node(addr, force_fastpath=True) or model.get_any_node(addr + 1, force_fastpath=True)
+        if node is None:
+            # get_any_node only returns a block without bytes when the block is at the address
+            node = model.get_any_node(addr, anyaddr=True)
+        if node is None:
+            return None
+        func_addr = node.function_address
+        # the CFG node of a removed function keeps the address of the removed function
+        if func_addr is None or not self.contains_addr(func_addr):
+            return None
+        return func_addr
+
+    def function_containing(self, addr: int, meta_only: bool = False) -> Function | None:
+        """
+        Find the function that contains an address. See `function_addr_containing` for the definition of containment.
+
+        :param addr:        The address to look up.
+        :param meta_only:   True to load the function without its graph when the function is not cached.
+        :return:            The function, or None if no function contains the address.
+        """
+
+        func_addr = self.function_addr_containing(addr)
+        if func_addr is None:
+            return None
+        return self._function_map.get(func_addr, meta_only=meta_only)
+
+    def _scan_function_addr_containing(self, addr: int) -> int | None:
+        """
+        Find the address of the function that contains an address by scanning the blocks of all functions.
+        """
+
+        is_arm = is_arm_arch(self._kb.project.arch)
+        best: tuple[bool, int, int] | None = None
+        for func_addr in self._function_map:
+            if not isinstance(func_addr, int):
+                continue
+            func = self._function_map.get(func_addr)
+            for block_addr in func.block_addrs:
+                start = block_addr & ~1 if is_arm else block_addr
+                starts_at_addr = addr in (block_addr, start)
+                if not starts_at_addr:
+                    size = func.get_block_size(block_addr)
+                    if not size or not start <= addr < start + size:
+                        continue
+                candidate = (not starts_at_addr, block_addr, func_addr)
+                if best is None or candidate < best:
+                    best = candidate
+        return None if best is None else best[2]
 
     def ceiling_addr(self, addr: K) -> K | None:
         """
