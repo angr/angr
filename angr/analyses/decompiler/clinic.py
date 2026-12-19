@@ -3740,6 +3740,7 @@ class Clinic(Analysis, Serializable):
         tmp_kb = KnowledgeBase(self.project)
         tmp_kb.functions = self.kb.functions
         tmp_kb.register_plugin("variables", self.kb.dec_variables)
+        tmp_kb.register_plugin("labels", self.kb.labels)
         stack_region_vars = self._seed_stack_regions(vvar2vvar, ail_graph, arg_vvars)
         cfti = CrossFunctionTypeInference(self.project, self.kb, self.function, self.flavor)
         cfti.populate_global_variables(tmp_kb.variables.get_global_manager(self.flavor))
