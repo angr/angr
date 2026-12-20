@@ -4,7 +4,9 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
 
+import io
 import os
+import struct
 import unittest
 
 import angr
@@ -20,6 +22,34 @@ def _cfg(name: str, python_jumptables: bool = False, **kwargs) -> CFGFast:
     if python_jumptables:
         kwargs["indirect_jump_resolvers"] = python_indirect_jump_resolvers(proj, JumpTableResolver)
     return proj.analyses.CFGFast(normalize=True, **kwargs)
+
+
+def _table_targets(arch: str, head: str) -> int:
+    """
+    Run CFGFast on `head` followed by a 16-entry jump table, its 16 case blocks and a default block, and return the
+    number of resolved targets of the indirect jump at the end of `head`.
+    """
+    base, n = 0x10000, 16
+    code = bytes.fromhex(head)
+    if arch == "ARMEL":
+        # ldr pc, [pc, r0, lsl #2]; cases are `mov r0, #i; bx lr`
+        cases = base + len(code) + 4 * n
+        code += b"".join(struct.pack("<I", cases + 8 * i) for i in range(n))
+        code += b"".join(struct.pack("<II", 0xE3A00000 | i, 0xE12FFF1E) for i in range(n + 1))
+    else:
+        # entries are relative to the table; cases are `mov x0, #i; ret`
+        code += b"".join(struct.pack("<i", 4 * n + 8 * i) for i in range(n))
+        code += b"".join(struct.pack("<II", 0xD2800000 | (i << 5), 0xD65F03C0) for i in range(n + 1))
+    proj = angr.Project(
+        io.BytesIO(code),
+        main_opts={"backend": "blob", "arch": arch, "base_addr": base, "entry_point": base},
+        auto_load_libs=False,
+    )
+    cfg = proj.analyses.CFGFast(
+        normalize=True, function_starts=[base], force_complete_scan=False, symbols=False, function_prologues=False
+    )
+    (ij,) = cfg.indirect_jumps.values()
+    return len(set(ij.resolved_targets))
 
 
 class TestRustJumpTableResolver(unittest.TestCase):
@@ -61,6 +91,27 @@ class TestRustJumpTableResolver(unittest.TestCase):
         node = cfg.model.get_any_node(0x40AD98)
         assert node is not None
         assert [succ.addr for succ in node.successors] == [0x40A874]
+
+    def test_arm_unsigned_condition_after_logic_op(self):
+        # movs r1, r0, lsr #3; bhi default. C is bit 2 of r0, so HI does not mean r1 != 0 and r0 is not below 8
+        assert _table_targets("ARMEL", "a011b0e13100008a00f19fe72f0000ea") == 16
+        # movs r1, r0, lsr #3; bls table; b default
+        assert _table_targets("ARMEL", "a011b0e10000009a310000ea00f19fe72f0000ea") == 16
+        # movs r1, r0, lsr #3; bne default
+        assert _table_targets("ARMEL", "a011b0e13100001a00f19fe72f0000ea") == 8
+        # cmp r0, #7; bhi default
+        assert _table_targets("ARMEL", "070050e33100008a00f19fe72f0000ea") == 8
+
+    def test_aarch64_unsigned_condition_after_logic_op(self):
+        tail = "81000010227860b821c0228b20001fd6"
+        # lsr x1, x0, #3; tst x1, x1; b.hi default. C is 0 after tst, so b.hi is never taken and x0 is unbounded
+        assert _table_targets("AARCH64", "01fc43d33f0001eaa8060054" + tail) == 0
+        # lsr x1, x0, #3; tst x1, x1; b.ne default
+        assert _table_targets("AARCH64", "01fc43d33f0001eaa1060054" + tail) == 8
+        # lsr x1, x0, #3; cbnz x1, default
+        assert _table_targets("AARCH64", "01fc43d3a10600b5" + tail) == 8
+        # cmp x0, #7; b.hi default
+        assert _table_targets("AARCH64", "1f1c00f1a8060054" + tail) == 8
 
 
 if __name__ == "__main__":

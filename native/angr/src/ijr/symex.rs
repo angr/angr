@@ -1375,9 +1375,35 @@ impl<'a> PathState<'a> {
             }
             ThunkKind::Logic => {
                 let z = self.ar.konst(0, w);
+                // N and Z come from the result everywhere; C and V differ:
+                // x86 clears both, arm64 clears both where C = 0 means "borrow", arm takes C from dep2 and V
+                // from dep3.
+                let (carry, overflow) = if x86 || helper.starts_with("arm64") {
+                    (Some(0), Some(0))
+                } else {
+                    let flag = |ar: &Arena, d: Option<&Id>| match ar.const_val(*d?) {
+                        Some(v @ (0 | 1)) => Some(v),
+                        _ => None,
+                    };
+                    (flag(self.ar, args.get(2)), flag(self.ar, args.get(3)))
+                };
                 match rel {
-                    CmpKind::Eq | CmpKind::Leu => self.ar.cmp(CmpKind::Eq, w, a, z),
-                    CmpKind::Les | CmpKind::Lts => self.ar.cmp(rel, w, a, z),
+                    CmpKind::Eq => self.ar.cmp(CmpKind::Eq, w, a, z),
+                    // x86 BE is CF | ZF
+                    CmpKind::Leu if x86 => self.ar.cmp(CmpKind::Eq, w, a, z),
+                    // arm LS is !C | Z
+                    CmpKind::Leu => match carry? {
+                        0 => self.ar.konst(1, 1),
+                        _ => self.ar.cmp(CmpKind::Eq, w, a, z),
+                    },
+                    // LT is N != V, LE is Z | (N != V)
+                    CmpKind::Les | CmpKind::Lts => match overflow? {
+                        0 => self.ar.cmp(rel, w, a, z),
+                        _ => {
+                            let lt = self.ar.cmp(CmpKind::Lts, w, a, z);
+                            self.ar.not1(lt)
+                        }
+                    },
                     _ => return None,
                 }
             }
