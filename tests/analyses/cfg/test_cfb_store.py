@@ -7,6 +7,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
 
 import os
+import pickle
 import unittest
 
 import angr
@@ -105,6 +106,29 @@ class TestCfbScan(unittest.TestCase):
         # plain-list parts are filtered too
         mixed = CFBObjectBatch(cfb, [cfb.items()[:20]])
         assert mixed.intervals(classes=wanted) == [i for i in mixed.intervals() if i[2] in wanted]
+
+
+class TestHugeUnknown(unittest.TestCase):
+    def test_unknown_larger_than_half_of_the_address_space(self):
+        base = 0xFFFF_FFFF_FFFF_0000
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64/fauxware"),
+            main_opts={"backend": "blob", "arch": "amd64", "base_addr": base, "entry_point": base},
+            auto_load_libs=False,
+        )
+        proj.analyses.CFGFast(normalize=True, data_references=True)
+        cfb = proj.analyses.CFB()
+        addr, unknown = cfb.floor_item(0x1000)
+        assert isinstance(unknown, Unknown)
+        assert unknown.size > 2**63 and addr + unknown.size == base
+
+        # both parts of a split Unknown keep their sizes
+        cfb.add_obj(0x1000, MemoryData(0x1000, 8, "integer"))
+        assert cfb.floor_item(0xFFF)[1].size == 0x1000 - addr
+        cfb = pickle.loads(pickle.dumps(cfb))
+        rest_addr, rest = cfb.floor_item(2**63)
+        assert rest_addr == 0x1008 and isinstance(rest, Unknown)
+        assert rest.size == base - 0x1008
 
 
 if __name__ == "__main__":

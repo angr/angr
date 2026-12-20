@@ -46,6 +46,7 @@ const MD_CODE_REFERENCE: &str = "code reference";
 
 #[derive(Clone, Copy, Debug)]
 struct Rec {
+    /// The size of an Unknown is unsigned, and 0 stands for 2**64: an Unknown can cover the address space.
     size: i64,
     /// PYOBJ/TRIM: slot index; UNKNOWN: region id.
     payload: u32,
@@ -55,6 +56,23 @@ struct Rec {
     sort: u16,
     kind: u8,
     flags: u8,
+}
+
+/// A size that converts to a Python int; most sizes take the fast i64 path.
+#[derive(Clone, Copy)]
+struct PySize(i128);
+
+impl<'py> IntoPyObject<'py> for PySize {
+    type Target = PyInt;
+    type Output = Bound<'py, PyInt>;
+    type Error = std::convert::Infallible;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        match i64::try_from(self.0) {
+            Ok(v) => v.into_pyobject(py),
+            Err(_) => self.0.into_pyobject(py),
+        }
+    }
 }
 
 impl Rec {
@@ -73,8 +91,24 @@ impl Rec {
         self.flags & F_SIZED != 0
     }
 
-    fn size_opt(&self) -> Option<i64> {
-        self.sized().then_some(self.size)
+    /// The size as Python sees it.
+    fn real_size(&self) -> i128 {
+        if self.kind != KIND_UNKNOWN {
+            self.size as i128
+        } else if self.size == 0 {
+            1 << 64
+        } else {
+            self.size as u64 as i128
+        }
+    }
+
+    fn size_opt(&self) -> Option<PySize> {
+        self.sized().then(|| PySize(self.real_size()))
+    }
+
+    /// The size field of an Unknown of `size` bytes, where 1 <= size <= 2**64.
+    fn unknown_size(size: u128) -> i64 {
+        size as u64 as i64
     }
 
     fn class(&self) -> u8 {
@@ -83,8 +117,9 @@ impl Rec {
 
     /// `max(size or 1, 1)`: the span an object covers when something else carves it.
     fn span(&self) -> u128 {
-        if self.sized() && self.size > 0 {
-            self.size as u128
+        let size = self.real_size();
+        if self.sized() && size > 0 {
+            size as u128
         } else {
             1
         }
@@ -236,7 +271,11 @@ impl Inner {
         if new_size == 0 {
             return None;
         }
-        let size = Some(i64::try_from(new_size).ok()?);
+        let size = if rec.kind == KIND_UNKNOWN {
+            Some(Rec::unknown_size(new_size))
+        } else {
+            Some(i64::try_from(new_size).ok()?)
+        };
         let class = rec.class();
         let mut out = match (rec.kind, class) {
             (KIND_UNKNOWN, _) => {
@@ -331,8 +370,9 @@ impl Inner {
         want: bool,
         grave: &mut Vec<Src>,
     ) {
-        if rec.sized() && rec.size > 0 {
-            self.carve(py, key, key as u128 + rec.size as u128, want, grave);
+        let size = rec.real_size();
+        if rec.sized() && size > 0 {
+            self.carve(py, key, key as u128 + size as u128, want, grave);
         }
         self.put(py, key, rec, src, want, grave);
     }
@@ -346,7 +386,7 @@ impl Inner {
     }
 
     fn unknown(region: u32, size: u128) -> Rec {
-        let mut r = Rec::new(KIND_UNKNOWN, CLASS_UNKNOWN, Some(size as i64));
+        let mut r = Rec::new(KIND_UNKNOWN, CLASS_UNKNOWN, Some(Rec::unknown_size(size)));
         r.payload = region;
         r
     }
@@ -376,10 +416,10 @@ impl Inner {
             let Some(&rec) = self.map.get(&(addr as u64)) else {
                 return Err(PyKeyError::new_err(addr));
             };
-            let size: i128 = if !rec.sized() || rec.size == 0 {
+            let size: i128 = if !rec.sized() || rec.size == 0 && rec.kind != KIND_UNKNOWN {
                 1
             } else {
-                rec.size as i128
+                rec.real_size()
             };
             let end_addr = addr as i128 + size;
             if end_addr < max_addr as i128 {
@@ -452,7 +492,7 @@ type SpecTuple<'py> = (
     usize,
     u64,
     u8,
-    Option<i64>,
+    Option<PySize>,
     u8,
     u32,
     u32,
@@ -788,15 +828,20 @@ impl CfbStore {
         &self,
         py: Python<'_>,
         addr: i128,
-        size: i64,
+        size: u128,
         region: u32,
         want_events: bool,
     ) -> PyResult<()> {
+        if size == 0 || size > 1 << 64 {
+            return Err(PyValueError::new_err(
+                "the size of an Unknown is out of range",
+            ));
+        }
         let key = to_key(addr)?;
         let mut grave = Vec::new();
         {
             let mut s = self.lock(py)?;
-            let mut rec = Rec::new(KIND_UNKNOWN, CLASS_UNKNOWN, Some(size));
+            let mut rec = Rec::new(KIND_UNKNOWN, CLASS_UNKNOWN, Some(Rec::unknown_size(size)));
             rec.payload = region;
             s.put(py, key, rec, None, want_events, &mut grave);
         }
@@ -1207,7 +1252,7 @@ impl CfbStore {
 }
 
 /// (addr, size, class, sort id)
-type IntervalRow = (u64, Option<i64>, u8, u16);
+type IntervalRow = (u64, Option<PySize>, u8, u16);
 
 type KeyBounds = (RangeBound<u64>, RangeBound<u64>);
 
