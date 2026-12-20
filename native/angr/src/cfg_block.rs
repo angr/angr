@@ -718,35 +718,40 @@ impl BlockScanner {
     fn record_data_refs(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
         let is_arm = self.conf.arch == ArchKind::Arm;
         let mut new_memory_data_addrs = Vec::new();
-        let mut mds = ctx.md_store.borrow_mut();
-        let mut xrefs = ctx.xref_store.borrow_mut();
-        let mut insn_to_data = ctx.insn_to_data.borrow_mut();
-        for r in std::mem::take(&mut self.data_refs) {
-            match r {
-                DataRefRec::SegmentBoundary(irsb_addr, stmt_idx, ins_addr, data_addr) => {
-                    mds.add_memory_data(data_addr, Some(SORT_SEGMENT_BOUNDARY), Some(0));
-                    xrefs.inner.add(XRec::offset(
-                        ins_addr,
-                        irsb_addr,
-                        stmt_idx as i32,
-                        data_addr,
-                    ));
-                }
-                DataRefRec::Memory(irsb_addr, stmt_idx, ins_addr, data_addr, size, sort) => {
-                    mds.add_memory_data(data_addr, sort.as_deref(), size.map(i128::from));
-                    new_memory_data_addrs.push(data_addr);
-                    xrefs.inner.add(XRec::offset(
-                        ins_addr,
-                        irsb_addr,
-                        stmt_idx as i32,
-                        data_addr,
-                    ));
-                    // an ARM literal pool load does not make its instruction a reference to the data
-                    let pool_load = is_arm
-                        && ((irsb_addr & 1 == 1 && data_addr == (ins_addr & !1).wrapping_add(4))
-                            || data_addr == ins_addr.wrapping_add(8));
-                    if !pool_load {
-                        insn_to_data.inner.insert(ins_addr, data_addr);
+        let data_refs = std::mem::take(&mut self.data_refs);
+        if !data_refs.is_empty() {
+            // Other threads can read these stores. They are released before Python code runs below.
+            let mut mds = ctx.md_store.borrow_mut();
+            let mut xrefs = ctx.xref_store.borrow_mut();
+            let mut insn_to_data = ctx.insn_to_data.borrow_mut();
+            for r in data_refs {
+                match r {
+                    DataRefRec::SegmentBoundary(irsb_addr, stmt_idx, ins_addr, data_addr) => {
+                        mds.add_memory_data(data_addr, Some(SORT_SEGMENT_BOUNDARY), Some(0));
+                        xrefs.inner.add(XRec::offset(
+                            ins_addr,
+                            irsb_addr,
+                            stmt_idx as i32,
+                            data_addr,
+                        ));
+                    }
+                    DataRefRec::Memory(irsb_addr, stmt_idx, ins_addr, data_addr, size, sort) => {
+                        mds.add_memory_data(data_addr, sort.as_deref(), size.map(i128::from));
+                        new_memory_data_addrs.push(data_addr);
+                        xrefs.inner.add(XRec::offset(
+                            ins_addr,
+                            irsb_addr,
+                            stmt_idx as i32,
+                            data_addr,
+                        ));
+                        // an ARM literal pool load does not make its instruction a reference to the data
+                        let pool_load = is_arm
+                            && ((irsb_addr & 1 == 1
+                                && data_addr == (ins_addr & !1).wrapping_add(4))
+                                || data_addr == ins_addr.wrapping_add(8));
+                        if !pool_load {
+                            insn_to_data.inner.insert(ins_addr, data_addr);
+                        }
                     }
                 }
             }
