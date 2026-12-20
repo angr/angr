@@ -691,7 +691,7 @@ impl LifterCore {
     pub fn load(&self, addr: u64, n: usize) -> Option<&[u8]> {
         let b = self.find_backer(addr)?;
         let offset = (addr - b.start) as usize;
-        if offset + n > b.len {
+        if n > b.len - offset {
             return None;
         }
         let ptr = b.ptr()?;

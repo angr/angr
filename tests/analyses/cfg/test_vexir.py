@@ -10,6 +10,7 @@ import struct
 import unittest
 
 import pyvex
+from archinfo.arch_amd64 import ArchAMD64
 from archinfo.arch_arm import ArchARM
 from pyvex import expr as E
 from pyvex import stmt as S
@@ -225,6 +226,12 @@ class TestVexIr(unittest.TestCase):
             results.append((lifter.lift(0x10000, 400), lifter.last_fallback))
         # the truncated instruction does not decode, whatever follows the backer
         assert results[0] == results[1] == (None, "partial_nodecode")
+
+    def test_load_with_a_huge_size(self):
+        lifter = VexLifter("VexArchAMD64", ArchAMD64().vex_archinfo, False, [(0x1000, b"\x90" * 16)], _libvex_lock)
+        assert lifter.load(0x1001, 3) == b"\x90" * 3
+        assert lifter.load(0x1001, 16) is None
+        assert lifter.load(0x1001, 2**64 - 1) is None
 
 
 if __name__ == "__main__":
