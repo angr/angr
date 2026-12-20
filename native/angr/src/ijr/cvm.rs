@@ -46,8 +46,13 @@ impl CvmMapping {
     }
 }
 
-/// The blocks `_build_mapping` propagates over: three successor levels from the entry (fake returns do not count)
-/// and six predecessor levels from the jump block. Err(()) where Python would raise.
+/// `MAX_LEVELS_FROM_START` and `MAX_LEVELS_BEFORE_JUMP` of constant_value_manager.py.
+const MAX_LEVELS_FROM_START: u32 = 20;
+const MAX_LEVELS_BEFORE_JUMP: u32 = 5;
+
+/// The blocks `_build_mapping` propagates over: the blocks within `MAX_LEVELS_FROM_START` edges of the entry (fake
+/// returns do not count), and the jump block with `MAX_LEVELS_BEFORE_JUMP` levels of predecessors. Err(()) where
+/// Python would raise.
 fn cvm_blocks(
     py: Python<'_>,
     store: &Bound<'_, crate::recovery_functions::RecoveryFunctions>,
@@ -80,7 +85,7 @@ fn cvm_blocks(
             for succ in g.local_view_successors(node)? {
                 let fake_ret = g.edge_kind(node, succ) == Some(EdgeKind::FakeReturn);
                 let new_level = if fake_ret { level } else { level + 1 };
-                if new_level <= 3 {
+                if new_level <= MAX_LEVELS_FROM_START {
                     next.push((succ, new_level));
                 }
             }
@@ -91,7 +96,7 @@ fn cvm_blocks(
         return Ok(Err("no_jump_block"));
     };
     let mut preds = vec![ij_block];
-    for _ in 0..6 {
+    for _ in 0..=MAX_LEVELS_BEFORE_JUMP {
         let mut new_preds = Vec::new();
         for node in preds {
             if !blocks.insert(node) {
