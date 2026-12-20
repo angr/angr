@@ -811,6 +811,8 @@ class BitCountHook:
 
     CTZ = frozenset({"Iop_CtzNat32", "Iop_CtzNat64"})
     CLZ = frozenset({"Iop_ClzNat32", "Iop_ClzNat64"})
+    # The key in `state.globals` for the width of a bit count whose operand is not bounded in the slice
+    UNBOUNDED_COUNT_WIDTH = "jumptable_unbounded_count_width"
 
     def __init__(self, b: Blade):
         # A dict of (block address, tmp) -> (is ctz, operand tmp) for the bit counts in the slice
@@ -835,7 +837,11 @@ class BitCountHook:
         x = state.scratch.tmp_expr(operand)
         width = x.size()
         k = state.solver.max(x).bit_length()
-        if not 0 < k < width:
+        if k >= width:
+            # The count is in [0, width], which only reflects the size of the register, so we record the width
+            state.globals[self.UNBOUNDED_COUNT_WIDTH] = max(width, state.globals.get(self.UNBOUNDED_COUNT_WIDTH, 0))
+            return
+        if k == 0:
             return
         # A nonzero operand below 2**k has a set bit below bit k
         if is_ctz:
@@ -1370,6 +1376,17 @@ class JumpTableResolver(IndirectJumpResolver):
                         jt2_size,
                         entries_guessed,
                     ) = ret
+                    count_width = r.globals.get(BitCountHook.UNBOUNDED_COUNT_WIDTH, None)
+                    if count_width is not None and len(all_targets) > count_width:
+                        # Only the size of the register bounds this table, so we do not accept the table
+                        l.debug(
+                            "Jump table at %#x has %d targets and is only bounded by a bit count of a %d-bit "
+                            "operand. Try the next state.",
+                            addr,
+                            len(all_targets),
+                            count_width,
+                        )
+                        continue
                     if sort == "jumptable":
                         ij_type = IndirectJumpType.Jumptable_AddressLoadedFromMemory
                     elif sort == "vtable":
