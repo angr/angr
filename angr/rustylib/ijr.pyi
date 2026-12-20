@@ -22,6 +22,12 @@ class ResolverChain:
         """``ctx`` is built by ``angr.analyses.cfg.indirect_jump_resolvers.rust.build_chain``."""
 
     def rust_kinds(self) -> tuple[list[str], list[str]]: ...
+    def write_back_resolved(self, cfg: Any, jump: Any, by: Any, targets: Any) -> bool:
+        """
+        ``CFGFast._indirect_jump_resolved`` with the jobs of the targets queued in Rust. Returns False, and does
+        nothing, when this run cannot do that.
+        """
+
     def resolve_timeless(
         self,
         cfg: Any,
@@ -77,3 +83,9 @@ class FcpService:
         """``ConstantValueManager._build_mapping`` in Rust, or the reason the Python implementation must run."""
 
     def stats(self) -> dict[str, int]: ...
+
+def jt_trace_addr(*addrs: int) -> None:
+    """Trace every resolution of the jumps at ``addrs`` during a run; no address stops the trace."""
+
+def jt_trace_take() -> list[str]:
+    """The lines that the trace collected so far."""

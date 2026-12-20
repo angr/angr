@@ -1,4 +1,4 @@
-from typing import Any, Protocol
+from typing import Any, Protocol, type_check_only
 
 PRESENT_JUMPKIND: int
 PRESENT_INS_ADDR: int
@@ -13,6 +13,8 @@ type NodeFieldsTuple = tuple[
     int | None, int, bytes, bool, bool, bool | None, int, bytes | None, str | None, str | None, bool | None
 ]
 
+# not in the module: the interface of the object that CfgGraph.attach_backend takes
+@type_check_only
 class SegmentBackend(Protocol):
     """Where evicted segment blobs go; windows are ``addr >> window_shift``."""
 
