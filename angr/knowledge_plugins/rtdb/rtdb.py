@@ -428,8 +428,17 @@ class RuntimeDb(KnowledgeBasePlugin):
         Clean up LMDB resources.
         """
         if self._lmdb_env is not None:
-            self._lmdb_env.close()
-            self._lmdb_env = None
+            # We take the write lock so that we do not close the environment during a write transaction of another
+            # thread. We stop waiting after 5 seconds, because a thread may never finish its transaction.
+            locked = self._write_lock.acquire(timeout=5)
+            try:
+                env = self._lmdb_env
+                if env is not None:
+                    self._lmdb_env = None
+                    env.close()
+            finally:
+                if locked:
+                    self._write_lock.release()
 
         if self._lmdb_path is not None:
             self._release_lmdb_dir()
@@ -588,7 +597,11 @@ class RuntimeDb(KnowledgeBasePlugin):
             return
         tid = self._txn_opening(True)
         try:
-            with self._lmdb_env.begin(write=True) as txn:
+            # Another thread may have closed the environment before we got the write lock
+            env = self._lmdb_env
+            if env is None:
+                return
+            with env.begin(write=True) as txn:
                 txn.drop(db)
         finally:
             self._txn_closed(tid, True)

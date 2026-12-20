@@ -122,6 +122,36 @@ class TestRuntimeDbMapResize(unittest.TestCase):
         assert not self.rtdb._open_txns_by_thread
         assert self.rtdb.increase_lmdb_map_size()
 
+    def test_cleanup_waits_for_a_write_transaction(self):
+        opened, close, cleaned = threading.Event(), threading.Event(), threading.Event()
+        errors = []
+
+        def write():
+            try:
+                with self.rtdb.begin_txn(self.db, write=True) as txn:
+                    opened.set()
+                    close.wait()
+                    txn.put(b"k2", b"v2")
+                # the environment is closed by now
+                self.rtdb.drop_db(self.db)
+            except lmdb.Error as ex:
+                errors.append(ex)
+
+        def cleanup():
+            self.rtdb.cleanup()
+            cleaned.set()
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        opened.wait()
+        cleaner = threading.Thread(target=cleanup)
+        cleaner.start()
+        assert not cleaned.wait(0.05)
+        close.set()
+        writer.join()
+        cleaner.join()
+        assert cleaned.is_set() and not errors
+
     @unittest.skipUnless(hasattr(os, "fork"), "requires os.fork")
     def test_forked_child_does_not_wait_for_the_transactions_of_the_parent(self):
         opened, close = threading.Event(), threading.Event()
