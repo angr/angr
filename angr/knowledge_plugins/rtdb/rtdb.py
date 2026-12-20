@@ -530,8 +530,13 @@ class RuntimeDb(KnowledgeBasePlugin):
             while self._resizing and tid not in counts:
                 self._txn_gate.wait()
             counts[tid] = counts.get(tid, 0) + 1
-        if write:
-            self._write_lock.acquire()
+        try:
+            if write:
+                self._write_lock.acquire()
+        except BaseException:
+            # We do not hold the write lock when the wait is interrupted
+            self._txn_closed(tid, False)
+            raise
         try:
             txn = self._lmdb_env.begin(db=self._dbs[db_name], write=write)
         except BaseException:
@@ -556,7 +561,12 @@ class RuntimeDb(KnowledgeBasePlugin):
         if write:
             # We must take the write lock after we count the transaction. A thread that holds the write lock must not
             # wait for a growing thread, because the growing thread may wait for a thread that waits for the write lock.
-            self._write_lock.acquire()
+            try:
+                self._write_lock.acquire()
+            except BaseException:
+                # We do not hold the write lock when the wait is interrupted
+                self._txn_closed(tid, False)
+                raise
         return tid
 
     def _txn_closed(self, tid: int, write: bool) -> None:

@@ -105,6 +105,23 @@ class TestRuntimeDbMapResize(unittest.TestCase):
             assert txn.get(b"k") == b"v"
         assert self.rtdb.increase_lmdb_map_size()
 
+    def test_interrupted_wait_for_the_write_lock_is_not_counted(self):
+        class InterruptedLock:
+            def acquire(self):
+                raise KeyboardInterrupt
+
+        write_lock = self.rtdb._write_lock
+        self.rtdb._write_lock = InterruptedLock()  # type: ignore[assignment]
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.rtdb.begin_txn(self.db, write=True)
+            with self.assertRaises(KeyboardInterrupt):
+                self.rtdb.open_db("otherdb")
+        finally:
+            self.rtdb._write_lock = write_lock
+        assert not self.rtdb._open_txns_by_thread
+        assert self.rtdb.increase_lmdb_map_size()
+
     @unittest.skipUnless(hasattr(os, "fork"), "requires os.fork")
     def test_forked_child_does_not_wait_for_the_transactions_of_the_parent(self):
         opened, close = threading.Event(), threading.Event()
