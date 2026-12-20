@@ -1352,6 +1352,18 @@ class TestCfgfast(unittest.TestCase):
         cfg = proj.analyses.CFGFast(normalize=True)
         assert sum(addr & 1 for addr, _ in cfg.graph.node_keys) == 9
 
+    def test_conflicting_arm_and_thumb_blocks_are_removed_by_reachability(self):
+        # The ARM block at 0x107f4 is decoded from the bytes of the THUMB block at 0x107fb, which a function symbol
+        # reaches.
+        proj = angr.Project(os.path.join(test_location, "armhf", "test_division"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        assert cfg.model.get_any_node(0x107F4) is None
+        assert cfg.model.get_any_node(0x107FB) is not None
+        arm = [(addr, addr + size) for addr, size in cfg.graph.node_keys if not addr & 1]
+        thumb = [(addr - 1, addr - 1 + size) for addr, size in cfg.graph.node_keys if addr & 1]
+        assert not any(a_start < t_end and t_start < a_end for a_start, a_end in arm for t_start, t_end in thumb)
+
 
 if __name__ == "__main__":
     unittest.main()

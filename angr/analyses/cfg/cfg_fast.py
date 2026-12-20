@@ -2860,6 +2860,65 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 mode = ARMDecodingMode.ARM
         return seen, mode
 
+    def _remove_conflicting_arm_thumb_blocks(self) -> None:
+        """
+        Remove the wrongly decoded block of each ARM block and THUMB block that cover the same bytes. A block is
+        wrongly decoded if it is not reachable from the function symbols and the entry point while the other block
+        is reachable, or if neither block is reachable and no reachable block uses its decoding mode. We keep both
+        blocks when nothing tells which block is wrongly decoded.
+        """
+        graph = self.graph
+        blocks = sorted(
+            (addr & ~1, (addr & ~1) + size, addr & 1, (addr, size)) for addr, size in graph.node_keys if size
+        )
+        pairs: list[tuple[CFGNODE_K, CFGNODE_K]] = []
+        active: list[tuple[int, int, int, CFGNODE_K]] = []
+        for block in blocks:
+            start, _, mode, key = block
+            active = [other for other in active if other[1] > start]
+            pairs.extend((other[3], key) for other in active if other[2] != mode)
+            active.append(block)
+        if not pairs:
+            return
+        evidence = self._arm_mode_evidence()
+        if evidence is None:
+            return
+        reachable, mode_without_evidence = evidence
+
+        to_remove: list[CFGNODE_K] = []
+        for a_key, b_key in pairs:
+            a_reachable = a_key in reachable
+            if a_reachable != (b_key in reachable):
+                to_remove.append(b_key if a_reachable else a_key)
+            elif not a_reachable and mode_without_evidence is not None:
+                to_remove.append(a_key if a_key[0] & 1 == mode_without_evidence else b_key)
+
+        removed: set[CFGNODE_K] = set()
+        while to_remove:
+            key = to_remove.pop()
+            if key in removed:
+                continue
+            removed.add(key)
+            node = graph.get_node_by_key(key)
+            successors = list(graph.successors(node))
+            self._model.remove_node(node.addr, node)
+            graph.remove_node(node)
+            if node.addr in self.kb.functions:
+                del self.kb.functions[node.addr]
+            # The blocks that only the removed block leads to are decoded in the same mode, so we remove these blocks
+            # as well
+            for succ in successors:
+                succ_key = (succ.addr, succ.size)
+                if (
+                    succ.addr & 1 == node.addr & 1
+                    and succ_key not in reachable
+                    and succ_key not in removed
+                    and not succ.is_simprocedure
+                    and succ.addr not in self._function_addresses_from_symbols
+                    and graph.in_degree(succ) == 0
+                ):
+                    to_remove.append(succ_key)
+
     def _main_object_import_addrs(self) -> set[int]:
         """
         Get the addresses of the PLT stubs and the resolved imports of the main object.
@@ -3200,6 +3259,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if self.project.arch.name in ("X86", "AMD64", "MIPS32"):
             self._remove_redundant_overlapping_blocks()
         elif is_arm_arch(self.project.arch):
+            self._remove_conflicting_arm_thumb_blocks()
             self._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
 
         self._updated_nonreturning_functions = set()
