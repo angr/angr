@@ -10,9 +10,11 @@ from __future__ import annotations
 import os
 import threading
 import unittest
+from unittest import mock
 
 import angr
 from angr.errors import AngrMetaOnlyFunctionError, AngrReadOnlyFunctionError
+from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
 from tests.common import bin_location
 
@@ -112,6 +114,26 @@ class TestEditableAndReadOnlyFunctions(unittest.TestCase):
         assert first.addr == addrs[0]
         del self.fm[addrs[1]]
         assert [func.addr for func in values] == addrs[2:]
+
+    def test_function_that_fails_to_serialize_stays_cached(self):
+        main = self.fm["main"]
+        addr = main.addr
+        main.info["note"] = "kept"
+        serialize = Function.serialize_to_cmessage
+
+        def failing(func: Function):
+            if func.addr == addr:
+                raise ValueError("unserializable")
+            return serialize(func)
+
+        with mock.patch.object(Function, "serialize_to_cmessage", failing), self.assertRaises(ValueError):
+            self.func_map.evict_all_cached()
+        assert self.func_map.is_cached(addr) and main.dirty and not main.evicted
+
+        del main
+        self.func_map.evict_all_cached()
+        assert not self.func_map.is_cached(addr)
+        assert self.fm.get_by_addr(addr).info["note"] == "kept"
 
 
 if __name__ == "__main__":
