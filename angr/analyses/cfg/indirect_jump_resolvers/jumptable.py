@@ -807,30 +807,91 @@ class BitCountHook:
     angr lowers CtzNat and ClzNat to a chain of conditions over every bit of the operand, so the VSA result of `bsf`
     on a nonzero 16-bit mask is [0, 64]. This hook only counts the bits below the maximum value of the operand, so
     that the count of a nonzero 16-bit mask is at most 15.
+
+    `bsf r, r` and `bsr r, r` are lifted to `ITE(x != 0, count(x), x)`, and VSA joins both arms. This hook uses 0 as
+    the result of a zero operand, so that the result is not the range of the operand.
     """
 
     CTZ = frozenset({"Iop_CtzNat32", "Iop_CtzNat64"})
     CLZ = frozenset({"Iop_ClzNat32", "Iop_ClzNat64"})
+    CMP_NE = frozenset(
+        {"Iop_CmpNE32", "Iop_CmpNE64", "Iop_ExpCmpNE32", "Iop_ExpCmpNE64", "Iop_CasCmpNE32", "Iop_CasCmpNE64"}
+    )
     # The key in `state.globals` for the width of a bit count whose operand is not bounded in the slice
     UNBOUNDED_COUNT_WIDTH = "jumptable_unbounded_count_width"
 
     def __init__(self, b: Blade):
         # A dict of (block address, tmp) -> (is ctz, operand tmp) for the bit counts in the slice
         self.counts: dict[tuple[int, int], tuple[bool, int]] = {}
+        # A dict of (block address, tmp) -> (operand tmp, count tmp) for each `ITE(x != 0, count(x), x)` in the slice
+        self.zero_arms: dict[tuple[int, int], tuple[int, int]] = {}
         for block_addr, stmt_idx in b.slice.nodes():
             if stmt_idx == DEFAULT_STATEMENT:
                 continue
-            stmt = b.get_block(block_addr).vex.statements[stmt_idx]
+            stmts = b.get_block(block_addr).vex.statements
+            stmt = stmts[stmt_idx]
+            if not isinstance(stmt, pyvex.IRStmt.WrTmp):
+                continue
             if (
-                isinstance(stmt, pyvex.IRStmt.WrTmp)
-                and isinstance(stmt.data, pyvex.IRExpr.Unop)
+                isinstance(stmt.data, pyvex.IRExpr.Unop)
                 and stmt.data.op in self.CTZ | self.CLZ
                 and isinstance(stmt.data.args[0], pyvex.IRExpr.RdTmp)
             ):
                 self.counts[(block_addr, stmt.tmp)] = (stmt.data.op in self.CTZ, stmt.data.args[0].tmp)
+            elif (
+                isinstance(stmt.data, pyvex.IRExpr.ITE)
+                and isinstance(stmt.data.cond, pyvex.IRExpr.RdTmp)
+                and isinstance(stmt.data.iftrue, pyvex.IRExpr.RdTmp)
+                and isinstance(stmt.data.iffalse, pyvex.IRExpr.RdTmp)
+                and self._is_count_of(stmts[:stmt_idx], stmt.data.iftrue.tmp, stmt.data.iffalse.tmp)
+                and self._is_nonzero_test_of(stmts[:stmt_idx], stmt.data.cond.tmp, stmt.data.iffalse.tmp)
+            ):
+                self.zero_arms[(block_addr, stmt.tmp)] = (stmt.data.iffalse.tmp, stmt.data.iftrue.tmp)
+
+    @staticmethod
+    def _definition(stmts, tmp: int):
+        """
+        Find the expression that a tmp is set to in `stmts`, following copies of tmps.
+        """
+        for stmt in reversed(stmts):
+            if isinstance(stmt, pyvex.IRStmt.WrTmp) and stmt.tmp == tmp:
+                if not isinstance(stmt.data, pyvex.IRExpr.RdTmp):
+                    return stmt.data
+                tmp = stmt.data.tmp
+        return None
+
+    def _is_count_of(self, stmts, tmp: int, operand: int) -> bool:
+        data = self._definition(stmts, tmp)
+        return (
+            isinstance(data, pyvex.IRExpr.Unop)
+            and data.op in self.CTZ | self.CLZ
+            and isinstance(data.args[0], pyvex.IRExpr.RdTmp)
+            and data.args[0].tmp == operand
+        )
+
+    def _is_nonzero_test_of(self, stmts, tmp: int, operand: int) -> bool:
+        data = self._definition(stmts, tmp)
+        return (
+            isinstance(data, pyvex.IRExpr.Binop)
+            and data.op in self.CMP_NE
+            and isinstance(data.args[0], pyvex.IRExpr.RdTmp)
+            and data.args[0].tmp == operand
+            and isinstance(data.args[1], pyvex.IRExpr.Const)
+            and data.args[1].con.value == 0
+        )
 
     def hook(self, state):
-        count = self.counts.get((state.scratch.bbl_addr, state.inspect.attrs.tmp_write_num))
+        key = (state.scratch.bbl_addr, state.inspect.attrs.tmp_write_num)
+        zero_arm = self.zero_arms.get(key)
+        if zero_arm is not None:
+            x = state.scratch.tmp_expr(zero_arm[0])
+            y = state.scratch.tmp_expr(zero_arm[1])
+            if y.op == "If" and y.args[0].op == "__eq__" and y.args[0].args[0].hash() == x.hash():
+                # This hook wrote the count as `If(x == 0, width, count)`, and we take the arm of a nonzero operand
+                y = y.args[2]
+            state.inspect.attrs.tmp_write_expr = claripy.If(x == 0, claripy.BVV(0, x.size()), y)
+            return
+        count = self.counts.get(key)
         if count is None:
             return
         is_ctz, operand = count

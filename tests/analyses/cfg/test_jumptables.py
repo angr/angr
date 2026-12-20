@@ -3610,6 +3610,20 @@ class TestJumpTableResolverBitCounts(unittest.TestCase):
         assert len(jump.jumptable_entries) == 16
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 
+    def test_table_indexed_up_to_the_lowest_set_bit_of_a_mask_that_may_be_zero(self):
+        # 0x49e159: pmovmskb edx, xmm0; movdqu [rdi + 0x20], xmm6; lea rdi, [rdi + rcx + 0x10];
+        #           lea rsi, [rsi + rcx + 0x10]; bsf rdx, rdx; cmp rdx, r8; jb 0x49d5e0
+        # 0x49e179: lea r11, [rip + 0xda6e0]; movsxd rcx, [r11 + r8*4]; lea rcx, [r11 + rcx]; jmp rcx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x49D1C0, 0x49E850)])
+
+        # `bsf rdx, rdx` leaves a zero mask in rdx, so r8 is at most the lowest set bit of a 16-bit mask, or 0. It
+        # is not bounded by the mask itself.
+        jump = cfg.indirect_jumps[0x49E179]
+        assert jump.jumptable_addr == 0x578860
+        assert len(jump.jumptable_entries) == 16
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
 
 class TestJumpTableResolverLoopPredecessor(unittest.TestCase):
     def test_table_after_a_loop_that_checks_the_index(self):
