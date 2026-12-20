@@ -1933,6 +1933,14 @@ class TestCfgfast(unittest.TestCase):
         assert cfg._resolve_overlapping_blocks(removed, present) is False
         assert len(cfg.graph) == n_nodes
 
+    def test_jump_to_extern_function_of_relocatable_object(self):
+        # .note.gnu.build-id is at the address of .text in this object, and cle must keep it out of the section
+        # lookup. The block at 0x4338c0 jumps to the extern function generic_permission at 0x5004e8.
+        proj = angr.Project(os.path.join(test_location, "armel", "btrfs.ko"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True, regions=[(0x43389C, 0x4338C4)])
+        assert proj.kb.functions.contains_addr(0x5004E8)
+        assert proj.kb.functions[0x4338C0].block_addrs_set == {0x4338C0}
+
 
 if __name__ == "__main__":
     unittest.main()
