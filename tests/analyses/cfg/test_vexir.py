@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
 
+import io
 import os
 import struct
 import unittest
@@ -204,6 +205,26 @@ class TestVexIr(unittest.TestCase):
         assert ir.addr + ir.size == cut_at
         ref = proj.factory.block(main, cross_insn_opt=False, extra_stop_points={cut_at}).vex
         assert list(ir.to_tuple()[0]) == canonical(ref)[0]
+
+    def test_lift_does_not_read_past_the_backer(self):
+        # three s390x instructions and the first 4 bytes of a 6-byte instruction
+        code = bytes.fromhex("b3cd0018b3cd0039b9040046e3201010")
+        results = []
+        for behind in (b"\x00" * 8, b"\x00\x04" + b"\x00" * 6):
+            proj = angr.Project(
+                io.BytesIO(code),
+                main_opts={"backend": "blob", "arch": "s390x", "base_addr": 0x10000},
+                auto_load_libs=False,
+            )
+            backer = next(b for _, b in proj.loader.main_object.memory.backers())
+            assert isinstance(backer, bytearray)
+            # leave `behind` in the spare capacity of the bytearray
+            backer.extend(behind)
+            del backer[len(code) :]
+            lifter = _lifter(proj)
+            results.append((lifter.lift(0x10000, 400), lifter.last_fallback))
+        # the truncated instruction does not decode, whatever follows the backer
+        assert results[0] == results[1] == (None, "partial_nodecode")
 
 
 if __name__ == "__main__":

@@ -645,7 +645,7 @@ impl ArchInfo {
     }
 }
 
-/// One loader backer: the same buffer `VEXLifter._load_bytes` hands to libVEX, unpadded and uncopied.
+/// One loader backer: the same buffer `VEXLifter._load_bytes` hands to libVEX.
 pub struct Backer {
     pub start: u64,
     pub len: usize,
@@ -742,7 +742,7 @@ impl LifterCore {
         let thumb: u64 = if self.is_arm { addr & 1 } else { 0 };
         let real_addr = if self.is_arm { addr & !1 } else { addr };
 
-        // VEXLifter._load_bytes: the first backer containing the address, offset into it, unpadded.
+        // VEXLifter._load_bytes: the first backer containing the address, offset into it.
         let backer = self.find_backer(real_addr).ok_or(Fallback::NoBacker)?;
         let base = backer.ptr().ok_or(Fallback::UnsupportedBacker)?;
         let offset = real_addr - backer.start;
@@ -754,7 +754,25 @@ impl LifterCore {
         let bytes_offset = u32::try_from(offset + thumb).map_err(|_| Fallback::OffsetOverflow)?;
         let max_bytes = (size as u32).min(VEX_MAX_BYTES);
         let insn_addr = real_addr + thumb;
-        let insn_start = unsafe { base.add(bytes_offset as usize) };
+        // libVEX may read a few bytes past the window. As pyvex.lift does, lift from a copy padded with 8 NUL bytes
+        // when the window ends within 8 bytes of the end of the backer.
+        let padded: Option<Vec<u8>> =
+            if bytes_offset as u64 + max_bytes as u64 + 8 <= backer.len as u64 {
+                None
+            } else {
+                // from the block start, which is one byte before bytes_offset in THUMB mode
+                let tail = unsafe {
+                    std::slice::from_raw_parts(base.add(offset as usize), available as usize)
+                };
+                let mut copy = Vec::with_capacity(tail.len() + 8);
+                copy.extend_from_slice(tail);
+                copy.extend_from_slice(&[0; 8]);
+                Some(copy)
+            };
+        let insn_start = match &padded {
+            Some(copy) => unsafe { copy.as_ptr().add(thumb as usize) },
+            None => unsafe { base.add(bytes_offset as usize) },
+        };
         let px_control = if opts.cross_insn_opt {
             PX_UNWINDREGS_AT_MEM_ACCESS
         } else {
@@ -791,6 +809,7 @@ impl LifterCore {
         {
             unsafe { reset() };
         }
+        drop(padded);
         if lift_r.is_null() {
             return Err(Fallback::LiftFailed);
         }
