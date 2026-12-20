@@ -167,6 +167,21 @@ class TestFunctionGraphStore(unittest.TestCase):
         assert g.sites(SiteKind.RET) == [small]
         assert g.endpoints(EndpointKind.RETURN) == [small]
 
+    def test_normalize_callback_can_read_the_graph(self):
+        g = FunctionGraph(0x1000)
+        g.register_node(True, NodeKind.BLOCK, 0x1000, 0x10, False)
+        g.register_node(True, NodeKind.BLOCK, 0x1008, 0x8, False)
+        seen = []
+
+        def branch_ins_addr(addr, size):
+            # another thread may read the graph while a block is lifted here
+            seen.append(sorted(g.local_addrs()))
+            return addr + size - 2
+
+        g.normalize(False, branch_ins_addr)
+        assert seen == [[0x1000, 0x1008]]
+        assert g.block_size(0x1000) == 8
+
 
 if __name__ == "__main__":
     unittest.main()
