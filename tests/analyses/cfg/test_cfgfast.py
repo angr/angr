@@ -1941,6 +1941,17 @@ class TestCfgfast(unittest.TestCase):
         assert proj.kb.functions.contains_addr(0x5004E8)
         assert proj.kb.functions[0x4338C0].block_addrs_set == {0x4338C0}
 
+    def test_undecodable_block_is_an_alignment(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "packed_elf64"), auto_load_libs=False)
+        # 0x401236 is a truncated instruction. 0x405774 starts with aam, which libVEX lifts in 64-bit mode and
+        # capstone does not decode.
+        for region, func_addr in (((0x401000, 0x401400), 0x401236), ((0x405700, 0x405800), 0x405774)):
+            kb = angr.KnowledgeBase(proj)
+            proj.analyses.CFGFast(normalize=True, regions=[region], force_complete_scan=True, kb=kb)
+            func = kb.functions[func_addr]
+            assert not next(iter(func.blocks)).capstone.insns
+            assert func.is_alignment
+
 
 if __name__ == "__main__":
     unittest.main()

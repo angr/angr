@@ -126,6 +126,14 @@ pub fn classify_x86_head(bytes: &[u8], is_64: bool) -> X86Head {
         0x86 | 0x87 | 0x91..=0x97 | 0x9B | 0xD8..=0xDF | 0xF4 | 0xE9 | 0xEB => X86Head::NotNopInsn,
         // VEX/EVEX encodings never decode to `nop`, `lea` or `mov`, but may lift to nothing
         0xC4 | 0xC5 | 0x62 => X86Head::NotNopInsn,
+        // Not valid in 64-bit mode. capstone decodes none of them, but libVEX lifts some (aam, aad), and a block
+        // without capstone instructions counts as an alignment.
+        0x06 | 0x07 | 0x0E | 0x16 | 0x17 | 0x1E | 0x1F | 0x27 | 0x2F | 0x37 | 0x3F | 0x60
+        | 0x61 | 0x82 | 0x9A | 0xCE | 0xD4 | 0xD5 | 0xD6 | 0xEA
+            if is_64 =>
+        {
+            X86Head::Unknown
+        }
         _ => X86Head::Effectful,
     }
 }
