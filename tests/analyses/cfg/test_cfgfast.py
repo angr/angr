@@ -1338,6 +1338,12 @@ class TestCfgfast(unittest.TestCase):
         cfg = proj.analyses.CFGFast(normalize=True)
         assert not any(addr & 1 for addr, _ in cfg.graph.node_keys)
 
+    def test_force_scan_does_not_guess_thumb_when_the_entry_point_reaches_imports(self):
+        # The entry point of this stripped ARM binary calls imported functions
+        proj = angr.Project(os.path.join(test_location, "armel", "sha224sum"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        assert not any(addr & 1 for addr, _ in cfg.graph.node_keys)
+
     def test_force_scan_guesses_thumb_without_function_symbols(self):
         # THUMB code without symbols at an even entry point
         proj = angr.Project(

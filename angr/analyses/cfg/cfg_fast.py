@@ -2818,15 +2818,25 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         Find the decoding mode that the force scan of an ARM binary should not guess.
 
         :return: The ARMDecodingMode that no block reachable from the entry point and the function symbols uses. None
-                 if both decoding modes are used, if fewer than half of the blocks are reachable, or if no function
-                 symbol has a block. The decoding mode of the entry point alone is a guess.
+                 if both decoding modes are used or if the reachable blocks are not trusted.
+        """
+        evidence = self._arm_mode_evidence()
+        return None if evidence is None else evidence[1]
+
+    def _arm_mode_evidence(self) -> tuple[set[CFGNODE_K], int | None] | None:
+        """
+        Collect the blocks that are reachable from the function symbols and the entry point of an ARM binary.
+
+        :return: The keys of the reachable blocks and the ARMDecodingMode that no reachable block uses. The decoding
+                 mode is None if both decoding modes are used or if fewer than half of the blocks are reachable. The
+                 result is None if no function symbol has a block and the entry point does not reach an import,
+                 because the decoding mode of the entry point is a guess in this case.
         """
         graph = self.graph
         stack = [node for addr in self._function_addresses_from_symbols for node in self.model.get_all_nodes(addr)]
-        if not stack:
-            return None
+        trusted = bool(stack)
         stack.extend(self.model.get_all_nodes(self.project.entry))
-        seen: set[tuple[int, int]] = set()
+        seen: set[CFGNODE_K] = set()
         counts = [0, 0]
         while stack:
             node = stack.pop()
@@ -2837,13 +2847,30 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             counts[node.addr & 1] += 1
             stack.extend(graph.successors(node))
 
-        if len(seen) * 2 < graph.number_of_nodes():
-            return None
-        if counts[ARMDecodingMode.THUMB] == 0 and counts[ARMDecodingMode.ARM]:
-            return ARMDecodingMode.THUMB
-        if counts[ARMDecodingMode.ARM] == 0 and counts[ARMDecodingMode.THUMB]:
-            return ARMDecodingMode.ARM
-        return None
+        if not trusted:
+            import_addrs = self._main_object_import_addrs()
+            if not any(addr in import_addrs for addr, _ in seen):
+                return None
+
+        mode = None
+        if len(seen) * 2 >= graph.number_of_nodes():
+            if counts[ARMDecodingMode.THUMB] == 0 and counts[ARMDecodingMode.ARM]:
+                mode = ARMDecodingMode.THUMB
+            elif counts[ARMDecodingMode.ARM] == 0 and counts[ARMDecodingMode.THUMB]:
+                mode = ARMDecodingMode.ARM
+        return seen, mode
+
+    def _main_object_import_addrs(self) -> set[int]:
+        """
+        Get the addresses of the PLT stubs and the resolved imports of the main object.
+        """
+        obj = self.project.loader.main_object
+        if obj is None:
+            return set()
+        addrs = {reloc.resolvedby.rebased_addr for reloc in obj.imports.values() if reloc.resolvedby is not None}
+        if isinstance(obj, cle.MetaELF):
+            addrs.update(obj.reverse_plt)
+        return addrs
 
     def _resolve_deferred_indirect_jumps(self):
         """
