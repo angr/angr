@@ -12,9 +12,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::cvm::cvm_table;
 use super::effects::{Effect, JtInfo};
-use super::fcp::FcpTable;
 use super::si::{RESERVE_CAP, Ranges, Si, SiEval, gcd, path_ranges};
 use super::symex::{Arena, BinOp, ConvKind, Id, Node, PathState, Step, SymArch};
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver};
@@ -360,6 +358,55 @@ fn unscaled_reg(ar: &Arena, e: Id) -> bool {
     }
 }
 
+/// The registers that are added, unscaled, to a table load or to the address of one (the table bases), and a
+/// register that is the whole target. A register next to a constant or to another register may be an index.
+fn base_regs(ar: &Arena, e: Id, top: bool, out: &mut Vec<i32>) {
+    let reg = |x: Id| match ar.get(x) {
+        Node::R { off, .. } => Some(off),
+        Node::Conv { a, .. } => match ar.get(a) {
+            Node::R { off, .. } => Some(off),
+            _ => None,
+        },
+        _ => None,
+    };
+    match ar.get(e) {
+        Node::R { off, .. } if top => {
+            if !out.contains(&off) {
+                out.push(off);
+            }
+        }
+        Node::Ld { addr, .. } => base_regs(ar, addr, false, out),
+        Node::Conv { a, .. } => base_regs(ar, a, top, out),
+        Node::Bin {
+            op: BinOp::Add,
+            a,
+            b,
+            ..
+        } => {
+            for (x, y) in [(a, b), (b, a)] {
+                match reg(x) {
+                    Some(off) => {
+                        if ar.const_val(y).is_none() && reg(y).is_none() && !out.contains(&off) {
+                            out.push(off);
+                        }
+                    }
+                    None => base_regs(ar, x, false, out),
+                }
+            }
+        }
+        Node::Bin {
+            op: BinOp::Shl | BinOp::Mul,
+            a,
+            ..
+        } => {
+            if matches!(ar.get(a), Node::Ld { .. } | Node::Conv { .. }) && reg(a).is_none() {
+                base_regs(ar, a, false, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `has_niche_decoded_index`: `idx = (x <s 0) ? x ^ SIGN_BIT : C` (rustc's niche-encoded enum discriminants).
 pub fn has_niche_decoded_index(ir: &VexIrsb) -> bool {
     let mut defs: FxHashMap<u32, ExprId> = FxHashMap::default();
@@ -479,10 +526,10 @@ struct Job<'a> {
     snap: std::sync::Arc<Snapshot>,
     sym: Rc<SymArch>,
     ar: Arena,
-    func_addr: u64,
-    jump_addr: u64,
-    /// The CVM table: None not computed yet, Some(None) unavailable.
-    cvm: Option<Option<Rc<FcpTable>>>,
+    /// The registers that the last `try_paths` found as table bases without a value.
+    base_regs: Vec<i32>,
+    /// The constant that a register holds on every way into a node, by (node, register offset).
+    reaching: FxHashMap<(u64, i32), Option<u64>>,
     gp: Option<(i32, u64)>,
     /// i386 PIC: (ebx offset, block after the thunk call, GOT, function), and the thunks.
     pic: Option<(i32, u64, u64, u64)>,
@@ -771,7 +818,7 @@ impl JumpTableResolver {
         let sym = self.sym_arch(cx);
         let snap = cx.snap.clone();
         let mut ar = Arena::default();
-        let mut st = PathState::new(&mut ar, &sym, &snap, None);
+        let mut st = PathState::new(&mut ar, &sym, &snap);
         if st.run_block(&add_ir, None).is_none() {
             return Ok(None);
         }
@@ -917,27 +964,12 @@ impl Job<'_> {
         })
     }
 
-    fn cvm(&mut self, cx: &mut ResolveCx) -> PyResult<Option<Rc<FcpTable>>> {
-        if let Some(t) = &self.cvm {
-            return Ok(t.clone());
-        }
-        let t = match cx.functions(self.py, self.cfg)? {
-            Some(store) => match cvm_table(self.py, cx, &store, self.func_addr, self.jump_addr)? {
-                Ok(t) => Some(Rc::new(t)),
-                Err(_) => None,
-            },
-            None => None,
-        };
-        self.cvm = Some(t.clone());
-        Ok(t)
-    }
-
     /// Execute a path; None when it cannot be executed.
     fn run_path(
         &mut self,
         cx: &mut ResolveCx,
         path: &[PNode],
-        cvm: Option<&FcpTable>,
+        pins: &[(i32, u64)],
     ) -> PyResult<Option<PathOut>> {
         let mut irs = Vec::with_capacity(path.len());
         for n in path {
@@ -962,7 +994,8 @@ impl Job<'_> {
             (ebx, v)
         });
         let thunks = self.thunks.clone();
-        let mut st = PathState::new(&mut self.ar, &sym, &snap, cvm)
+        let mut st = PathState::new(&mut self.ar, &sym, &snap)
+            .with_pins(pins)
             .with_gp(self.gp)
             .with_pic(pic.map(|(ebx, v)| (ebx, v, &*thunks)));
         for (i, ir) in irs.iter().enumerate() {
@@ -994,6 +1027,98 @@ impl Job<'_> {
         Ok(None)
     }
 
+    /// The constant that a register holds on every way into `start`: searching backwards, the last block that writes
+    /// the register sets it to the same constant on every way. None when a way has no such block, crosses a call
+    /// that may change the register, or the search gets too large.
+    fn reaching_const(
+        &mut self,
+        cx: &mut ResolveCx,
+        start: PNode,
+        off: i32,
+    ) -> PyResult<Option<u64>> {
+        if let Some(&v) = self.reaching.get(&(start.id, off)) {
+            return Ok(v);
+        }
+        let v = self.search_reaching_const(cx, start, off)?;
+        self.reaching.insert((start.id, off), v);
+        Ok(v)
+    }
+
+    fn search_reaching_const(
+        &mut self,
+        cx: &mut ResolveCx,
+        start: PNode,
+        off: i32,
+    ) -> PyResult<Option<u64>> {
+        const MAX_BLOCKS: usize = 4096;
+        let width = (self.sym.bits / 8) as i32;
+        let caller_saved = match &self.sym.caller_saved {
+            Some(cs) => cs.contains(&off),
+            None => true,
+        };
+        let mut value: Option<u64> = None;
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
+        seen.insert(start.id);
+        let mut work = vec![start];
+        while let Some(n) = work.pop() {
+            let Some(preds) = JumpTableResolver::preds(self.py, cx, &n)? else {
+                return Ok(None);
+            };
+            if preds.is_empty() {
+                // the register comes from outside
+                return Ok(None);
+            }
+            for p in preds {
+                if !seen.insert(p.id) {
+                    continue;
+                }
+                if seen.len() > MAX_BLOCKS {
+                    return Ok(None);
+                }
+                let Some(ir) = self.lift(cx, &p)? else {
+                    return Ok(None);
+                };
+                if ir.jumpkind == IJK_CALL && caller_saved {
+                    return Ok(None);
+                }
+                let writes = ir.stmts.iter().any(|s| match s {
+                    Stmt::Put { offset, .. } => *offset < off + width && off < *offset + width,
+                    // an element is at most 16 bytes
+                    Stmt::PutI { descr, .. } => {
+                        descr.base < off + width && off < descr.base + descr.n_elems * 16
+                    }
+                    Stmt::Dirty { nfx_state, .. } => *nfx_state > 0,
+                    _ => false,
+                });
+                if !writes {
+                    work.push(p);
+                    continue;
+                }
+                let snap = self.snap.clone();
+                let sym = self.sym.clone();
+                let mut st = PathState::new(&mut self.ar, &sym, &snap);
+                let ran = st.run_block(&ir, None).is_some();
+                let v = st.reg_value(off);
+                drop(st);
+                let Some(c) = v.and_then(|v| self.ar.const_val(v)).filter(|_| ran) else {
+                    return Ok(None);
+                };
+                if value.is_some_and(|x| x != c) {
+                    return Ok(None);
+                }
+                value = Some(c);
+            }
+        }
+        if tracing() {
+            trace(format!(
+                "register {off} at {:#x}: {value:x?} reaches over {} blocks",
+                start.addr,
+                seen.len()
+            ));
+        }
+        Ok(value)
+    }
+
     fn bounded_by(&self, e: Id, ranges: &Ranges) -> Option<Si> {
         SiEval::new(&self.ar, ranges, self.snap(), self.target_limit as u128).eval(e, 0)
     }
@@ -1002,9 +1127,10 @@ impl Job<'_> {
         &mut self,
         cx: &mut ResolveCx,
         paths: &[Vec<PNode>],
-        use_cvm: bool,
+        pin_bases: bool,
     ) -> PyResult<Try> {
-        let cvm = if use_cvm { self.cvm(cx)? } else { None };
+        // with pin_bases, the table bases that the last call found get their reaching constants
+        let bases = std::mem::take(&mut self.base_regs);
         let mut const_targets = Vec::new();
         let mut table: Option<(Id, Id, u32, bool)> = None; // (load, target, width, be)
         let mut per_path: Vec<(Id, Ranges)> = Vec::new();
@@ -1013,13 +1139,24 @@ impl Job<'_> {
         let mut non_table: Vec<Shape> = Vec::new();
         let mut unbounded: Option<(bool, bool)> = None;
         for p in paths {
-            let Some(out) = self.run_path(cx, p, cvm.as_deref())? else {
+            let mut pins = Vec::new();
+            if pin_bases {
+                for &off in &bases {
+                    if let Some(v) = self.reaching_const(cx, p[0], off)? {
+                        pins.push((off, v));
+                    }
+                }
+            }
+            let Some(out) = self.run_path(cx, p, &pins)? else {
                 return Ok(Try::Fail {
                     why: "path",
                     stop: false,
                 });
             };
             let tgt = out.target;
+            if !pin_bases {
+                base_regs(&self.ar, tgt, true, &mut self.base_regs);
+            }
             let mut cls = classify(&self.ar, tgt);
             if cls == Shape::Const {
                 const_targets.push(self.ar.const_val(tgt).unwrap());
@@ -1439,11 +1576,23 @@ impl JumpTableResolver {
                 trace(format!("depth {depth}: {} paths", paths.len()));
             }
             let mut out = job.try_paths(cx, &paths, false)?;
-            if let Try::Unbounded {
-                base_leaf: true, ..
-            } = out
-            {
-                out = job.try_paths(cx, &paths, true)?;
+            let base_missing = matches!(
+                out,
+                Try::Unbounded {
+                    base_leaf: true,
+                    ..
+                } | Try::Fail {
+                    why: "mixed_shapes",
+                    ..
+                }
+            );
+            if base_missing && !job.base_regs.is_empty() {
+                // The paths do not set the register of a table base. The function may set it once for several
+                // jumps: take the constant that reaches the paths on every way.
+                let pinned = job.try_paths(cx, &paths, true)?;
+                if matches!(pinned, Try::Resolved(_)) {
+                    out = pinned;
+                }
             }
             if tracing() {
                 trace(format!(
@@ -1481,7 +1630,7 @@ impl JumpTableResolver {
         job: &mut Job<'_>,
         node: PNode,
     ) -> PyResult<Result<Answer, &'static str>> {
-        let Some(out) = job.run_path(cx, &[node], None)? else {
+        let Some(out) = job.run_path(cx, &[node], &[])? else {
             return Ok(Err("unb_path"));
         };
         let tgt = out.target;
@@ -1634,16 +1783,15 @@ impl JumpTableResolver {
             snap: cx.snap.clone(),
             sym,
             ar: Arena::default(),
-            func_addr: j.func_addr,
-            jump_addr: j.addr,
-            cvm: None,
+            base_regs: Vec::new(),
+            reaching: FxHashMap::default(),
             gp,
             pic,
             thunks: self.thunks.clone(),
             single_ok: false,
             target_limit: self.target_limit,
         };
-        let Some(r0) = job.run_path(cx, &[node], None)? else {
+        let Some(r0) = job.run_path(cx, &[node], &[])? else {
             return decline("lift");
         };
         let shape0 = classify(&job.ar, r0.target);

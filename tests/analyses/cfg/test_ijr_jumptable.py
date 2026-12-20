@@ -113,6 +113,25 @@ class TestRustJumpTableResolver(unittest.TestCase):
         # cmp x0, #7; b.hi default
         assert _table_targets("AARCH64", "1f1c00f1a8060054" + tail) == 8
 
+    def test_table_base_in_register_set_far_from_the_jump(self):
+        # r13 is the table base and is set once, far before `movsxd rax, [r13+rax*4]; add rax, r13; jmp rax`
+        cfg = _cfg("x86_64/libc.so.6", regions=[(0x4837D0, 0x483C00)])
+        ij = cfg.indirect_jumps[0x4839AF]
+        assert [(t.addr, len(t.entries)) for t in ij.jumptables] == [(0x578448, 10)]
+        assert len(set(ij.resolved_targets)) == 6
+
+    def test_table_base_in_register_on_two_paths(self):
+        # vfprintf: `add rax, r12; jmp rax`, where rax is a table entry on one path and 0 on the other, and r12 is
+        # set by one of several `lea r12, [rip+X]` with the same X
+        cfg = _cfg("x86_64/libc.so.6", regions=[(0x449CF0, 0x44F000)])
+        ij = cfg.indirect_jumps[0x44BB64]
+        assert [(t.addr, len(t.entries)) for t in ij.jumptables] == [(0x577300, 91), (0x577280, 30)]
+        node = cfg.model.get_any_node(0x44BB64)
+        assert node is not None
+        successors = {succ.addr for succ in cfg.model.get_successors(node)}
+        assert successors == set(ij.resolved_targets)
+        assert len(successors) == 29 and 0x44E029 in successors
+
 
 if __name__ == "__main__":
     unittest.main()

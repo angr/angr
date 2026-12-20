@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 use rustc_hash::FxHashMap;
 
-use super::fcp::{CodeLoc, FcpTable, InsAddr, Var};
 use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{self, IEND_BE};
 use crate::cfg_scan::{RegionInfo, Snapshot};
@@ -939,7 +938,8 @@ pub struct PathState<'a> {
     pub ar: &'a mut Arena,
     arch: &'a SymArch,
     snap: &'a Snapshot,
-    cvm: Option<&'a FcpTable>,
+    /// (register offset, value) of the registers with a known value at the start of the path.
+    pins: &'a [(i32, u64)],
     /// MIPS: (gp offset, the function's gp); gp reads are pinned to it (Python's MIPSGPHook).
     gp: Option<(i32, u64)>,
     /// i386 PIC: (ebx offset, value of ebx at path start, `__x86.get_pc_thunk.bx` addresses); a call to a thunk
@@ -951,24 +951,17 @@ pub struct PathState<'a> {
     epoch: u32,
     pub guards: Vec<(Id, bool)>,
     after_call: bool,
-    loc: CodeLoc,
-    pub cvm_hits: u32,
     /// Why the path could not be executed.
     pub why: &'static str,
 }
 
 impl<'a> PathState<'a> {
-    pub fn new(
-        ar: &'a mut Arena,
-        arch: &'a SymArch,
-        snap: &'a Snapshot,
-        cvm: Option<&'a FcpTable>,
-    ) -> Self {
+    pub fn new(ar: &'a mut Arena, arch: &'a SymArch, snap: &'a Snapshot) -> Self {
         PathState {
             ar,
             arch,
             snap,
-            cvm,
+            pins: &[],
             gp: None,
             pic: None,
             regs: FxHashMap::default(),
@@ -976,10 +969,13 @@ impl<'a> PathState<'a> {
             epoch: 0,
             guards: Vec::new(),
             after_call: false,
-            loc: CodeLoc::new(0, 0, InsAddr::new(0)),
-            cvm_hits: 0,
             why: "",
         }
+    }
+
+    pub fn with_pins(mut self, pins: &'a [(i32, u64)]) -> Self {
+        self.pins = pins;
+        self
     }
 
     pub fn with_gp(mut self, gp: Option<(i32, u64)>) -> Self {
@@ -1045,12 +1041,9 @@ impl<'a> PathState<'a> {
             let c = self.ar.konst(v, self.arch.bits);
             return self.ar.conv(ConvKind::Trunc, self.arch.bits, w, c);
         }
-        if let Some(t) = self.cvm
-            && let Some(v) = t.get(&self.loc, &Var::Reg(off, w / 8))
-            && let Some(v) = v.to_u64()
-        {
-            self.cvm_hits += 1;
-            return self.ar.konst(v, w);
+        if let Some(&(_, v)) = self.pins.iter().find(|&&(o, _)| o == off) {
+            let c = self.ar.konst(v, self.arch.bits);
+            return self.ar.conv(ConvKind::Trunc, self.arch.bits, w, c);
         }
         let fw = self.arch.bits;
         if self.arch.full_regs.contains(&off) && fw >= w {
@@ -1417,12 +1410,7 @@ impl<'a> PathState<'a> {
     /// Returns None when the path cannot be executed (see `why`).
     pub fn run_block(&mut self, ir: &VexIrsb, next_addr: Option<u64>) -> Option<Step> {
         let mut tmps: Vec<Option<Id>> = vec![None; ir.tyenv.len()];
-        let mut ins: u64 = ir.addr;
-        for (idx, st) in ir.stmts.iter().enumerate() {
-            if let Stmt::IMark { addr, delta, .. } = st {
-                ins = addr.wrapping_add(*delta as u64);
-            }
-            self.loc = CodeLoc::new(ir.addr, idx as i32, InsAddr::new(ins));
+        for st in &ir.stmts {
             match st {
                 Stmt::WrTmp { tmp, data } => {
                     let v = self.ex(ir, &tmps, *data);
