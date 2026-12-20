@@ -3611,5 +3611,21 @@ class TestJumpTableResolverBitCounts(unittest.TestCase):
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 
 
+class TestJumpTableResolverLoopPredecessor(unittest.TestCase):
+    def test_table_after_a_loop_that_checks_the_index(self):
+        # The function at 0x54aaf0 has a loop from 0x54be50 to 0x54bedb.
+        # 0x54becc: sub rdx, 0x80; lea rdi, [rdi - 0x80]; lea rsi, [rsi - 0x80]; jae 0x54be50
+        # 0x54bee1: movdqu [r8], xmm0; add rdx, 0x80; sub rdi, rdx; sub rsi, rdx; lea r11, [rip + 0x3b136];
+        #           movsxd rdx, [r11 + rdx*4]; lea rdx, [r11 + rdx]; jmp rdx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x54AAF0, 0x54D5B0)])
+
+        # The only predecessor of the jump is the loop, and the condition of the loop bounds rdx
+        jump = cfg.indirect_jumps[0x54BEE1]
+        assert jump.jumptable_addr == 0x587030
+        assert len(jump.jumptable_entries) == 128
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1161,7 +1161,8 @@ class JumpTableResolver(IndirectJumpResolver):
         # more sanity checks
 
         # for a typical jump table, the current block has only one predecessor, and the predecessor to the current
-        # block has two successors
+        # block has two successors. the predecessor can also be a loop that jumps to itself and to the current block,
+        # like `sub rdx, 0x80; jae loop`
         # for a typical vtable call (or jump if at the end of a function), the block as two predecessors that form a
         # diamond shape
         curr_node = func.get_node(addr)
@@ -1198,8 +1199,9 @@ class JumpTableResolver(IndirectJumpResolver):
         if func_graph_complete and not is_arm and not potential_call_table and pred_endaddrs and not niche_index:
             # on ARM you can do a single-block jump table...
             if len(pred_endaddrs) == 1:
-                pred_succs = [succ for succ in preds[0].successors() if succ.addr != preds[0].addr]
-                if len(pred_succs) != 2:
+                all_pred_succs = preds[0].successors()
+                pred_succs = [succ for succ in all_pred_succs if succ.addr != preds[0].addr]
+                if len(pred_succs) != 2 and not (len(pred_succs) == 1 and len(all_pred_succs) == 2):
                     l.debug("Expect two successors to the single predecessor, found %d.", len(pred_succs))
                     needs_block_local_bound = True
             elif len(pred_endaddrs) == 2 and len(preds) == 2 and all(p in func.graph for p in preds):
