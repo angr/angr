@@ -126,13 +126,30 @@ impl FunctionCore {
 
     /// Returns the graph. Raises AngrMetaOnlyFunctionError for a meta-only function.
     pub fn checked_graph(&self, py: Python<'_>) -> PyResult<Option<&Py<FunctionGraph>>> {
+        self.graph_or_meta_only().map_err(|e| e.into_pyerr(py))
+    }
+
+    /// The graph, or what the AngrMetaOnlyFunctionError of a meta-only function needs. Creating the exception
+    /// runs Python code, so callers that hold a borrow of the function create it after they release the borrow.
+    fn graph_or_meta_only(&self) -> Result<Option<&Py<FunctionGraph>>, MetaOnly> {
         if self.meta_only {
-            return Err(self.meta_only_error(py));
+            return Err(MetaOnly {
+                name: self.name.clone(),
+                addr: self.addr,
+            });
         }
         Ok(self.graph.as_ref())
     }
+}
 
-    fn meta_only_error(&self, py: Python<'_>) -> PyErr {
+/// A meta-only function was asked for its graph.
+struct MetaOnly {
+    name: String,
+    addr: u64,
+}
+
+impl MetaOnly {
+    fn into_pyerr(self, py: Python<'_>) -> PyErr {
         let msg = format!(
             "Function {} ({:#x}) was loaded with meta_only=True and has no graph. Load it with \
              kb.functions.get_by_addr({:#x}) to access its blocks, edges, endpoints or call sites.",
@@ -212,17 +229,26 @@ impl FunctionCore {
     }
 
     #[getter(_graph)]
-    fn get_graph(&self, py: Python<'_>) -> PyResult<Option<Py<FunctionGraph>>> {
-        Ok(self.checked_graph(py)?.map(|g| g.clone_ref(py)))
+    fn get_graph(slf: &Bound<'_, Self>) -> PyResult<Option<Py<FunctionGraph>>> {
+        let py = slf.py();
+        let graph = slf
+            .borrow()
+            .graph_or_meta_only()
+            .map(|g| g.map(|g| g.clone_ref(py)));
+        graph.map_err(|e| e.into_pyerr(py))
     }
 
     #[setter(_graph)]
-    fn set_graph(&mut self, py: Python<'_>, graph: Option<Py<FunctionGraph>>) -> PyResult<()> {
-        if self.meta_only {
-            return Err(self.meta_only_error(py));
-        }
-        self.graph = graph;
-        Ok(())
+    fn set_graph(slf: &Bound<'_, Self>, graph: Option<Py<FunctionGraph>>) -> PyResult<()> {
+        let old = {
+            let mut core = slf.borrow_mut();
+            match core.graph_or_meta_only() {
+                Ok(_) => Ok(std::mem::replace(&mut core.graph, graph)),
+                Err(e) => Err(e),
+            }
+        };
+        // the old graph is freed and the exception is created without the borrow
+        old.map(drop).map_err(|e| e.into_pyerr(slf.py()))
     }
 
     #[getter]
@@ -235,18 +261,21 @@ impl FunctionCore {
 
     /// Lists are kept as they are (aliased, like a plain attribute); other iterables are copied into a list.
     #[setter]
-    fn set_previous_names(&mut self, names: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn set_previous_names(slf: &Bound<'_, Self>, names: &Bound<'_, PyAny>) -> PyResult<()> {
+        // Iterating runs Python code, so the function is borrowed only afterwards
         let list = match names.cast::<PyList>() {
             Ok(l) => l.clone(),
             Err(_) => PyList::new(names.py(), names.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
         };
-        self.previous_names = Some(list.unbind());
+        let old = slf.borrow_mut().previous_names.replace(list.unbind());
+        drop(old);
         Ok(())
     }
 
     /// Records `name` as a previous name unless it already is one.
-    fn _add_previous_name(&mut self, py: Python<'_>, name: &Bound<'_, PyAny>) -> PyResult<()> {
-        let list = self.previous_names(py);
+    fn _add_previous_name(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        let list = slf.borrow_mut().previous_names(slf.py());
+        // comparing runs Python code, so the function is not borrowed here
         if !list.contains(name)? {
             list.append(name)?;
         }
@@ -336,28 +365,89 @@ impl FunctionCore {
 
     /// The core fields as a dict keyed by the former slot names (pickling). Raises AngrMetaOnlyFunctionError
     /// for a meta-only function.
-    fn _core_state<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let graph = self.checked_graph(py)?.map(|g| g.clone_ref(py));
+    fn _core_state<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
+        let py = slf.py();
+        // Building the dict may run Python code, so the fields are copied first and the function is not
+        // borrowed afterwards.
+        let state = {
+            let mut core = slf.borrow_mut();
+            match core.graph_or_meta_only() {
+                Ok(graph) => {
+                    let graph = graph.map(|g| g.clone_ref(py));
+                    let previous_names = core.previous_names(py);
+                    Ok((
+                        graph,
+                        previous_names,
+                        core.addr,
+                        core.name.clone(),
+                        core.is_default_name,
+                        core.binary_name.clone(),
+                        core.from_signature.clone(),
+                        core.prototype_libname.clone(),
+                        [
+                            core.is_syscall,
+                            core.is_simprocedure,
+                            core.is_plt,
+                            core.is_alignment,
+                            core.normalized,
+                            core.ran_cca,
+                            core.bp_on_stack,
+                            core.retaddr_on_stack,
+                            core.dirty,
+                            core.meta_only,
+                            core.evicted,
+                        ],
+                        core.returning,
+                    ))
+                }
+                Err(e) => Err(e),
+            }
+        };
+        let (
+            graph,
+            previous_names,
+            addr,
+            name,
+            is_default_name,
+            binary_name,
+            from_signature,
+            prototype_libname,
+            flags,
+            returning,
+        ) = state.map_err(|e| e.into_pyerr(py))?;
+        let [
+            is_syscall,
+            is_simprocedure,
+            is_plt,
+            is_alignment,
+            normalized,
+            ran_cca,
+            bp_on_stack,
+            retaddr_on_stack,
+            dirty,
+            meta_only,
+            evicted,
+        ] = flags;
         let d = PyDict::new(py);
-        d.set_item(intern!(py, "addr"), self.addr)?;
-        d.set_item(intern!(py, "_name"), &self.name)?;
-        d.set_item(intern!(py, "is_default_name"), self.is_default_name)?;
-        d.set_item(intern!(py, "previous_names"), self.previous_names(py))?;
-        d.set_item(intern!(py, "binary_name"), &self.binary_name)?;
-        d.set_item(intern!(py, "_from_signature"), &self.from_signature)?;
-        d.set_item(intern!(py, "_prototype_libname"), &self.prototype_libname)?;
-        d.set_item(intern!(py, "_is_syscall"), self.is_syscall)?;
-        d.set_item(intern!(py, "_is_simprocedure"), self.is_simprocedure)?;
-        d.set_item(intern!(py, "_is_plt"), self.is_plt)?;
-        d.set_item(intern!(py, "_is_alignment"), self.is_alignment)?;
-        d.set_item(intern!(py, "_returning"), self.returning)?;
-        d.set_item(intern!(py, "normalized"), self.normalized)?;
-        d.set_item(intern!(py, "ran_cca"), self.ran_cca)?;
-        d.set_item(intern!(py, "bp_on_stack"), self.bp_on_stack)?;
-        d.set_item(intern!(py, "retaddr_on_stack"), self.retaddr_on_stack)?;
-        d.set_item(intern!(py, "_dirty"), self.dirty)?;
-        d.set_item(intern!(py, "meta_only"), self.meta_only)?;
-        d.set_item(intern!(py, "evicted"), self.evicted)?;
+        d.set_item(intern!(py, "addr"), addr)?;
+        d.set_item(intern!(py, "_name"), name)?;
+        d.set_item(intern!(py, "is_default_name"), is_default_name)?;
+        d.set_item(intern!(py, "previous_names"), previous_names)?;
+        d.set_item(intern!(py, "binary_name"), binary_name)?;
+        d.set_item(intern!(py, "_from_signature"), from_signature)?;
+        d.set_item(intern!(py, "_prototype_libname"), prototype_libname)?;
+        d.set_item(intern!(py, "_is_syscall"), is_syscall)?;
+        d.set_item(intern!(py, "_is_simprocedure"), is_simprocedure)?;
+        d.set_item(intern!(py, "_is_plt"), is_plt)?;
+        d.set_item(intern!(py, "_is_alignment"), is_alignment)?;
+        d.set_item(intern!(py, "_returning"), returning)?;
+        d.set_item(intern!(py, "normalized"), normalized)?;
+        d.set_item(intern!(py, "ran_cca"), ran_cca)?;
+        d.set_item(intern!(py, "bp_on_stack"), bp_on_stack)?;
+        d.set_item(intern!(py, "retaddr_on_stack"), retaddr_on_stack)?;
+        d.set_item(intern!(py, "_dirty"), dirty)?;
+        d.set_item(intern!(py, "meta_only"), meta_only)?;
+        d.set_item(intern!(py, "evicted"), evicted)?;
         d.set_item(intern!(py, "_graph"), graph)?;
         Ok(d)
     }
@@ -393,13 +483,17 @@ impl FunctionCore {
     #[pyo3(signature = (store, addrs=None))]
     fn _bulk_from_store<'py>(
         cls: &Bound<'py, PyType>,
-        store: PyRef<'py, RecoveryFunctions>,
+        store: &Bound<'py, RecoveryFunctions>,
         addrs: Option<Vec<u64>>,
     ) -> PyResult<BulkFunctions<'py>> {
         let py = cls.py();
+        let mut recs = Vec::new();
+        let mut extra = Vec::new();
+        // Creating the functions runs Python code, so the store is borrowed only while the records are copied
+        let store = store.try_borrow()?;
         let addrs = addrs.unwrap_or_else(|| store.funcs.keys().copied().collect());
-        let mut recs = Vec::with_capacity(addrs.len());
-        let mut extra = Vec::with_capacity(addrs.len());
+        recs.reserve(addrs.len());
+        extra.reserve(addrs.len());
         for addr in addrs {
             let r = store
                 .funcs
@@ -419,6 +513,7 @@ impl FunctionCore {
             });
             extra.push((r.previous_names.clone(), store.info_dict(py, addr)?));
         }
+        drop(store);
         let objs = new_function_objects(cls, recs)?;
         let mut infos = Vec::with_capacity(objs.len());
         for (obj, (previous_names, info)) in objs.iter().zip(extra) {
