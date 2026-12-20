@@ -49,6 +49,8 @@ class Balancer:
         self._ast_hash_map: dict[int, BV] = {}
         self._lower_bounds: dict[int, int] = {}
         self._upper_bounds: dict[int, int] = {}
+        # A dict of AST hashes -> wrapping intervals from bounds that were moved across an addition or a subtraction
+        self._wrapping_bounds: dict[int, list[tuple[int, int]]] = {}
 
         self.sat = True
         try:
@@ -64,7 +66,7 @@ class Balancer:
         return (self.sat, self.replacements)
 
     def _replacements_iter(self) -> Generator[tuple[BV, BV]]:
-        all_keys = set(self._lower_bounds.keys()) | set(self._upper_bounds.keys())
+        all_keys = set(self._lower_bounds.keys()) | set(self._upper_bounds.keys()) | set(self._wrapping_bounds.keys())
         # callers apply replacements one by one; an inner expression replaced first no longer matches inside the
         # outer one, so yield outer expressions first (AST hashes change per process, so never rely on set order)
         digests: dict[int, bytes] = {}
@@ -77,12 +79,19 @@ class Balancer:
             min_int = 0
             mn = self._lower_bounds.get(k, min_int) & max_int
             mx = self._upper_bounds.get(k, max_int) & max_int
-            bound_si = claripy.BVS("bound", len(ast)).annotate(StridedIntervalAnnotation(1, mn, mx))
-            log.debug("Yielding bound %s for %s.", bound_si, ast)
+            bounded = ast
+            if k in self._lower_bounds or k in self._upper_bounds:
+                bound_si = claripy.BVS("bound", len(ast)).annotate(StridedIntervalAnnotation(1, mn, mx))
+                log.debug("Yielding bound %s for %s.", bound_si, ast)
+                bounded = bounded.intersection(bound_si)
+            for lo, hi in self._wrapping_bounds.get(k, ()):
+                bound_si = claripy.BVS("bound", len(ast)).annotate(StridedIntervalAnnotation(1, lo, hi))
+                log.debug("Yielding wrapping bound %s for %s.", bound_si, ast)
+                bounded = bounded.intersection(bound_si)
             if ast.op == "Reverse":
-                yield (cast(BV, ast.args[0]), ast.intersection(bound_si).reversed)
+                yield (cast(BV, ast.args[0]), bounded.reversed)
             else:
-                yield (ast, ast.intersection(bound_si))
+                yield (ast, bounded)
 
     def _add_lower_bound(self, o: BV, b: int) -> None:
         if o.hash() in self._lower_bounds:
@@ -425,6 +434,11 @@ class Balancer:
     #
 
     def _balance(self, truism: Bool) -> Bool:
+        if truism.op in Balancer.comparison_info and len(truism.args) == 2 and isinstance(truism.args[0], Base):
+            # We bound the left-hand side using the end of the right-hand side that decides the comparison
+            op, rhs = Balancer._deciding_bound(truism.op, cast(BV, truism.args[1]))
+            truism = Bool(op, (truism.args[0], rhs))
+
         while True:
             log.debug("Balancing %s", truism)
 
@@ -452,9 +466,9 @@ class Balancer:
                     case "Reverse":
                         balanced = Balancer._balance_reverse(inner_aligned)
                     case "__add__":
-                        balanced = Balancer._balance_add(inner_aligned)
+                        balanced = self._balance_moved(inner_aligned, Balancer._balance_add(inner_aligned))
                     case "__sub__":
-                        balanced = Balancer._balance_sub(inner_aligned)
+                        balanced = self._balance_moved(inner_aligned, Balancer._balance_sub(inner_aligned))
                     case "ZeroExt":
                         balanced = Balancer._balance_zeroext(inner_aligned)
                     case "SignExt":
@@ -511,6 +525,100 @@ class Balancer:
                 return truism
         new_rhs = claripy.Sub(old_rhs, *other_adds)
         return Bool(truism.op, (new_lhs, new_rhs))
+
+    def _balance_moved(self, truism: Bool, moved: Bool) -> Bool:
+        """
+        Bound the left-hand side of a comparison after the constants of an addition or a subtraction were moved to the
+        right-hand side.
+
+        `x + c <= k` holds for every x in [-c, k - c], and this interval may wrap.
+        We turn an interval that does not wrap into two unsigned comparisons that bound x. We only balance the two
+        comparisons further if the original comparison was unsigned, because the handlers of the inner operations do
+        not support bounds from signed comparisons.
+        We record an interval that wraps for x and do not balance it further.
+
+        :param truism:  The comparison before the move.
+        :param moved:   The comparison after the move, or `truism` if nothing was moved.
+        :return:        The comparison to balance next.
+        """
+        info = Balancer.comparison_info.get(truism.op)
+        if moved is truism or info is None:
+            return moved
+        is_lt, is_equal, is_unsigned = info
+        old_rhs = cast(BV, truism.args[1])
+        if not is_equal or old_rhs.cardinality != 1:
+            # `_deciding_bound` did not produce a single inclusive bound
+            return truism
+        new_lhs, new_rhs = cast(tuple[BV, BV], moved.args)
+        if new_rhs.cardinality != 1:
+            return truism
+
+        size = len(new_lhs)
+        mask = (1 << size) - 1
+        end = claripy.vsa.eval(new_rhs, 1)[0] & mask
+        # The constant that was moved
+        delta = (end - claripy.vsa.eval(old_rhs, 1)[0]) & mask
+        # The other end is the lowest value or the highest value of the old left-hand side after the same move
+        if is_lt:
+            lowest = 0 if is_unsigned else 1 << (size - 1)
+            lo, hi = (lowest + delta) & mask, end
+        else:
+            highest = mask if is_unsigned else (1 << (size - 1)) - 1
+            lo, hi = end, (highest + delta) & mask
+        if (hi + 1) & mask == lo:
+            # The interval holds every value
+            return claripy.true()
+        if lo > hi:
+            self._wrapping_bounds.setdefault(new_lhs.hash(), []).append((lo, hi))
+            self._ast_hash_map[new_lhs.hash()] = new_lhs
+            return claripy.true()
+
+        lower = claripy.UGE(new_lhs, claripy.BVV(lo, size))
+        upper = claripy.ULE(new_lhs, claripy.BVV(hi, size))
+        # We bound the left-hand side itself before balancing its operands
+        self._handle(lower)
+        self._handle(upper)
+        if not is_unsigned:
+            return claripy.true()
+        self._truisms.append(lower)
+        return upper
+
+    _NON_STRICT = {"ULT": "ULE", "UGT": "UGE", "SLT": "SLE", "SGT": "SGE"}
+
+    @staticmethod
+    def _deciding_bound(op: str, rhs: BV) -> tuple[str, BV]:
+        """
+        Make a comparison inclusive and reduce its right-hand side to a single value, so that `_balance_moved` can
+        move a constant across the comparison.
+
+        We use the maximum of the right-hand side for a less-than comparison and the minimum of the right-hand side
+        for a greater-than comparison.
+
+        :return: The operator and the right-hand side to use.
+        """
+        info = Balancer.comparison_info.get(op)
+        if info is None:
+            return op, rhs
+        is_lt, is_equal, is_unsigned = info
+        if is_equal and rhs.cardinality <= 1:
+            return op, rhs
+        size = len(rhs)
+        if is_lt:
+            v = Balancer._max(rhs, signed=not is_unsigned)
+            lowest = 0 if is_unsigned else -(1 << (size - 1))
+            if not is_equal:
+                if v == lowest:
+                    # No value is below the lowest value
+                    return op, rhs
+                v -= 1
+        else:
+            v = Balancer._min(rhs, signed=not is_unsigned)
+            highest = (1 << size) - 1 if is_unsigned else (1 << (size - 1)) - 1
+            if not is_equal:
+                if v == highest:
+                    return op, rhs
+                v += 1
+        return Balancer._NON_STRICT.get(op, op), claripy.BVV(v & ((1 << size) - 1), size)
 
     @staticmethod
     def _balance_sub(truism: Bool) -> Bool:

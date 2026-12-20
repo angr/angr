@@ -3574,6 +3574,17 @@ class TestJumpTableResolverTruncatedBounds(unittest.TestCase):
         assert len(ij.resolved_targets) == 276
 
 
+class TestJumpTableResolverMovedBounds(unittest.TestCase):
+    def test_index_that_is_one_less_than_the_checked_value(self):
+        # The code is `addiu v1, v0, -1; sltiu v0, v1, 0x28; beqz v0, default`, and v1 indexes a table of 40 entries
+        proj = angr.Project(os.path.join(test_location, "mipsel", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x45700C, 0x4593A0)])
+        jump = cfg.indirect_jumps[0x4571C4]
+        assert jump.jumptable_addr == 0x479D80
+        assert len(jump.jumptable_entries) == 40
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
 class TestJumpTableResolverBitCounts(unittest.TestCase):
     def test_table_indexed_by_the_lowest_set_bit_of_a_byte_mask(self):
         # The function at 0x49cb90 has `pmovmskb edx, xmm1; shr rdx, cl; test rdx, rdx; jne 0x49ce10`.
