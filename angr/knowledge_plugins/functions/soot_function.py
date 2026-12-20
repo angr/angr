@@ -43,10 +43,16 @@ class SootFunction(Function):
         :param name:            (Optional) The name of the function.
         :param syscall:         (Optional) Whether this function is a syscall or not.
         """
+        self._dirty = False
+        self.meta_only = False
+        self.read_only = False
+        self.evicted = False
+        self._is_default_name = False
+        self._ran_cca = False
         self._transition_graph: networkx.DiGraph[CodeNode] = networkx.DiGraph()
         self._local_transition_graph = None
         # The Shimple CFG is already normalized.
-        self.normalized = True
+        self._normalized = True
 
         # block nodes at whose ends the function returns
         self._ret_sites = set()
@@ -85,7 +91,7 @@ class SootFunction(Function):
             binary_name = os.path.basename(self.binary.binary)
 
         self._name = addr.__repr__()
-        self.binary_name = binary_name
+        self._binary_name = binary_name
 
         # Stack offsets of those arguments passed in stack variables
         self._argument_stack_variables = []
@@ -666,6 +672,12 @@ class SootFunction(Function):
 
     def holes(self, min_size: int = 8) -> int:
         raise NotImplementedError("SootFunction does not support holes()")
+
+    def read_only_copy(self, meta_only: bool = False) -> SootFunction:  # pylint:disable=unused-argument
+        # A SootFunction does not have a meta-only form
+        func = self.copy()
+        func.read_only = True
+        return func
 
     def copy(self):
         func = SootFunction(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
