@@ -3262,6 +3262,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self._remove_conflicting_arm_thumb_blocks()
             self._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
 
+        # The targets of merged jump tables may include blocks that we removed above
+        self._prune_taken_jump_targets()
+
         self._updated_nonreturning_functions = set()
 
         # Propagate special metadata from key functions to trivial jump thunks that target them.
@@ -5574,6 +5577,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # add the new node to indices
         self._model.add_node(new_node.addr, new_node)
+
+        if node.addr != successor.addr:
+            jump = self.indirect_jumps.get(node.addr) or self.model.jump_tables.get(node.addr)
+            if jump is not None and jump.jumpkind == "Ijk_Boring":
+                # Both blocks end at the same indirect jump
+                self._normalize_jump_tables(successor.addr, [node.addr])
 
         # the function starting at this point is probably totally incorrect
         # hopefully, a future call to `make_functions()` will correct everything
