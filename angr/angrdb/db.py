@@ -40,8 +40,9 @@ class AngrDB:
     # functions in a more compact format.
     # prior versions of angrdb store CFG edges in individual messages, while version 3 stores CFG graphs as packed
     # segment blobs instead of per-edge messages.
-    VERSION = 3
-    COMPATIBLE_VERSIONS = (1, 2, 3)
+    # version 4 stores the CFG graph blobs in format 3, which angr with version 3 cannot read.
+    VERSION = 4
+    COMPATIBLE_VERSIONS = (1, 2, 3, 4)
 
     def __init__(self, project=None, nullpool=False):
         self.project = project
@@ -61,6 +62,8 @@ class AngrDB:
             yield Session
         except DatabaseError as ex:
             raise AngrCorruptDBError("The target file may not be an angr database or it is corrupted.") from ex
+        except AngrDBError:
+            raise
         except Exception as ex:
             raise AngrDBError from ex
 
