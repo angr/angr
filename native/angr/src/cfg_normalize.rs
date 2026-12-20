@@ -356,6 +356,8 @@ impl<'py> Normalizer<'py> {
             .objs
             .iter()
             .enumerate()
+            // an empty node covers no bytes and does not overlap with the node that ends at its address
+            .filter(|(_, o)| o.size != 0)
             .map(|(h, o)| (o.end(), h as u32))
             .collect();
         by_end.sort_unstable();
