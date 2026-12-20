@@ -12,7 +12,7 @@ from unittest import mock
 import archinfo
 
 import angr
-from angr.analyses.calling_convention.fact_collector import KIND_CONST, FactCollector
+from angr.analyses.calling_convention.fact_collector import KIND_CONST, FactCollector, FactCollectorCallbacks
 from angr.calling_conventions import (
     SimCCCdecl,
     SimCCMicrosoftCdecl,
@@ -452,6 +452,36 @@ class TestFactCollector(unittest.TestCase):
     def test_caller_saved_regs_excluded_from_callee_restored_armel(self):
         """ARM: caller-saved regs (r0-r3, r12) must not appear in callee_restored_regs."""
         self._check_caller_saved_excluded("armel")
+
+    def test_function_graph_can_be_modified_during_callbacks(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        func = proj.kb.functions["main"]
+        callbacks = 0
+        get_backer = FactCollectorCallbacks.get_backer
+        callee_query = FactCollectorCallbacks.callee_query
+
+        def modify_graph():
+            # Another thread can modify the graph when it gets the GIL during a callback
+            nonlocal callbacks
+            callbacks += 1
+            func._graph.set_block_size(0x7000000, 16)
+
+        def modifying_get_backer(self, addr):
+            modify_graph()
+            return get_backer(self, addr)
+
+        def modifying_callee_query(self, addr, query):
+            modify_graph()
+            return callee_query(self, addr, query)
+
+        with (
+            mock.patch.object(FactCollectorCallbacks, "get_backer", modifying_get_backer),
+            mock.patch.object(FactCollectorCallbacks, "callee_query", modifying_callee_query),
+        ):
+            facts = proj.analyses[FactCollector].prep()(func)
+        assert callbacks > 0
+        assert facts.input_args
 
 
 if __name__ == "__main__":
