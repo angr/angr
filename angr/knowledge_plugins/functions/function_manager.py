@@ -562,13 +562,14 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._init_lmdb()
         assert self._funcsdb is not None
 
+        # We must serialize the functions before we begin the transaction
+        records = [(str(func.addr).encode("utf-8"), func.serialize_to_cmessage().SerializeToString()) for func in funcs]
+
         while True:
             try:
                 with self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
-                    for func in funcs:
-                        cmsg = func.serialize_to_cmessage()
-                        key = str(func.addr).encode("utf-8")
-                        txn.put(key, cmsg.SerializeToString())
+                    for key, value in records:
+                        txn.put(key, value)
                 break
             except lmdb.MapFullError:
                 # Increase map size and retry
@@ -615,19 +616,22 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
             with self.rtdb.begin_txn(self._funcsdb) as txn:
                 value = txn.get(key)
-                if value is None:
-                    return None
+                if value is not None:
+                    # The buffer is only valid inside the transaction
+                    value = bytes(value)
+            if value is None:
+                return None
 
-                cmsg = function_pb2.Function()  # type: ignore  # pylint:disable=no-member
-                cmsg.ParseFromString(value)
+            cmsg = function_pb2.Function()  # type: ignore  # pylint:disable=no-member
+            cmsg.ParseFromString(value)
 
-                # Reconstruct function
-                func = Function.parse_from_cmessage(
-                    cmsg,
-                    function_manager=self._backref,
-                    project=self._backref.kb.project,
-                    meta_only=meta_only,
-                )
+            # We must reconstruct the function after the transaction is closed
+            func = Function.parse_from_cmessage(
+                cmsg,
+                function_manager=self._backref,
+                project=self._backref.kb.project,
+                meta_only=meta_only,
+            )
 
             if meta_only:
                 self._meta_func_cache[addr] = func
