@@ -16,6 +16,7 @@ use crate::cfg_graph::CfgGraph;
 use crate::cfg_scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::RecoveryFunctions;
+use crate::shared_borrow::SharedBorrow;
 
 type Key = (u64, i64);
 
@@ -386,7 +387,7 @@ impl OverlapScan {
             let addr = self.keys[self.head_pos].0;
             self.head_pos += 1;
             let is_func = match store {
-                Some(s) => s.borrow().contains(addr),
+                Some(s) => s.shared()?.contains(addr),
                 None => functions.contains(addr)?,
             };
             if !is_func || self.plt_stubs.contains(&addr) || self.hooked_or_syscall(py, addr)? {
@@ -496,7 +497,7 @@ pub fn x86_alignment_verdicts(
     let cfg_graph = cfg_graph.get();
     let mut out = Vec::with_capacity(graphs.len());
     for g in graphs {
-        let g = g.bind(py).borrow();
+        let g = g.bind(py).shared()?;
         out.push(x86_alignment_verdict(snap, cfg_graph, &g, is_64)?);
     }
     Ok(out)

@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, ResolveCx, Resolver};
 use crate::ailment::vexop_names::IROP_NAMES;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb};
 use crate::vexlift::{VEX_IRSB_MAX_SIZE, jumpkind, jumpkind_from_name};
 
@@ -325,7 +326,7 @@ impl Resolver for SyscallResolver {
         let Some(store) = cx.functions(py, cfg)? else {
             return Ok(Decision::Python("no_store"));
         };
-        if !store.bind(py).borrow().contains(j.func_addr) {
+        if !store.bind(py).shared()?.contains(j.func_addr) {
             return Ok(Decision::Python("no_function"));
         }
         let abi = match fast {

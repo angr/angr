@@ -15,6 +15,7 @@ use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fc
 use super::u256::U256;
 use crate::cfg_scan::LoaderSnapshot;
 use crate::function_graph::EdgeKind;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::VexLifter;
 
 /// `ConstantValueManager.mapping` as a Rust table.
@@ -53,11 +54,11 @@ fn cvm_blocks(
     func_addr: u64,
     ij_addr: u64,
 ) -> PyResult<Result<Option<FxHashSet<u64>>, &'static str>> {
-    let st = store.borrow();
+    let st = store.shared()?;
     let Ok(rec) = st.rec(func_addr) else {
         return Ok(Err("no_function"));
     };
-    let g = rec.graph.bind(py).borrow();
+    let g = rec.graph.bind(py).shared()?;
     let Some(start) = g.get_startpoint() else {
         // the mapping stays empty
         return Ok(Ok(None));

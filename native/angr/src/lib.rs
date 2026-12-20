@@ -24,6 +24,7 @@ pub mod memory_data;
 pub mod ordered_map;
 pub mod recovery_functions;
 pub mod segmentlist;
+pub mod shared_borrow;
 pub mod variable_recovery_ssa;
 pub mod vexir;
 pub mod vexlift;

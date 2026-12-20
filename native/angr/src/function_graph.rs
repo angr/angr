@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::cfg_scan::signed_distance;
+use crate::shared_borrow::SharedBorrow;
 
 const FORMAT_VERSION: u8 = 2;
 
@@ -1297,7 +1298,7 @@ impl FunctionGraph {
         dst: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
         // Building a dict may run Python code, so the graph is not borrowed then
-        let edge = slf.borrow().slot(src, dst).map(|e| e.edge());
+        let edge = slf.shared()?.slot(src, dst).map(|e| e.edge());
         edge.map(|e| e.to_dict(slf.py())).transpose()
     }
 
@@ -1341,7 +1342,7 @@ impl FunctionGraph {
         slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
         let edges: Vec<(u32, u32, Edge)> = slf
-            .borrow()
+            .shared()?
             .all_edges()
             .map(|e| (e.src, e.dst, e.edge()))
             .collect();
@@ -1353,7 +1354,7 @@ impl FunctionGraph {
         slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
         let edges: Vec<(u32, u32, Edge)> = slf
-            .borrow()
+            .shared()?
             .all_edges()
             .filter(|e| e.is_local())
             .map(|e| (e.src, e.dst, e.edge()))
@@ -1523,7 +1524,7 @@ impl FunctionGraph {
         idx: u32,
     ) -> PyResult<Vec<(u32, Bound<'py, PyDict>)>> {
         let edges: Vec<(u32, Edge)> = {
-            let g = slf.borrow();
+            let g = slf.shared()?;
             g.node_ref(idx)?;
             g.outs(idx)
                 .filter(|e| e.is_local())
@@ -1936,7 +1937,7 @@ impl FunctionGraph {
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {
         let py = slf.py();
-        let bytes = slf.borrow().to_bytes(py)?;
+        let bytes = slf.shared()?.to_bytes(py)?;
         let from_bytes = slf.get_type().getattr("from_bytes")?;
         Ok((from_bytes, (bytes,)))
     }

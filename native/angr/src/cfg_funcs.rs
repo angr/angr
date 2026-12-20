@@ -28,6 +28,7 @@ use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
     RecoveryFunctions, X87_INFO_KEY,
 };
+use crate::shared_borrow::SharedBorrow;
 
 type Key = (u64, i64);
 
@@ -492,7 +493,7 @@ impl FunctionsBuilder {
         } else {
             (false, false, None, None)
         };
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         st.create_record(py, addr)?;
         let rec = st.rec_mut(addr)?;
         rec.is_syscall = is_syscall;
@@ -521,7 +522,7 @@ impl FunctionsBuilder {
         }
         self.create_func(py, addr)?;
         if syscall {
-            self.store.bind(py).borrow_mut().rec_mut(addr)?.is_syscall = true;
+            self.store.bind(py).shared_mut()?.rec_mut(addr)?.is_syscall = true;
         }
         Ok(())
     }
@@ -531,7 +532,7 @@ impl FunctionsBuilder {
     }
 
     fn set_returning_true(&self, py: Python<'_>, addr: u64) -> PyResult<()> {
-        self.store.bind(py).borrow_mut().rec_mut(addr)?.returning = Some(true);
+        self.store.bind(py).shared_mut()?.rec_mut(addr)?.returning = Some(true);
         Ok(())
     }
 
@@ -550,7 +551,7 @@ impl FunctionsBuilder {
     ) -> PyResult<()> {
         let spec = self.resolve(py, node)?;
         self.ensure_func(py, func)?;
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         if let Some(s) = syscall {
             st.rec_mut(func)?.is_syscall = s;
         }
@@ -561,7 +562,7 @@ impl FunctionsBuilder {
     /// `FunctionManager.add_return_from`
     fn add_return_from(&mut self, py: Python<'_>, func: u64, node: Snip) -> PyResult<()> {
         let spec = self.resolve(py, node)?;
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         st.ops(py, func)?.add_return_site(spec);
         Ok(())
     }
@@ -582,7 +583,7 @@ impl FunctionsBuilder {
     ) -> PyResult<()> {
         self.function_create(py, to_addr, syscall)?;
         self.ensure_func(py, func)?;
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         {
             let mut ops = st.ops(py, func)?;
             ops.g
@@ -618,7 +619,7 @@ impl FunctionsBuilder {
     ) -> PyResult<()> {
         let from = self.resolve(py, from)?;
         let to = self.resolve(py, to)?;
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         st.ops(py, func)?
             .fakeret_to(from, to, confirmed, to_outside);
         if to_outside && let Some(t) = to_function_addr {
@@ -641,7 +642,7 @@ impl FunctionsBuilder {
     ) -> PyResult<()> {
         let from = self.resolve(py, from)?;
         let to = self.resolve(py, to)?;
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         st.ops(py, func)?
             .transit_to(from, Some(to), false, ins_addr, stmt_idx, is_exception);
         Ok(())
@@ -665,7 +666,7 @@ impl FunctionsBuilder {
             Snip::Spec(s) => Some(s),
             Snip::Addr(a) => self.call_snippet(py, a, None, false, SNIP_FM_MAY_FAIL)?,
         };
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         {
             let mut ops = st.ops(py, func)?;
             let Some(to) = to else {
@@ -720,7 +721,7 @@ impl FunctionsBuilder {
                 .collect();
             (k.is_plt, info, k.returning == Some(true))
         };
-        self.store.bind(py).borrow_mut().rec_mut(addr)?.is_plt = is_plt;
+        self.store.bind(py).shared_mut()?.rec_mut(addr)?.is_plt = is_plt;
         self.is_plt.insert(addr, is_plt);
         self.info_events.push((addr, info));
         if returning {
@@ -1308,9 +1309,9 @@ impl FunctionsBuilder {
                 .ok_or_else(|| PyKeyError::new_err(format!("no CFG node {key:?}")))?;
             self.bfs(py, id, &ret)?;
             if let Some(func) = self.b2f.get(key.0)
-                && let Some(rec) = self.store.bind(py).borrow().funcs.get(&func)
+                && let Some(rec) = self.store.bind(py).shared()?.funcs.get(&func)
             {
-                rec.graph.bind(py).borrow_mut().shrink();
+                rec.graph.bind(py).shared_mut()?.shrink();
             }
         }
         Ok(())
@@ -1437,7 +1438,7 @@ impl FunctionsBuilder {
                 self.info_last.insert(*addr, i as u32);
             }
         }
-        let mut st = self.store.bind(py).borrow_mut();
+        let mut st = self.store.bind(py).shared_mut()?;
         let end = self.order.len().min(self.taken + count);
         let mut funcs = Vec::with_capacity(end - self.taken);
         for &addr in &self.order[self.taken..end] {
@@ -1489,7 +1490,7 @@ impl FunctionsBuilder {
             // frees the traversal tables and finds the last info copy of each function
             self.take_functions(py, 0)?;
             // a later copy replaces the info, and the key functions of every copy are indexed
-            let mut index = index.borrow_mut();
+            let mut index = index.shared_mut()?;
             for (addr, info) in &self.info_events {
                 for (key, value) in info {
                     if let Some(func_type) = key.strip_prefix("is_")
@@ -1516,7 +1517,7 @@ impl FunctionsBuilder {
             let r = self
                 .store
                 .bind(py)
-                .borrow_mut()
+                .shared_mut()?
                 .funcs
                 .remove(&addr)
                 .ok_or_else(|| {
@@ -1574,7 +1575,7 @@ impl FunctionsBuilder {
             let is_plt = match self.is_plt.get(&addr) {
                 Some(&v) => v,
                 None => {
-                    let cached = index.borrow().plt_cached(addr);
+                    let cached = index.shared()?.plt_cached(addr);
                     match cached {
                         Some(v) => v,
                         None => is_plt_of.call1((addr,))?.extract()?,
@@ -1582,7 +1583,7 @@ impl FunctionsBuilder {
                 }
             };
             let binary_name = {
-                let cached = match index.borrow().binary_name_cached(addr) {
+                let cached = match index.shared()?.binary_name_cached(addr) {
                     (true, name) => Some(name.map(str::to_owned)),
                     (false, _) => None,
                 };
@@ -1593,7 +1594,7 @@ impl FunctionsBuilder {
             };
             let is_default_name = label.is_none();
             let name = label.unwrap_or_else(|| format!("sub_{addr:x}"));
-            let graph = r.graph.bind(py).borrow();
+            let graph = r.graph.bind(py).shared()?;
             let normalized =
                 prenormalize && graph.get_startpoint().is_some() && !graph.has_same_end_blocks();
             let graph_blob = graph.encode()?;
@@ -1648,7 +1649,7 @@ impl FunctionsBuilder {
         index: &Bound<'_, FunctionIndex>,
         others: Vec<PyRef<'_, FunctionCore>>,
     ) -> PyResult<()> {
-        let mut index = index.borrow_mut();
+        let mut index = index.shared_mut()?;
         let mut others = others.into_iter();
         for p in self.pending.drain(..) {
             let Some(meta) = p.record else {
@@ -1656,7 +1657,7 @@ impl FunctionsBuilder {
                     PyValueError::new_err(format!("function {:#x} is expected", p.addr))
                 })?;
                 let block_count = match func.checked_graph(py)? {
-                    Some(g) => g.bind(py).borrow().local_count(),
+                    Some(g) => g.bind(py).shared()?.local_count(),
                     None => 0,
                 };
                 let flags = if func.is_syscall {

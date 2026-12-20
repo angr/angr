@@ -24,6 +24,7 @@ use crate::function_graph::{
     PRESENT_OUTSIDE, PRESENT_STMT_IDX, PRESENT_TYPE, SiteKind,
 };
 use crate::ordered_map::OrderedMap;
+use crate::shared_borrow::SharedBorrow;
 
 /// Log entry ops; the view replays them onto its networkx mirrors.
 pub const LOG_REGISTER: u8 = 0;
@@ -1162,11 +1163,11 @@ impl RecoveryFunctions {
         uses_x87_stack: Option<Option<bool>>,
     ) -> PyResult<Option<bool>> {
         let py = slf.py();
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         if !this.funcs.contains_key(&function_addr) {
             drop(this);
             Self::ensure_function(slf, function_addr, false)?;
-            this = slf.borrow_mut();
+            this = slf.shared_mut()?;
         }
         let rec = this.rec_mut(function_addr)?;
         let g = rec.graph.bind(py).try_borrow_mut()?;
@@ -1218,7 +1219,7 @@ impl RecoveryFunctions {
     /// Creates a missing function through the factory; no borrow is held while it runs.
     pub fn ensure_function(slf: &Bound<'_, Self>, addr: u64, syscall: bool) -> PyResult<()> {
         let factory = {
-            let this = slf.borrow();
+            let this = slf.shared()?;
             if this.funcs.contains_key(&addr) {
                 return Ok(());
             }
@@ -1232,7 +1233,7 @@ impl RecoveryFunctions {
             return Ok(());
         }
         factory.call1(slf.py(), (addr, syscall))?;
-        if slf.borrow().funcs.contains_key(&addr) {
+        if slf.shared()?.funcs.contains_key(&addr) {
             Ok(())
         } else {
             Err(PyValueError::new_err(format!(
@@ -1247,7 +1248,7 @@ impl RecoveryFunctions {
         let py = slf.py();
         // no borrow is held while Python runs
         let (labels, hooks, is_syscall_addr, index) = {
-            let this = slf.borrow();
+            let this = slf.shared()?;
             let Some(plain) = &this.plain else {
                 return Ok(false);
             };
@@ -1264,7 +1265,7 @@ impl RecoveryFunctions {
         {
             return Ok(false);
         }
-        let mut index = index.bind(py).borrow_mut();
+        let mut index = index.bind(py).shared_mut()?;
         let Some(is_plt) = index.plt_cached(addr) else {
             return Ok(false);
         };
@@ -1274,9 +1275,9 @@ impl RecoveryFunctions {
         }
         let binary_name = binary_name.map(str::to_owned);
         let name = format!("sub_{addr:x}");
-        let binary_name = slf.borrow_mut().shared_binary_name(binary_name);
+        let binary_name = slf.shared_mut()?.shared_binary_name(binary_name);
         {
-            let mut this = slf.borrow_mut();
+            let mut this = slf.shared_mut()?;
             this.create_record(py, addr)?;
             let rec = this.rec_mut(addr)?;
             rec.is_plt = is_plt;
@@ -1716,18 +1717,21 @@ impl RecoveryFunctions {
     }
 
     /// The number of local blocks of a function, or None if it does not exist.
-    pub fn block_count(&self, py: Python<'_>, addr: u64) -> Option<usize> {
-        self.funcs
-            .get(&addr)
-            .map(|r| r.graph.bind(py).borrow().local_count())
+    pub fn block_count(&self, py: Python<'_>, addr: u64) -> PyResult<Option<usize>> {
+        match self.funcs.get(&addr) {
+            Some(r) => Ok(Some(r.graph.bind(py).shared()?.local_count())),
+            None => Ok(None),
+        }
     }
 
-    pub fn addrs_with_block_count(&self, py: Python<'_>, count: usize) -> Vec<u64> {
-        self.funcs
-            .iter()
-            .filter(|(_, r)| r.graph.bind(py).borrow().local_count() == count)
-            .map(|(&a, _)| a)
-            .collect()
+    pub fn addrs_with_block_count(&self, py: Python<'_>, count: usize) -> PyResult<Vec<u64>> {
+        let mut addrs = Vec::new();
+        for (&a, r) in self.funcs.iter() {
+            if r.graph.bind(py).shared()?.local_count() == count {
+                addrs.push(a);
+            }
+        }
+        Ok(addrs)
     }
 
     // --- callgraph -----------------------------------------------------------------------------
@@ -1819,7 +1823,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         if let Some(s) = syscall {
             this.rec_mut(function_addr)?.is_syscall = s;
         }
@@ -1846,7 +1850,7 @@ impl RecoveryFunctions {
             Self::ensure_function(slf, to_addr, syscall)?;
         }
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         {
             let mut ops = this.ops(py, function_addr)?;
             ops.g
@@ -1887,7 +1891,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         if let Some(s) = syscall {
             this.rec_mut(function_addr)?.is_syscall = s;
         }
@@ -1909,7 +1913,7 @@ impl RecoveryFunctions {
     ) -> PyResult<bool> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         Ok(this.ops(py, function_addr)?.remove_edge(from_node, to_node))
     }
 
@@ -1921,7 +1925,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         this.ops(py, function_addr)?.add_return_site(from_node);
         Ok(())
     }
@@ -1939,7 +1943,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         this.ops(py, function_addr)?.transit_to(
             from_node,
             Some(to_node),
@@ -1967,7 +1971,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         {
             let mut ops = this.ops(py, function_addr)?;
             let Some(to_node) = to_node else {
@@ -2005,7 +2009,7 @@ impl RecoveryFunctions {
     ) -> PyResult<()> {
         let py = slf.py();
         Self::ensure_function(slf, function_addr, false)?;
-        let mut this = slf.borrow_mut();
+        let mut this = slf.shared_mut()?;
         this.ops(py, function_addr)?.return_from_call(
             (NodeKind::Func, src_function_addr, 0, false),
             to_node,

@@ -46,6 +46,7 @@ use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
 use crate::segmentlist::SegmentList;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{
     DataRefWindows, IJK_BORING, IJK_NODECODE, LiftOptions, LiftSummary, NextExpr, VexLifter,
     data_ref_type_str, jumpkind_from_name,
@@ -721,9 +722,9 @@ impl BlockScanner {
         let data_refs = std::mem::take(&mut self.data_refs);
         if !data_refs.is_empty() {
             // Other threads can read these stores. They are released before Python code runs below.
-            let mut mds = ctx.md_store.borrow_mut();
-            let mut xrefs = ctx.xref_store.borrow_mut();
-            let mut insn_to_data = ctx.insn_to_data.borrow_mut();
+            let mut mds = ctx.md_store.shared_mut()?;
+            let mut xrefs = ctx.xref_store.shared_mut()?;
+            let mut insn_to_data = ctx.insn_to_data.shared_mut()?;
             for r in data_refs {
                 match r {
                     DataRefRec::SegmentBoundary(irsb_addr, stmt_idx, ins_addr, data_addr) => {
@@ -828,7 +829,7 @@ impl BlockScanner {
         let is_arm = self.conf.arch == ArchKind::Arm;
         let real_addr = if is_arm { addr & !1 } else { addr };
 
-        if is_arm && ctx.seg_list.borrow().occupied_by_sort(addr).as_deref() == Some(SORT_CODE) {
+        if is_arm && ctx.seg_list.shared()?.occupied_by_sort(addr).as_deref() == Some(SORT_CODE) {
             // may split an existing node of the other mode (get_any_node(anyaddr=True))
             return Ok(Plan::Escape("arm_inside_code"));
         }
@@ -901,7 +902,7 @@ impl BlockScanner {
             }
         }
 
-        let store = self.store.bind(py).borrow();
+        let store = self.store.bind(py).shared()?;
         let next_func_addr = store.ceiling_addr(addr + 1);
         let mut next_func_adj = 0u64;
         if let Some(nfa) = next_func_addr {
@@ -929,7 +930,7 @@ impl BlockScanner {
             return Ok(Plan::Escape("negative_distance"));
         }
         let next_noncode = {
-            let seg = ctx.seg_list.borrow();
+            let seg = ctx.seg_list.shared()?;
             let sorts: std::collections::HashSet<Option<String>> =
                 [Some(SORT_CODE.to_owned())].into_iter().collect();
             seg.next_pos_with_sort_not_in(addr, sorts, Some(distance as u64))
@@ -955,7 +956,7 @@ impl BlockScanner {
         // _get_initial_registers: X86 seeds the PIE pc register, MIPS t9 and gp, ARM r4
         let mut initial_regs: Vec<(u32, u32, u64)> = Vec::new();
         if is_arm && addr != cur {
-            let store = self.store.bind(py).borrow();
+            let store = self.store.bind(py).shared()?;
             if store.contains(cur) && store.info_contains(cur, "constant_r4")? {
                 let Some(r4) = store.info_int(cur, "constant_r4")? else {
                     return Ok(Plan::Escape("arm_constant_r4_value"));
@@ -970,7 +971,7 @@ impl BlockScanner {
             let regs = self.arch_registers.bind(py);
             let (t9_off, t9_size): (u32, u32) = regs.get_item("t9")?.extract()?;
             initial_regs.push((t9_off, t9_size, cur));
-            let store = self.store.bind(py).borrow();
+            let store = self.store.bind(py).shared()?;
             let has_gp = store.contains(cur) && store.info_contains(cur, "gp")?;
             if let Some((gp_off, t9_off)) = self.conf.mips32_gp
                 && !has_gp
@@ -987,7 +988,7 @@ impl BlockScanner {
             }
         }
         if self.conf.arch == ArchKind::X86 {
-            let store = self.store.bind(py).borrow();
+            let store = self.store.bind(py).shared()?;
             if rec.jumpkind == JK_FAKERET
                 && let Some(rs) = rec.returning_source
                 && store.contains(rs)
@@ -1073,10 +1074,11 @@ impl BlockScanner {
     // Committing a job
     // ------------------------------------------------------------------------------------------------------------
 
-    fn seg_occupy(ctx: &Ctx<'_>, addr: u64, size: u64, sort: &str) {
+    fn seg_occupy(ctx: &Ctx<'_>, addr: u64, size: u64, sort: &str) -> PyResult<()> {
         ctx.seg_list
-            .borrow_mut()
+            .shared_mut()?
             .occupy(addr, size, Some(sort.to_owned()));
+        Ok(())
     }
 
     /// The rest of `_generate_cfgnode` after the lift: returns the new node's id, or None.
@@ -1126,7 +1128,7 @@ impl BlockScanner {
         }
         let is_nodecode = summary.size == 0 || summary.jumpkind == IJK_NODECODE;
         if is_nodecode {
-            let occupied = ctx.seg_list.borrow().occupied_by_sort(real_addr);
+            let occupied = ctx.seg_list.shared()?.occupied_by_sort(real_addr);
             if let Some(s) = &occupied
                 && !s.is_empty()
                 && s != SORT_CODE
@@ -1146,15 +1148,15 @@ impl BlockScanner {
                 nodecode_size = 0;
             }
             if !valid_ins {
-                Self::seg_occupy(ctx, real_addr, irsb_size, SORT_CODE);
-                Self::seg_occupy(ctx, real_addr + irsb_size, nodecode_size, SORT_NODECODE);
+                Self::seg_occupy(ctx, real_addr, irsb_size, SORT_CODE)?;
+                Self::seg_occupy(ctx, real_addr + irsb_size, nodecode_size, SORT_NODECODE)?;
                 if irsb_size == 0 {
                     return Ok(None);
                 }
             }
-            Self::seg_occupy(ctx, real_addr, irsb_size, SORT_CODE);
+            Self::seg_occupy(ctx, real_addr, irsb_size, SORT_CODE)?;
             if nodecode_size > 0 {
-                Self::seg_occupy(ctx, real_addr + irsb_size, nodecode_size, SORT_NODECODE);
+                Self::seg_occupy(ctx, real_addr + irsb_size, nodecode_size, SORT_NODECODE)?;
             }
         }
 
@@ -1176,12 +1178,12 @@ impl BlockScanner {
             && addr == cur
             && summary.jumpkind == IJK_NODECODE
         {
-            Self::seg_occupy(ctx, real_addr, (summary.size as u64).max(1), SORT_NODECODE);
+            Self::seg_occupy(ctx, real_addr, (summary.size as u64).max(1), SORT_NODECODE)?;
             return Ok(None);
         }
 
         if summary.size > 0 {
-            Self::seg_occupy(ctx, real_addr, summary.size as u64, SORT_CODE);
+            Self::seg_occupy(ctx, real_addr, summary.size as u64, SORT_CODE)?;
         }
 
         // CFGNode(addr, size, ..., function_address=cur, irsb=summary, byte_string=<loader bytes>) + model.add_node
@@ -1257,16 +1259,16 @@ impl BlockScanner {
         f: impl FnOnce(&Self) -> PyResult<R>,
     ) -> PyResult<R> {
         let py = ctx.cfg.py();
-        let before = self.store.bind(py).borrow().python_calls();
+        let before = self.store.bind(py).shared()?.python_calls();
         let r = f(self)?;
-        if self.store.bind(py).borrow().python_calls() != before {
+        if self.store.bind(py).shared()?.python_calls() != before {
             self.leave_python(ctx)?;
         }
         Ok(r)
     }
 
     fn set_returning_true(&self, py: Python<'_>, func: u64) -> PyResult<()> {
-        let mut store = self.store.bind(py).borrow_mut();
+        let mut store = self.store.bind(py).shared_mut()?;
         if store.returning(func)? != Some(true) {
             store.set_returning(func, Some(true))?;
         }
@@ -1277,14 +1279,14 @@ impl BlockScanner {
     fn apply_edges(&mut self, ctx: &Ctx<'_>, edges: &[FuncEdge]) -> PyResult<()> {
         let py = ctx.cfg.py();
         // an edge may create functions and node specs through Python
-        let before = self.store.bind(py).borrow().python_calls();
+        let before = self.store.bind(py).shared()?.python_calls();
         ScanState::apply_edges(
             self.scan.bind(py),
             &ctx.cfg,
             edges,
             Some((self.fn_ours, &self.hooks)),
         )?;
-        if !self.fn_ours || self.store.bind(py).borrow().python_calls() != before {
+        if !self.fn_ours || self.store.bind(py).shared()?.python_calls() != before {
             self.leave_python(ctx)?;
         }
         Ok(())
@@ -1297,7 +1299,7 @@ impl BlockScanner {
             Plan::Escape(_) => unreachable!(),
             Plan::NoNode { occupy } => {
                 if let Some((a, s, sort)) = occupy {
-                    Self::seg_occupy(ctx, a, s, sort);
+                    Self::seg_occupy(ctx, a, s, sort)?;
                 }
                 Ok(Vec::new())
             }
@@ -1403,7 +1405,7 @@ impl BlockScanner {
 
         // tail-call hack
         if current_func_addr != function_addr && returning.is_some() {
-            let mut store = self.store.bind(py).borrow_mut();
+            let mut store = self.store.bind(py).shared_mut()?;
             if store.contains(current_func_addr) {
                 if store.returning(current_func_addr)? != returning {
                     store.set_returning(current_func_addr, returning)?;
@@ -1623,7 +1625,7 @@ impl BlockScanner {
             let ebx = pyo3::types::PyString::new(py, "ebx");
             self.store
                 .bind(py)
-                .borrow_mut()
+                .shared_mut()?
                 .info_set(func, "get_pc", ebx.as_any())?;
         }
         match self.conf.arch {
@@ -1635,7 +1637,7 @@ impl BlockScanner {
                 if self
                     .store
                     .bind(py)
-                    .borrow()
+                    .shared()?
                     .info_contains(func, "bp_as_gpr")?
                 {
                     return Ok(());
@@ -1691,14 +1693,14 @@ impl BlockScanner {
                 let v = PyBool::new(py, bp_as_gpr).to_owned();
                 self.store
                     .bind(py)
-                    .borrow_mut()
+                    .shared_mut()?
                     .info_set(func, "bp_as_gpr", v.as_any())?;
                 Ok(())
             }
             ArchKind::Mips => {
                 let delta = addr as i128 - func as i128;
                 if !(0..15 * 4).contains(&delta)
-                    || self.store.bind(py).borrow().info_contains(func, "gp")?
+                    || self.store.bind(py).shared()?.info_contains(func, "gp")?
                 {
                     return Ok(());
                 }
@@ -1722,7 +1724,7 @@ impl BlockScanner {
                         let v = v.into_pyobject(py)?;
                         self.store
                             .bind(py)
-                            .borrow_mut()
+                            .shared_mut()?
                             .info_set(func, "gp", v.as_any())?;
                     }
                     return Ok(());
@@ -1743,7 +1745,7 @@ impl BlockScanner {
             }
             ArchKind::Arm => {
                 // the heuristics that need statements or capstone run in Python, for the whole block
-                let store = self.store.bind(py).borrow();
+                let store = self.store.bind(py).shared()?;
                 let thumb = addr % 2 == 1;
                 let read_lr = self.conf.arm_ret_heuristics
                     && addr != func
@@ -1813,7 +1815,7 @@ impl BlockScanner {
                 Some(r.data_size as i64),
                 dt,
             )?;
-            let occupied = ctx.seg_list.borrow().is_occupied(r.data_addr);
+            let occupied = ctx.seg_list.shared()?.is_occupied(r.data_addr);
             if !occupied && r.data_size != 0 {
                 let exec = is_store && {
                     let sweep = self.sweep.bind(py).borrow();
@@ -1823,7 +1825,7 @@ impl BlockScanner {
                     if r.data_size < 0 {
                         return Err(PyTypeError::new_err("negative data reference size"));
                     }
-                    Self::seg_occupy(ctx, r.data_addr, r.data_size as u64, SORT_UNKNOWN);
+                    Self::seg_occupy(ctx, r.data_addr, r.data_size as u64, SORT_UNKNOWN)?;
                     if !assumption.is_none() {
                         self.call_py(ctx, |_| {
                             assumption
@@ -1879,7 +1881,7 @@ impl BlockScanner {
                 SORT_UNKNOWN,
             )?;
             let align = self.conf.instruction_alignment.max(1);
-            if sec2.is_executable && !ctx.seg_list.borrow().is_occupied(v) && v % align == 0 {
+            if sec2.is_executable && !ctx.seg_list.shared()?.is_occupied(v) && v % align == 0 {
                 if !self.conf.arm_has_arm_code && v % 2 != 1 {
                     return Ok(());
                 }
@@ -1962,7 +1964,7 @@ impl BlockScanner {
                 return Ok(kept.into_iter().map(|i| succs[i]).collect());
             }
         }
-        let store = self.store.bind(py).borrow();
+        let store = self.store.bind(py).shared()?;
         Ok(succs
             .into_iter()
             .filter(|t| match t.target {
@@ -2018,7 +2020,7 @@ impl BlockScanner {
         }
         let mut sort: Option<String> = Some(data_type.to_owned());
         if data_type == SORT_INTEGER || data_type == SORT_UNKNOWN {
-            let seg = ctx.seg_list.borrow();
+            let seg = ctx.seg_list.shared()?;
             if seg.is_occupied(data_addr) {
                 let existing = seg.occupied_by_sort(data_addr);
                 if let Some(e) = existing
@@ -2184,7 +2186,7 @@ impl BlockScanner {
                 return escape(self, "plt");
             }
             let plt_function = {
-                let store = self.store.bind(py).borrow();
+                let store = self.store.bind(py).shared()?;
                 store.contains(b.addr) && store.is_plt(b.addr)?
             };
             if plt_function {
@@ -2443,7 +2445,7 @@ impl BlockScanner {
                         return self.create_jobs_py(ctx, b, succs, i, "hooked_callee", out);
                     }
                     let (exists, is_plt, returning, gp) = {
-                        let store = self.store.bind(py).borrow();
+                        let store = self.store.bind(py).shared()?;
                         let exists = store.contains(t);
                         let is_plt = exists && store.is_plt(t)?;
                         let returning = if exists { store.returning(t)? } else { None };
@@ -2489,7 +2491,7 @@ impl BlockScanner {
     /// procedure does not decide at the call site whether it returns.
     fn hooked_callee_known(&self, ctx: &Ctx<'_>, t: u64) -> PyResult<bool> {
         let py = ctx.cfg.py();
-        if !self.store.bind(py).borrow().contains(t) {
+        if !self.store.bind(py).shared()?.contains(t) {
             return Ok(false);
         }
         Ok(self.hooks.dynamic_ret(py, t)? == Some(false))
@@ -2527,8 +2529,8 @@ impl BlockScanner {
     fn plt_dynamic_ret_target(&self, ctx: &Ctx<'_>, plt_addr: u64) -> PyResult<bool> {
         let py = ctx.cfg.py();
         let target = {
-            let store = self.store.bind(py).borrow();
-            let g = store.funcs[&plt_addr].graph.bind(py).borrow();
+            let store = self.store.bind(py).shared()?;
+            let g = store.funcs[&plt_addr].graph.bind(py).shared()?;
             if g.number_of_edges() != 1 {
                 return Ok(false);
             }
@@ -3097,7 +3099,7 @@ impl BlockScanner {
             drop(st);
             if let Some(j) = &job
                 && j.job_type == JobType::DatarefHints
-                && ctx.seg_list.borrow().is_occupied(j.addr)
+                && ctx.seg_list.shared()?.is_occupied(j.addr)
             {
                 continue;
             }
@@ -3229,10 +3231,10 @@ impl BlockScanner {
                     st.function_returns.take(Some(func_addr))
                 };
                 for (_, caller, _, return_to) in frs.into_iter().flatten() {
-                    if !store.borrow().contains(caller) {
+                    if !store.shared()?.contains(caller) {
                         continue;
                     }
-                    if store.borrow().returning(caller)? != Some(true) {
+                    if store.shared()?.returning(caller)? != Some(true) {
                         seeds.add(caller)?;
                     }
                     let spec = self.return_to_spec(ctx, return_to)?;
@@ -3251,7 +3253,7 @@ impl BlockScanner {
                     st.function_returns.take(Some(func_addr))
                 };
                 for (_, caller, _, _) in frs.into_iter().flatten() {
-                    let st = store.borrow();
+                    let st = store.shared()?;
                     if st.contains(caller) && st.returning(caller)? != Some(true) {
                         seeds.add(caller)?;
                     }
@@ -3339,7 +3341,7 @@ impl BlockScanner {
             self.qe.h_enter += 1;
             while !addrs.is_empty() {
                 let addr: u64 = addrs.call_method0(intern!(py, "pop"))?.extract()?;
-                if ctx.seg_list.borrow().is_occupied(addr) {
+                if ctx.seg_list.shared()?.is_occupied(addr) {
                     self.qe.h_skipped += 1;
                     continue;
                 }
@@ -3356,7 +3358,7 @@ impl BlockScanner {
             self.qe.i_enter += 1;
             while !addrs.is_empty() {
                 let addr: u64 = addrs.call_method0(intern!(py, "pop"))?.extract()?;
-                if ctx.seg_list.borrow().is_occupied(addr) {
+                if ctx.seg_list.shared()?.is_occupied(addr) {
                     self.qe.i_skipped += 1;
                     continue;
                 }
@@ -3441,7 +3443,7 @@ impl BlockScanner {
         let mut requests: Vec<MemReq> = Vec::new();
         let addr = {
             let mut sweep = self.sweep.bind(py).borrow_mut();
-            let mut seg_list = ctx.seg_list.borrow_mut();
+            let mut seg_list = ctx.seg_list.shared_mut()?;
             let snap = sweep.inner.snap.clone();
             let bytes = ByteSource::from_snapshot(&snap);
             if smart {

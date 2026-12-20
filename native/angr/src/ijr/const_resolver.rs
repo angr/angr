@@ -18,6 +18,7 @@ use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fc
 use super::memload::{const_word_load, is_boring_or_call};
 use super::u256::U256;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
+use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, Stmt, VexIrsb, op_name};
 use crate::vexlift::VEX_IRSB_MAX_SIZE;
 
@@ -400,11 +401,11 @@ impl Resolver for ConstantResolver {
         let Some(store) = cx.functions(py, cfg)? else {
             return Ok(Decision::Python("no_store"));
         };
-        let st = store.bind(py).borrow();
+        let st = store.bind(py).shared()?;
         if !st.contains(j.func_addr) {
             return Ok(Decision::Done(false));
         }
-        match st.block_count(py, j.func_addr) {
+        match st.block_count(py, j.func_addr)? {
             Some(n) if n <= self.max_func_nodes => {}
             _ => return Ok(Decision::Done(false)),
         }
@@ -422,7 +423,7 @@ impl Resolver for ConstantResolver {
         let Some(store) = cx.functions(py, cfg)? else {
             return Ok(Decision::Python("no_store"));
         };
-        if !store.bind(py).borrow().contains(j.func_addr) {
+        if !store.bind(py).shared()?.contains(j.func_addr) {
             return Ok(Decision::Done(Outcome::Unresolved));
         }
         let block = match cx.ir(py, &j.block)? {
@@ -453,8 +454,8 @@ impl Resolver for ConstantResolver {
         // a full-function propagation that has no valid target for the jump answers Unresolved whatever the slice
         // checks find, so the slice is skipped
         if let Some(e) = self.cache.get(&j.func_addr)
-            && let Ok(rec) = store.bind(py).borrow().rec(j.func_addr)
-            && rec.graph.bind(py).borrow().local_count() == e.function_block_count
+            && let Ok(rec) = store.bind(py).shared()?.rec(j.func_addr)
+            && rec.graph.bind(py).shared()?.local_count() == e.function_block_count
         {
             let block_loc =
                 CodeLoc::new(block.addr, tmp_stmt_idx as i32, InsAddr::new(tmp_ins_addr));
@@ -490,9 +491,9 @@ impl Resolver for ConstantResolver {
         let block_loc = CodeLoc::new(block.addr, tmp_stmt_idx as i32, InsAddr::new(tmp_ins_addr));
         let var = Var::Tmp(next_tmp);
         let block_count = {
-            let st = store.bind(py).borrow();
+            let st = store.bind(py).shared()?;
             match st.rec(j.func_addr) {
-                Ok(rec) => rec.graph.bind(py).borrow().local_count(),
+                Ok(rec) => rec.graph.bind(py).shared()?.local_count(),
                 Err(_) => return Ok(Decision::Python("no_function")),
             }
         };

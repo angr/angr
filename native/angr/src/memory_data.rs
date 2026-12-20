@@ -16,6 +16,7 @@ use rustc_hash::FxHashMap;
 
 use crate::cfg_scan::{LoaderSnapshot, PRINTABLE, Snapshot};
 use crate::segmentlist::SegmentList;
+use crate::shared_borrow::SharedBorrow;
 
 /// Interned sorts; `MemoryDataSort` values in declaration order. Index 0 is `None` (`Unspecified`).
 pub const SORT_UNSPECIFIED: u16 = 0;
@@ -564,9 +565,12 @@ fn is_printable(c: u8) -> bool {
 }
 
 impl Guesser<'_, '_> {
-    fn seg_occupied_by(&self, addr: u64) -> Option<Option<String>> {
-        let seg = self.seg_list?.borrow();
-        seg.is_occupied(addr).then(|| seg.occupied_by_sort(addr))
+    fn seg_occupied_by(&self, addr: u64) -> PyResult<Option<Option<String>>> {
+        let Some(seg) = self.seg_list else {
+            return Ok(None);
+        };
+        let seg = seg.shared()?;
+        Ok(seg.is_occupied(addr).then(|| seg.occupied_by_sort(addr)))
     }
 
     /// `CFGModel._guess_data_type`
@@ -702,7 +706,7 @@ impl Guesser<'_, '_> {
         if self.has_xrefs
             && self.seg_list.is_some()
             && self
-                .seg_occupied_by(data_addr)
+                .seg_occupied_by(data_addr)?
                 .is_some_and(|s| s.as_deref() == Some("code"))
         {
             return Ok((Some(SORT_CODE_REFERENCE), Some(0), None));
@@ -712,7 +716,7 @@ impl Guesser<'_, '_> {
             let r: Option<(String, Option<i128>)> =
                 fallback.call1((data_addr, max_size))?.extract()?;
             if let Some((sort, size)) = r {
-                let sort = self.store.borrow_mut().inner.sorts.intern(Some(&sort));
+                let sort = self.store.shared_mut()?.inner.sorts.intern(Some(&sort));
                 return Ok((Some(sort), size, None));
             }
         }
@@ -772,12 +776,12 @@ pub fn tidy_data_references<'py>(
             k.sort_unstable();
             k
         }
-        None => store.borrow().inner.recs.keys().copied().collect(),
+        None => store.shared()?.inner.recs.keys().copied().collect(),
     };
 
     // max sizes
     for (i, &data_addr) in keys.iter().enumerate() {
-        if !store.borrow().inner.recs.contains_key(&data_addr) {
+        if !store.shared()?.inner.recs.contains_key(&data_addr) {
             return Err(missing(data_addr));
         }
         if in_exec(data_addr) {
@@ -825,7 +829,7 @@ pub fn tidy_data_references<'py>(
             None => 0,
         };
         store
-            .borrow_mut()
+            .shared_mut()?
             .inner
             .recs
             .get_mut(&data_addr)
@@ -851,7 +855,7 @@ pub fn tidy_data_references<'py>(
         };
         let next_key = keys.get(pos).copied();
 
-        let rec = store.borrow().rec(data_addr)?.clone();
+        let rec = store.shared()?.rec(data_addr)?.clone();
         if rec.sort == SORT_SEGMENT_BOUNDARY {
             continue;
         }
@@ -870,7 +874,7 @@ pub fn tidy_data_references<'py>(
         if let Some(data_type) = data_type {
             size = data_size;
             {
-                let mut s = store.borrow_mut();
+                let mut s = store.shared_mut()?;
                 let r = s.inner.recs.get_mut(&data_addr).expect("record exists");
                 r.size = data_size;
                 r.sort = data_type;
@@ -886,10 +890,10 @@ pub fn tidy_data_references<'py>(
             {
                 // _fill_memory_data_gap
                 let new_addr = to_u64(data_addr as i128 + sz)?;
-                let next_free_pos = seg.borrow().next_free_pos(new_addr);
+                let next_free_pos = seg.shared()?.next_free_pos(new_addr);
                 let mut gap_addr = new_addr;
                 let mut gap_max: i128 = max_size - sz;
-                let next_obj_addr = store.borrow().inner.next_addr(new_addr);
+                let next_obj_addr = store.shared()?.inner.next_addr(new_addr);
                 let mut fill = true;
                 if let Some(next_obj_addr) = next_obj_addr {
                     let next_free_pos = next_free_pos
@@ -911,7 +915,7 @@ pub fn tidy_data_references<'py>(
                             max_size: Some(gap_max),
                             ..MdRec::new(None, SORT_UNSPECIFIED)
                         };
-                        store.borrow_mut().inner.recs.insert(gap_addr, rec);
+                        store.shared_mut()?.inner.recs.insert(gap_addr, rec);
                         if let Some(copy_xrefs) = copy_xrefs {
                             copy_xrefs.call1((data_addr, gap_addr))?;
                         }
@@ -938,7 +942,7 @@ pub fn tidy_data_references<'py>(
 
                     let mut ptr_guess: Guess = (Some(SORT_UNKNOWN), Some(0), None);
                     if seg_list.is_some() {
-                        match g.seg_occupied_by(ptr) {
+                        match g.seg_occupied_by(ptr)? {
                             Some(sort) => {
                                 if matches!(sort.as_deref(), Some("code") | Some("pointer-array")) {
                                     continue;
@@ -946,7 +950,7 @@ pub fn tidy_data_references<'py>(
                             }
                             None => {
                                 let next_data_addr =
-                                    store.borrow().inner.next_addr(ptr.wrapping_add(1));
+                                    store.shared()?.inner.next_addr(ptr.wrapping_add(1));
                                 let max_data_size = match next_data_addr {
                                     None => 100,
                                     Some(n) => n as i128 - ptr as i128,
@@ -956,11 +960,11 @@ pub fn tidy_data_references<'py>(
                         }
                     }
 
-                    if store.borrow().inner.recs.contains_key(&ptr) {
+                    if store.shared()?.inner.recs.contains_key(&ptr) {
                         continue;
                     }
                     let (ptr_sort, ptr_size_v, ptr_content) = ptr_guess;
-                    store.borrow_mut().inner.recs.insert(
+                    store.shared_mut()?.inner.recs.insert(
                         ptr,
                         MdRec {
                             pointer_addr: Some(entry_addr),
@@ -971,8 +975,8 @@ pub fn tidy_data_references<'py>(
                     if let (Some(ps), Some(pz), Some(seg)) = (ptr_sort, ptr_size_v, seg_list)
                         && pz > 0
                     {
-                        let name = store.borrow().inner.sorts.name(ps).map(str::to_string);
-                        seg.borrow_mut().occupy(ptr, to_u64(pz)?, name);
+                        let name = store.shared()?.inner.sorts.name(ps).map(str::to_string);
+                        seg.shared_mut()?.occupy(ptr, to_u64(pz)?, name);
                     }
                     new_addrs.push(ptr);
                     if let Some(copy_xrefs) = copy_xrefs {
@@ -986,16 +990,18 @@ pub fn tidy_data_references<'py>(
             if let Some(max_size) = rec.max_size {
                 let mut max_data_size = max_size;
                 if let Some(seg) = seg_list
-                    && let Some(next_occupied) =
-                        seg.borrow()
-                            .next_pos_with_sort_not_in(data_addr, empty_sorts.clone(), None)
+                    && let Some(next_occupied) = seg.shared()?.next_pos_with_sort_not_in(
+                        data_addr,
+                        empty_sorts.clone(),
+                        None,
+                    )
                     && next_occupied > data_addr
                 {
                     max_data_size = max_data_size.min(next_occupied as i128 - data_addr as i128);
                 }
                 size = Some(max_data_size);
                 store
-                    .borrow_mut()
+                    .shared_mut()?
                     .inner
                     .recs
                     .get_mut(&data_addr)
@@ -1007,11 +1013,11 @@ pub fn tidy_data_references<'py>(
         if let (Some(seg), Some(sz)) = (seg_list, size)
             && sz > 0
         {
-            let s = store.borrow();
+            let s = store.shared()?;
             let sort = s.inner.recs.get(&data_addr).expect("record exists").sort;
             let name = s.inner.sorts.name(sort).map(str::to_string);
             drop(s);
-            seg.borrow_mut().occupy(data_addr, to_u64(sz)?, name);
+            seg.shared_mut()?.occupy(data_addr, to_u64(sz)?, name);
         }
     }
 
@@ -1044,7 +1050,10 @@ pub fn guess_data_type<'py>(
         ptr_size: snap_arc.arch.bytes,
     };
     let (sort, size, content) = g.guess(data_addr, max_size, guess_fallback)?;
-    let sort = sort.and_then(|s| store.borrow_mut().sort_obj(py, s));
+    let sort = match sort {
+        Some(s) => store.shared_mut()?.sort_obj(py, s),
+        None => None,
+    };
     Ok((sort, size, content.map(|c| PyBytes::new(py, &c))))
 }
 

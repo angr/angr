@@ -18,6 +18,7 @@ use super::symex::{Arena, BinOp, ConvKind, Id, Node, PathState, Step, SymArch};
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver};
 use crate::cfg_scan::Snapshot;
 use crate::function_graph::FunctionGraph;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};
 use crate::vexlift::{IJK_BORING, IJK_CALL, IJK_NODECODE, IJK_RET, VEX_IRSB_MAX_SIZE};
 
@@ -731,7 +732,7 @@ impl JumpTableResolver {
         if self.not_thunks.contains(&addr) {
             return Ok(false);
         }
-        let st = store.bind(py).borrow();
+        let st = store.bind(py).shared()?;
         let is = st.contains(addr)
             && match st.info_get(py, addr, "get_pc")? {
                 Some(v) => v.bind(py).extract::<String>().is_ok_and(|s| s == "ebx"),
@@ -775,11 +776,11 @@ impl JumpTableResolver {
             return Ok(None);
         };
         let blocks: Vec<(u64, u32)> = {
-            let st = store.bind(py).borrow();
+            let st = store.bind(py).shared()?;
             let Ok(rec) = st.rec(func) else {
                 return Ok(None);
             };
-            let g = rec.graph.bind(py).borrow();
+            let g = rec.graph.bind(py).shared()?;
             g.local_addrs()
                 .into_iter()
                 .filter_map(|a| g.block_size(a).map(|s| (a, s)))
@@ -1733,11 +1734,11 @@ impl JumpTableResolver {
             return decline("no_store");
         };
         let (block_count, has_preds, shape_missing) = {
-            let st = store.bind(py).borrow();
+            let st = store.bind(py).shared()?;
             let Ok(rec) = st.rec(j.func_addr) else {
                 return decline("no_function");
             };
-            let g = rec.graph.bind(py).borrow();
+            let g = rec.graph.bind(py).shared()?;
             let Some(fnode) = g.block_node_at(j.addr) else {
                 return decline("no_fnode");
             };
@@ -1753,7 +1754,7 @@ impl JumpTableResolver {
         };
         let entries = Self::entries(py, cx, node)?;
         let gp = if self.is_mips {
-            let st = store.bind(py).borrow();
+            let st = store.bind(py).shared()?;
             let value = st.info_get(py, j.func_addr, "gp")?;
             let Some(gp) = value.and_then(|v| v.bind(py).extract::<u64>().ok()) else {
                 return decline("mips_no_gp");

@@ -18,6 +18,7 @@ use crate::ailment::vex_ffi::{
 };
 use crate::function_graph::NodeKind;
 use crate::recovery_functions::RecoveryFunctions;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, ExprId, IrConst, Stmt, VexIrsb, op_name};
 use crate::vexlift::jumpkind_name;
 
@@ -621,7 +622,7 @@ pub fn run_fcp(
     let callee_cc = callee_cc.bind(py);
     // read everything the walk needs from the function graph first; no borrow is held across Python calls
     let (bp_as_gpr, nodes, order) = {
-        let st = store.bind(py).borrow();
+        let st = store.bind(py).shared()?;
         let Ok(rec) = st.rec(req.func_addr) else {
             return Ok(Err("no_function"));
         };
@@ -629,7 +630,7 @@ pub fn run_fcp(
             Some(v) => v.bind(py).is_truthy()?,
             None => false,
         };
-        let g = rec.graph.bind(py).borrow();
+        let g = rec.graph.bind(py).shared()?;
         let Some(start) = g.get_startpoint() else {
             return Ok(Err("no_startpoint"));
         };

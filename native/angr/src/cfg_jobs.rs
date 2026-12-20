@@ -28,6 +28,7 @@ use crate::cfg_mirror::HookMirror;
 use crate::cfg_scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
+use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{IJK_INVALID, JUMPKIND_NAMES};
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1793,7 +1794,7 @@ impl ScanState {
             return Ok(None);
         }
         let finished = accounting.finished();
-        let store = ctx.store.bind(py).borrow();
+        let store = ctx.store.bind(py).shared()?;
         let mut candidates = Vec::new();
         let mut newly_completed = Vec::new();
         for &f in &finished {
@@ -1804,7 +1805,7 @@ impl ScanState {
                 {
                     graph.shrink();
                 }
-                if completed_candidate(py, &store, snap, f, filter) {
+                if completed_candidate(py, &store, snap, f, filter)? {
                     candidates.push(f);
                 }
             }
@@ -1830,7 +1831,7 @@ impl ScanState {
         let store = ctx.store.bind(py);
         let returning_of = |addr: u64| -> PyResult<Option<Option<bool>>> {
             let Some(functions) = &functions else {
-                return Ok(store.borrow().funcs.get(&addr).map(|r| r.returning));
+                return Ok(store.shared()?.funcs.get(&addr).map(|r| r.returning));
             };
             let f = functions.call_method1(intern!(py, "function"), (addr,))?;
             if f.is_none() {
@@ -2688,16 +2689,26 @@ fn completed_candidate(
     snap: &Snapshot,
     addr: u64,
     filter: u8,
-) -> bool {
+) -> PyResult<bool> {
     let Ok(rec) = store.rec(addr) else {
-        return false;
+        return Ok(false);
     };
-    let g = rec.graph.bind(py).borrow();
+    let g = rec.graph.bind(py).shared()?;
+    Ok(completed_candidate_of(rec, &g, snap, addr, filter))
+}
+
+fn completed_candidate_of(
+    rec: &crate::recovery_functions::FuncRecord,
+    g: &FunctionGraph,
+    snap: &Snapshot,
+    addr: u64,
+    filter: u8,
+) -> bool {
     match filter {
         1 => match g.local_count() {
             3 | 4 => true,
             // _guard_xfg_dispatch_icall: `jmp rax` or `jmp [rip+disp]` (always FF 25 in 64-bit mode)
-            1 | 2 if !rec.is_simprocedure => match head_block_bytes(&g, snap, addr) {
+            1 | 2 if !rec.is_simprocedure => match head_block_bytes(g, snap, addr) {
                 None => true,
                 Some(b) => b == b"\xff\xe0" || b.windows(2).any(|w| w == b"\xff\x25"),
             },
@@ -2707,7 +2718,7 @@ fn completed_candidate(
             if g.local_count() == 4 {
                 return true;
             }
-            match head_block_bytes(&g, snap, addr) {
+            match head_block_bytes(g, snap, addr) {
                 None => true,
                 Some(b) => {
                     (b.len() >= 34 && b[..23] == EH_PROLOG3_PREFIX[..])

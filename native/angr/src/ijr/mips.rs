@@ -6,6 +6,7 @@ use super::blade::{BladeParams, DEFAULT_STATEMENT, blade};
 use super::cx::IrSpec;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
 use crate::ailment::vex_ffi::JumpKind;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, Stmt, VexIrsb};
 use crate::vexlift::{LiftOptions, VEX_IRSB_MAX_SIZE, VEX_MAX_INSTRUCTIONS, jumpkind};
 
@@ -222,7 +223,7 @@ impl Resolver for MipsElfFastResolver {
             return Ok(Decision::Python("no_store"));
         };
         let gp: Option<u64> = {
-            let st = store.bind(py).borrow();
+            let st = store.bind(py).shared()?;
             if !st.contains(j.func_addr) {
                 return Ok(Decision::Python("no_function"));
             }

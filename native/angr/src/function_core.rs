@@ -24,6 +24,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::function_graph::FunctionGraph;
 use crate::recovery_functions::RecoveryFunctions;
+use crate::shared_borrow::SharedBorrow;
 
 #[pyclass(subclass, module = "angr.rustylib.function_core")]
 pub struct FunctionCore {
@@ -232,7 +233,7 @@ impl FunctionCore {
     fn get_graph(slf: &Bound<'_, Self>) -> PyResult<Option<Py<FunctionGraph>>> {
         let py = slf.py();
         let graph = slf
-            .borrow()
+            .shared()?
             .graph_or_meta_only()
             .map(|g| g.map(|g| g.clone_ref(py)));
         graph.map_err(|e| e.into_pyerr(py))
@@ -241,7 +242,7 @@ impl FunctionCore {
     #[setter(_graph)]
     fn set_graph(slf: &Bound<'_, Self>, graph: Option<Py<FunctionGraph>>) -> PyResult<()> {
         let old = {
-            let mut core = slf.borrow_mut();
+            let mut core = slf.shared_mut()?;
             match core.graph_or_meta_only() {
                 Ok(_) => Ok(std::mem::replace(&mut core.graph, graph)),
                 Err(e) => Err(e),
@@ -267,14 +268,14 @@ impl FunctionCore {
             Ok(l) => l.clone(),
             Err(_) => PyList::new(names.py(), names.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
         };
-        let old = slf.borrow_mut().previous_names.replace(list.unbind());
+        let old = slf.shared_mut()?.previous_names.replace(list.unbind());
         drop(old);
         Ok(())
     }
 
     /// Records `name` as a previous name unless it already is one.
     fn _add_previous_name(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
-        let list = slf.borrow_mut().previous_names(slf.py());
+        let list = slf.shared_mut()?.previous_names(slf.py());
         // comparing runs Python code, so the function is not borrowed here
         if !list.contains(name)? {
             list.append(name)?;
@@ -370,7 +371,7 @@ impl FunctionCore {
         // Building the dict may run Python code, so the fields are copied first and the function is not
         // borrowed afterwards.
         let state = {
-            let mut core = slf.borrow_mut();
+            let mut core = slf.shared_mut()?;
             match core.graph_or_meta_only() {
                 Ok(graph) => {
                     let graph = graph.map(|g| g.clone_ref(py));

@@ -12,6 +12,7 @@ use crate::cfg_jobs::{
     FuncEdge, JobRec, ScanState, SrcNode, cpython_set_order, jk_intern, py_hash_u64,
 };
 use crate::cfg_scan::LoaderSnapshot;
+use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name};
 
 enum Entry {
@@ -649,7 +650,7 @@ impl ResolverChain {
         for idx in cpython_set_order(&hashes) {
             let t = uniq[idx];
             let in_functions = match &store {
-                Some(s) => s.bind(py).borrow().contains(t),
+                Some(s) => s.bind(py).shared()?.contains(t),
                 None => functions.contains(t)?,
             };
             let to_outside = is_call
