@@ -114,7 +114,7 @@ def _node_key(node: CodeNode) -> tuple[NodeKind, int, int, bool]:
 _UNSET = object()
 
 # Slots that were public attributes before they became properties
-_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca")
+_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca", "sp_delta")
 
 
 def _node_delta(node: CodeNode) -> int:
@@ -273,6 +273,7 @@ class Function(Serializable):
         "_prototypes_resolved",
         "_ran_cca",
         "_returning",
+        "_sp_delta",
         "_transition_graph",
         "addr",
         "bp_on_stack",
@@ -281,7 +282,6 @@ class Function(Serializable):
         "previous_names",
         "read_only",
         "retaddr_on_stack",
-        "sp_delta",
         "tags",
     )
 
@@ -448,7 +448,7 @@ class Function(Serializable):
         # These properties are set by VariableManager
         self.bp_on_stack = False
         self.retaddr_on_stack = False
-        self.sp_delta = 0
+        self._sp_delta = 0
         # Calling convention
         self._calling_convention = calling_convention
         # Function prototypes, keyed by decompilation flavor. The default-flavor entry always exists; other
@@ -555,6 +555,19 @@ class Function(Serializable):
         if self.read_only:
             self._check_writable()
         self._ran_cca = v
+        self.mark_dirty()
+
+    @property
+    def sp_delta(self) -> int:
+        return self._sp_delta
+
+    @sp_delta.setter
+    def sp_delta(self, v: int) -> None:
+        if v == self._sp_delta:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._sp_delta = v
         self.mark_dirty()
 
     def _meta_only_error(self) -> AngrMetaOnlyFunctionError:
@@ -2898,7 +2911,7 @@ class Function(Serializable):
         func.binary_name = self.binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         func._calling_convention = self.calling_convention
         func._prototypes = {flavor: self._resolved_prototype(flavor) for flavor in self._prototypes}
         func._prototype_sources = dict(self._prototype_sources)
@@ -2940,7 +2953,7 @@ class Function(Serializable):
         func._binary_name = self._binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         func._prototypes = dict(self._prototypes)
         func._prototype_sources = dict(self._prototype_sources)
         func._prototypes_resolved = set(self._prototypes_resolved)

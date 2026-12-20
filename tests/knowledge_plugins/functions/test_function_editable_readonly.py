@@ -115,6 +115,18 @@ class TestEditableAndReadOnlyFunctions(unittest.TestCase):
         del self.fm[addrs[1]]
         assert [func.addr for func in values] == addrs[2:]
 
+    def test_sp_delta_is_saved(self):
+        main = self.fm["main"]
+        addr = main.addr
+        self.func_map.evict_all_cached()
+        main.sp_delta = -8
+        assert self.func_map.is_cached(addr)
+        del main
+        self.func_map.evict_all_cached()
+        assert self.fm.get_by_addr(addr).sp_delta == -8
+        with self.assertRaises(AngrReadOnlyFunctionError):
+            self.fm.get_by_addr(addr, read_only=True).sp_delta = 0
+
     def test_function_that_fails_to_serialize_stays_cached(self):
         main = self.fm["main"]
         addr = main.addr

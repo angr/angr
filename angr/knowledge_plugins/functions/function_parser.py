@@ -120,6 +120,7 @@ class FunctionParser:
             flavored.prototype_source = function.prototype_sources[flavor].value
         obj.info = function.info.to_json().encode("utf-8") if function.info else b""
         obj.ran_cca = function.ran_cca
+        obj.sp_delta = function.sp_delta
         obj.previous_names.extend(function.previous_names)
 
         # signature matched?
@@ -235,6 +236,7 @@ class FunctionParser:
                         function_manager.add_key_func_addr(key[3:], cmsg.ea)
         obj._is_default_name = cmsg.is_default_name
         obj._ran_cca = cmsg.ran_cca
+        obj._sp_delta = cmsg.sp_delta
         obj.previous_names = list(cmsg.previous_names)
 
         # signature matched?

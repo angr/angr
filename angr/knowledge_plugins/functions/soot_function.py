@@ -100,7 +100,7 @@ class SootFunction(Function):
         self.bp_on_stack = False
         self.retaddr_on_stack = False
 
-        self.sp_delta = 0
+        self._sp_delta = 0
 
         # Calling convention
         self._calling_convention = None
@@ -695,7 +695,7 @@ class SootFunction(Function):
         func.binary_name = self.binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         func._calling_convention = self._calling_convention
         func._prototypes = dict(self._prototypes)
         func._prototype_sources = dict(self._prototype_sources)
