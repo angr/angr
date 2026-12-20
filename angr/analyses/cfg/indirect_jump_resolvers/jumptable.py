@@ -2201,6 +2201,10 @@ class JumpTableResolver(IndirectJumpResolver):
 
         state = all_states[0]  # Just take the first state
         self._cached_memread_addrs.clear()  # clear the cache to save some memory (and avoid confusion when debugging)
+        count_width = state.globals.get(BitCountHook.UNBOUNDED_COUNT_WIDTH, None)
+        if count_width is not None:
+            # A bit count in the block of the jump is executed on this state, so we copy the width to `r` for the caller
+            r.globals[BitCountHook.UNBOUNDED_COUNT_WIDTH] = count_width
 
         # Parse the memory load statement and get the memory address of where the jump table is stored
         jumptable_addr = self._parse_load_statement(load_stmt, state)
