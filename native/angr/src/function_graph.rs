@@ -882,6 +882,16 @@ impl FunctionGraph {
     }
 
     /// Every edge, in networkx iteration order.
+    fn edge_dicts<'py>(
+        py: Python<'py>,
+        edges: Vec<(u32, u32, Edge)>,
+    ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
+        edges
+            .into_iter()
+            .map(|(u, v, e)| Ok((u, v, e.to_dict(py)?)))
+            .collect()
+    }
+
     fn all_edges(&self) -> impl Iterator<Item = &EdgeSlot> + '_ {
         self.graph_nodes().flat_map(move |u| self.outs(u))
     }
@@ -1282,14 +1292,13 @@ impl FunctionGraph {
 
     /// The edge-data dict of an edge, or None.
     pub fn edge_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         src: u32,
         dst: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.slot(src, dst)
-            .map(|e| e.edge().to_dict(py))
-            .transpose()
+        // Building a dict may run Python code, so the graph is not borrowed then
+        let edge = slf.borrow().slot(src, dst).map(|e| e.edge());
+        edge.map(|e| e.to_dict(slf.py())).transpose()
     }
 
     pub fn set_edge_confirmed(&mut self, src: u32, dst: u32, confirmed: bool) -> PyResult<()> {
@@ -1329,23 +1338,27 @@ impl FunctionGraph {
 
     /// `(src, dst, data)` triples in networkx iteration order.
     pub fn edges_with_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.all_edges()
-            .map(|e| Ok((e.src, e.dst, e.edge().to_dict(py)?)))
-            .collect()
+        let edges: Vec<(u32, u32, Edge)> = slf
+            .borrow()
+            .all_edges()
+            .map(|e| (e.src, e.dst, e.edge()))
+            .collect();
+        Self::edge_dicts(slf.py(), edges)
     }
 
     /// Edges of the local (intra-function) view, with data.
     pub fn local_edges_with_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.all_edges()
+        let edges: Vec<(u32, u32, Edge)> = slf
+            .borrow()
+            .all_edges()
             .filter(|e| e.is_local())
-            .map(|e| Ok((e.src, e.dst, e.edge().to_dict(py)?)))
-            .collect()
+            .map(|e| (e.src, e.dst, e.edge()))
+            .collect();
+        Self::edge_dicts(slf.py(), edges)
     }
 
     /// `(src, dst)` pairs of the edges of the local (intra-function) view.
@@ -1506,14 +1519,20 @@ impl FunctionGraph {
 
     /// `(dst, data)` of the local out-edges, in `Function.graph.out_edges(node, data=True)` order.
     pub fn local_out_edges_with_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         idx: u32,
     ) -> PyResult<Vec<(u32, Bound<'py, PyDict>)>> {
-        self.node_ref(idx)?;
-        self.outs(idx)
-            .filter(|e| e.is_local())
-            .map(|e| Ok((e.dst, e.edge().to_dict(py)?)))
+        let edges: Vec<(u32, Edge)> = {
+            let g = slf.borrow();
+            g.node_ref(idx)?;
+            g.outs(idx)
+                .filter(|e| e.is_local())
+                .map(|e| (e.dst, e.edge()))
+                .collect()
+        };
+        edges
+            .into_iter()
+            .map(|(dst, e)| Ok((dst, e.to_dict(slf.py())?)))
             .collect()
     }
 
@@ -1929,6 +1948,21 @@ pub fn function_graph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SiteKind>()?;
     m.add_class::<EndpointKind>()?;
     m.add_class::<FunctionGraph>()?;
+    // PyO3 releases the GIL when it creates an interned string. Create the keys of the edge dicts now, so that
+    // no method does it later.
+    Edge {
+        kind: EdgeKind::Transition,
+        present: PRESENT_TYPE
+            | PRESENT_OUTSIDE
+            | PRESENT_INS_ADDR
+            | PRESENT_STMT_IDX
+            | PRESENT_CONFIRMED,
+        outside: false,
+        ins_addr: None,
+        stmt_idx: None,
+        confirmed: false,
+    }
+    .to_dict(m.py())?;
     m.add("PRESENT_TYPE", PRESENT_TYPE)?;
     m.add("PRESENT_OUTSIDE", PRESENT_OUTSIDE)?;
     m.add("PRESENT_INS_ADDR", PRESENT_INS_ADDR)?;
