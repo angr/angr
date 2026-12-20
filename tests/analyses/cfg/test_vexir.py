@@ -18,7 +18,7 @@ from pyvex.enums import get_int_from_enum
 from pyvex.lifting.libvex import _libvex_lock
 
 import angr
-from angr.rustylib.vexlift import VexLifter
+from angr.rustylib.vexlift import VexLifter, register_readonly_region
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -232,6 +232,10 @@ class TestVexIr(unittest.TestCase):
         assert lifter.load(0x1001, 3) == b"\x90" * 3
         assert lifter.load(0x1001, 16) is None
         assert lifter.load(0x1001, 2**64 - 1) is None
+
+    def test_readonly_region_larger_than_its_content(self):
+        with self.assertRaises(ValueError):
+            register_readonly_region(0x1000, 17, b"\x00" * 16)
 
 
 if __name__ == "__main__":

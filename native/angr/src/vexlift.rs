@@ -1344,6 +1344,9 @@ fn register_readonly_region(
             "content must be a contiguous bytes-like buffer",
         ));
     }
+    if size > buf.len_bytes() as u64 {
+        return Err(PyValueError::new_err("size is larger than content"));
+    }
     let ok = unsafe { f(start, size, buf.buf_ptr() as *const u8) } != 0;
     RO_REGION_BUFFERS.lock().unwrap().push(buf);
     Ok(ok)
