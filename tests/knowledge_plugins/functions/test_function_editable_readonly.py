@@ -105,6 +105,14 @@ class TestEditableAndReadOnlyFunctions(unittest.TestCase):
         assert copy.name == name and cached_meta.name == name
         assert self.fm.get_by_addr(addr, read_only=True).name == "renamed"
 
+    def test_iteration_skips_removed_functions(self):
+        addrs = list(self.fm)
+        values = self.fm.values()
+        first = next(values)
+        assert first.addr == addrs[0]
+        del self.fm[addrs[1]]
+        assert [func.addr for func in values] == addrs[2:]
+
 
 if __name__ == "__main__":
     unittest.main()
