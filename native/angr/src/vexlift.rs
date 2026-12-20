@@ -1044,6 +1044,24 @@ pub(crate) unsafe fn mips32_gp_scan(
 // Python API
 // ---------------------------------------------------------------------------
 
+/// Holds pyvex's `_libvex_lock` and releases it when dropped.
+struct LibvexLock<'a, 'py>(&'a Bound<'py, PyAny>);
+
+impl<'a, 'py> LibvexLock<'a, 'py> {
+    fn acquire(lock: &'a Bound<'py, PyAny>) -> PyResult<Self> {
+        lock.call_method0("acquire")?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for LibvexLock<'_, '_> {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.call_method0("release") {
+            e.write_unraisable(self.0.py(), Some(self.0));
+        }
+    }
+}
+
 /// Lifts CFGFast's main-scan blocks straight from the loader backers into [`LiftSummary`] objects.
 #[pyclass(name = "VexLifter", module = "angr.rustylib.vexlift")]
 pub struct VexLifter {
@@ -1122,10 +1140,10 @@ impl VexLifter {
     ) -> PyResult<Option<(LiftSummary, Option<Bound<'py, PyBytes>>)>> {
         let opts = LiftOptions::cfgfast_main(const_prop);
         let regs = initial_regs.unwrap_or_default();
-        let lock = self.lock.bind(py);
-        lock.call_method0("acquire")?;
-        let result = self.core.lift_block(addr, max_size, &regs, &opts);
-        lock.call_method0("release")?;
+        let result = {
+            let _lock = LibvexLock::acquire(self.lock.bind(py))?;
+            self.core.lift_block(addr, max_size, &regs, &opts)
+        };
         match result {
             Ok(summary) => {
                 self.last_fallback = None;
@@ -1156,12 +1174,11 @@ impl VexLifter {
             cross_insn_opt: false,
             max_inst: VEX_MAX_INSTRUCTIONS,
         };
-        let lock = self.lock.bind(py);
-        lock.call_method0("acquire")?;
-        let result = self
-            .core
-            .lift_block(addr, VEX_IRSB_MAX_SIZE as i64, &[], &opts);
-        lock.call_method0("release")?;
+        let result = {
+            let _lock = LibvexLock::acquire(self.lock.bind(py))?;
+            self.core
+                .lift_block(addr, VEX_IRSB_MAX_SIZE as i64, &[], &opts)
+        };
         match result {
             Ok(summary) => {
                 self.last_fallback = None;
@@ -1208,10 +1225,10 @@ impl VexLifter {
                     .as_ref()
                     .is_some_and(|s| s.contains(a).unwrap_or(false))
         };
-        let lock = self.lock.bind(py);
-        lock.call_method0("acquire")?;
-        let result = self.core.lift_ir(addr, max_size, &[], &opts, &mut is_stop);
-        lock.call_method0("release")?;
+        let result = {
+            let _lock = LibvexLock::acquire(self.lock.bind(py))?;
+            self.core.lift_ir(addr, max_size, &[], &opts, &mut is_stop)
+        };
         match result {
             Ok(ir) => {
                 self.last_fallback = None;
@@ -1253,12 +1270,11 @@ impl VexLifter {
                 false
             }
         };
-        let lock = self.lock.bind(py);
-        lock.call_method0("acquire")?;
-        let result = self
-            .core
-            .lift_ir(addr, VEX_IRSB_MAX_SIZE as i64, &[], &opts, &mut is_stop);
-        lock.call_method0("release")?;
+        let result = {
+            let _lock = LibvexLock::acquire(self.lock.bind(py))?;
+            self.core
+                .lift_ir(addr, VEX_IRSB_MAX_SIZE as i64, &[], &opts, &mut is_stop)
+        };
         if let Some(e) = hook_error {
             return Err(e);
         }
