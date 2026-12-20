@@ -1333,14 +1333,18 @@ class TestCfgfast(unittest.TestCase):
         assert sorted(cfg.graph.node_keys) == [(0, 8), (3, 2)]
 
     def test_force_scan_does_not_guess_thumb_in_arm_only_code(self):
-        # The function has three instructions, which are push {r4, lr}, mov r0, #0 and pop {r4, pc}
-        func = bytes.fromhex("10402de90000a0e31080bde8")
-        # A word between the two functions that does not decode in ARM mode and is `bx lr` in THUMB mode
-        proj = self._blob_project(func + bytes.fromhex("7047ffff") + func, arch="ARMEL")
+        # No block reachable from the function symbols of this binary is a THUMB block
+        proj = angr.Project(os.path.join(test_location, "armel", "dbus-cleanup-sockets_stripped"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=True)
+        assert not any(addr & 1 for addr, _ in cfg.graph.node_keys)
 
-        assert sorted(cfg.graph.node_keys) == [(0x0, 12), (0x10, 12)]
-        assert sorted(cfg.kb.functions) == [0x0, 0x10]
+    def test_force_scan_guesses_thumb_without_function_symbols(self):
+        # THUMB code without symbols at an even entry point
+        proj = angr.Project(
+            os.path.join(test_location, "armel", "arm_thumb_filter_jump_successors"), auto_load_libs=False
+        )
+        cfg = proj.analyses.CFGFast(normalize=True)
+        assert sum(addr & 1 for addr, _ in cfg.graph.node_keys) == 9
 
 
 if __name__ == "__main__":

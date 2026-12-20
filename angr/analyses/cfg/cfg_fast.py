@@ -2818,11 +2818,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         Find the decoding mode that the force scan of an ARM binary should not guess.
 
         :return: The ARMDecodingMode that no block reachable from the entry point and the function symbols uses. None
-                 if both decoding modes are used or if fewer than half of the blocks are reachable.
+                 if both decoding modes are used, if fewer than half of the blocks are reachable, or if no function
+                 symbol has a block. The decoding mode of the entry point alone is a guess.
         """
         graph = self.graph
-        roots = {self.project.entry, *self._function_addresses_from_symbols}
-        stack = [node for root in roots for node in self.model.get_all_nodes(root)]
+        stack = [node for addr in self._function_addresses_from_symbols for node in self.model.get_all_nodes(addr)]
+        if not stack:
+            return None
+        stack.extend(self.model.get_all_nodes(self.project.entry))
         seen: set[tuple[int, int]] = set()
         counts = [0, 0]
         while stack:
