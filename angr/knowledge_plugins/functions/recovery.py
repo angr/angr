@@ -585,12 +585,11 @@ class RecoveryFunctionMap:
         return self._manager._store.addrs()
 
     def values(self) -> Generator[RecoveryFunction]:
-        for addr in self._manager._store.addrs():
-            yield self._manager._get_or_create(addr)
+        for _, func in self._manager._views_of_existing():
+            yield func
 
     def items(self) -> Generator[tuple[int, RecoveryFunction]]:
-        for addr in self._manager._store.addrs():
-            yield addr, self._manager._get_or_create(addr)
+        return self._manager._views_of_existing()
 
     def irange(self, minimum=None, maximum=None, inclusive=(True, True), reverse=False) -> Iterator[int]:
         bounds = clamp_irange(minimum, maximum, (inclusive[0], inclusive[1]))
@@ -746,9 +745,28 @@ class RecoveryFunctionManager(FunctionManager[int]):
     def _view(self, addr) -> RecoveryFunction | None:
         view = self._views.get(addr)
         if view is None and self.contains_addr(addr):
-            view = RecoveryFunction._attach(self, addr)
-            self._views[addr] = view
+            # Another thread may remove the function while we create the view
+            try:
+                view = RecoveryFunction._attach(self, addr)
+                self._views[addr] = view
+                current = self._store.graph(addr) is view._graph
+            except KeyError:
+                current = False
+            if not current:
+                if view is not None and self._views.get(addr) is view:
+                    del self._views[addr]
+                return None
         return view
+
+    def _views_of_existing(self) -> Generator[tuple[int, RecoveryFunction]]:
+        """
+        Iterate over the addresses and the views of all functions. We skip the functions that are removed during the
+        iteration.
+        """
+        for addr in self._store.addrs():
+            view = self._view(addr)
+            if view is not None:
+                yield addr, view
 
     def _get_or_create(self, addr: int) -> RecoveryFunction:
         view = self._view(addr)
@@ -783,9 +801,9 @@ class RecoveryFunctionManager(FunctionManager[int]):
         return store.is_simprocedure(addr)
 
     def _func_size_info(self, addr: int) -> tuple[int, int] | None:
-        if not self.contains_addr(addr):
+        func = self._view(addr)
+        if func is None:
             return None
-        func = self._get_or_create(addr)
         return func.size, func.cyclomatic_complexity
 
     def _function_added(self, func: Function):
@@ -893,9 +911,11 @@ class RecoveryFunctionManager(FunctionManager[int]):
             raise TypeError("FunctionManager.__delitem__ only accepts int addresses")
         if addr_overflow(k):
             return
-        self._views.pop(k, None)
         previous_names = self._store.previous_names(k) if self._store.contains(k) else []
         self._store.remove(k)
+        # We must drop the view after removing the function from the store. `_view()` checks the store after it
+        # caches a view.
+        self._views.pop(k, None)
         self._index.function_removed(k, previous_names)
 
     def __len__(self):
@@ -905,12 +925,11 @@ class RecoveryFunctionManager(FunctionManager[int]):
         yield from self._store.addrs()
 
     def items(self, /, meta_only: bool = False) -> Generator[tuple[int, Function]]:  # type: ignore
-        for addr in self._store.addrs():
-            yield addr, self._get_or_create(addr)
+        return self._views_of_existing()
 
     def values(self, /, meta_only: bool = False) -> Generator[Function]:  # type: ignore
-        for addr in self._store.addrs():
-            yield self._get_or_create(addr)
+        for _, func in self._views_of_existing():
+            yield func
 
     def get_by_addr(self, addr, meta_only: bool = False) -> Function:
         view = self._view(addr)
