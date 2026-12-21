@@ -2581,52 +2581,14 @@ impl AilExpression {
 // ---------------------------------------------------------------------------
 
 #[pyclass(name = "Expression", module = "angr.rustylib.ailment")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expression {
     pub expr: AilExpression,
-    /// Cached Python int holding the variant tag, materialized once
-    /// at construction so ``Expression.pykind`` reads are a single
-    /// ``clone_ref`` (refcount bump) rather than a fresh PyObject
-    /// allocation per access.
-    pykind: Py<pyo3::types::PyAny>,
-}
-
-impl Clone for Expression {
-    fn clone(&self) -> Self {
-        Python::attach(|py| Self {
-            expr: self.expr.clone(),
-            pykind: self.pykind.clone_ref(py),
-        })
-    }
-}
-
-/// Interned ``Py<int>`` objects for every ``ExpressionKind`` value.
-/// Built lazily on first ``Expression::wrap`` (which is always called
-/// under the GIL via PyO3); per-instance construction is then a
-/// single array index + ``clone_ref`` instead of an ``into_pyobject`` +
-/// boundary trip. CPython interns small ints anyway, but PyO3
-/// still pays the boundary on every call -- skipping that recovers
-/// the ~50-75 ms construction tax seen in the per-instance
-/// ``Py<int>`` cache.
-static EXPR_PYKINDS: pyo3::sync::PyOnceLock<[Py<pyo3::types::PyAny>; 28]> =
-    pyo3::sync::PyOnceLock::new();
-
-fn expr_pykind_for(py: Python<'_>, kind: ExpressionKind) -> Py<pyo3::types::PyAny> {
-    use pyo3::IntoPyObjectExt;
-    let arr = EXPR_PYKINDS.get_or_init(py, || {
-        std::array::from_fn(|i| {
-            (i as u8)
-                .into_py_any(py)
-                .expect("u8 -> Py<int> cannot fail")
-        })
-    });
-    arr[kind as usize].clone_ref(py)
 }
 
 impl Expression {
     pub fn wrap(expr: AilExpression) -> Self {
-        let pykind = Python::attach(|py| expr_pykind_for(py, expr.kind()));
-        Self { expr, pykind }
+        Self { expr }
     }
 }
 
@@ -3353,13 +3315,6 @@ impl Expression {
     #[getter]
     fn kind_name(&self) -> &'static str {
         self.expr.kind().as_str()
-    }
-
-    /// Cached ``Py<int>`` form of the kind tag. Pre-materialized at
-    /// construction; access is a single ``clone_ref``.
-    #[getter]
-    fn pykind(&self, py: Python<'_>) -> Py<pyo3::types::PyAny> {
-        self.pykind.clone_ref(py)
     }
 
     fn clear_hash(&mut self) {
