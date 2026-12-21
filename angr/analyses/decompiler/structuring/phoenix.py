@@ -1281,6 +1281,16 @@ class PhoenixStructurer(StructurerBase):
                 # inside another loop
                 _, _, cont_block = self._find_node_going_to_dst(src, continue_node, enter_loops=False)
                 if cont_block is None:
+                    src_succs = list(fullgraph.successors(src))
+                    if src.addr not in self.jump_tables and len(src_succs) == 1 and src_succs[0] is continue_node:
+                        # src has no jump left to rewrite because it falls off its end into continue_node, its only
+                        # successor. removing the edge alone would let that path run into whatever follows src in the
+                        # loop body (such as the next case of a switch), so end src with an explicit continue.
+                        self._region.detach_edge(src, continue_node)
+                        new_src = SequenceNode(src.addr, nodes=[src, ContinueNode(src.addr, continue_node.addr)])
+                        replacements[src] = new_src
+                        self.replace_nodes_both(src, new_src)
+                        continue
                     # cont_block is not found. but it's ok. one possibility is that src is a jump table head with one
                     # case being the loop head. in such cases, we can just remove the edge.
                     if src.addr not in self.jump_tables:
@@ -1518,6 +1528,9 @@ class PhoenixStructurer(StructurerBase):
                     # there is an out-going edge from the loop tail
                     # virtualize all other edges
                     continue_node = head_pred
+                    # a continue goes to the loop condition and skips any code that head_pred runs before it, so an
+                    # edge to head_pred is a continue only when no such code stays in the loop body
+                    head_pred_is_condition = self._dowhile_latch_folds_into_condition(head_pred)
                     loop_body = PhoenixStructurer._refine_cyclic_determine_loop_body(
                         graph,
                         fullgraph,
@@ -1531,8 +1544,10 @@ class PhoenixStructurer(StructurerBase):
                         if node is head_pred:
                             continue
                         succs = list(fullgraph.successors(node))
-                        if head_pred in succs and not self._is_switch_cases_address_loaded_from_memory_head_or_jumpnode(
-                            fullgraph, node
+                        if (
+                            head_pred_is_condition
+                            and head_pred in succs
+                            and not self._is_switch_cases_address_loaded_from_memory_head_or_jumpnode(fullgraph, node)
                         ):
                             # special case: if node is the header of a switch-case, then this is *not* a continue edge
                             continue_edges.append((node, head_pred))
@@ -4662,6 +4677,24 @@ class PhoenixStructurer(StructurerBase):
         if isinstance(node, (Block, MultiNode, SequenceNode)):
             return PhoenixStructurer._count_statements(node) == 1
         return False
+
+    def _dowhile_latch_folds_into_condition(self, latch: BaseNode) -> bool:
+        """
+        Whether a do-while loop that ends in latch keeps none of latch's statements in its body: latch has nothing but
+        its conditional jump and phi assignments, or _match_cyclic_dowhile moves its statements into the loop condition.
+        This mirrors the checks that _match_cyclic_dowhile makes on latch once its conditional jump is removed.
+
+        A continue that skips phi assignments skips nothing: the copies they need were inserted as ordinary statements
+        before structuring (GraphDephicationVVarMapping), and dephication deletes the phi assignments afterwards.
+        """
+        if not self._is_sequential_statement_block(latch):
+            return False
+        r = self._build_multistatementexpr_statements(latch)
+        if r is None:
+            return False
+        stmts, phi_stmts = r
+        # like the matcher, count the phi assignments towards the size limit
+        return not stmts or self._should_use_multistmtexprs(Block(latch.addr, 0, statements=stmts + phi_stmts))
 
     @staticmethod
     def _is_sequential_statement_block(node: BaseNode | Block) -> bool:

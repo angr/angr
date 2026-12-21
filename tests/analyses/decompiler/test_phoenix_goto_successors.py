@@ -265,6 +265,39 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         repeated = [i for i, line in enumerate(lines) if line.strip().startswith("goto ") and line == lines[i - 1]]
         assert not repeated
 
+    def test_tr_get_spec_stats_sum_goes_on_to_the_next_item(self):
+        # After adding an item's length to the total and checking it for overflow (0x401153), get_spec_stats goes on
+        # to the next list item at 0x401169 (mov rbp, [rbp+8]), the latch of the do-while loop over the list. Cyclic
+        # refinement takes the edge 0x401153 -> 0x401169 for a continue edge, but 0x401153 falls through to the latch
+        # and has no jump left to rewrite. The edge used to be removed with nothing in its place, so the sum in case 4
+        # ran into `default:`, which aborts.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "tr.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        func = proj.kb.functions["get_spec_stats"]
+
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+
+        lines = dec.codegen.text.splitlines()
+        errors = [i for i, line in enumerate(lines) if '"too many characters in set"' in line]
+        assert len(errors) == 1
+        # the overflow check is a one-armed if around the error; the path past it leaves the switch on the list item
+        check = max(i for i in range(errors[0]) if lines[i].lstrip().startswith("if ("))
+        indent = lines[check][: len(lines[check]) - len(lines[check].lstrip())]
+        assert lines[check + 1] == indent + "{"
+        close = lines.index(indent + "}", check + 2)
+        assert any(lines[i].lstrip().startswith("switch (") for i in range(check))
+        after = lines[close + 1]
+        assert after in (indent + "break;", indent + "continue;") or after.startswith(indent + "goto ")
+        if after == indent + "continue;":
+            # a continue goes straight to the loop condition, so the step to the next item must be in the condition
+            end = next(i for i in range(close, len(lines)) if lines[i].lstrip().startswith("} while ("))
+            assert lines[end - 1].strip() == "}"
+
 
 if __name__ == "__main__":
     unittest.main()
