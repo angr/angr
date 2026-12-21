@@ -1740,7 +1740,14 @@ class CFGBase(Analysis):
                     if data.get("jumpkind", None) == "Ijk_Call"
                 ]
                 for callsite_node in callsite_nodes:
-                    for _, dst, data in list(self.graph.out_edges(callsite_node, data=True)):
+                    out_edges = list(self.graph.out_edges(callsite_node, data=True))
+                    if any(
+                        data.get("jumpkind", None) == "Ijk_Call" and not tmp_functions.is_func_nonreturning(dst.addr)
+                        for _, dst, data in out_edges
+                    ):
+                        # We keep the FakeRet edges of a call site with another callee that may return
+                        continue
+                    for _, dst, data in out_edges:
                         if data.get("jumpkind", None) == "Ijk_FakeRet":
                             self.graph.remove_edge(callsite_node, dst)
 
