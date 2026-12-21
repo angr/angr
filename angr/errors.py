@@ -20,6 +20,13 @@ class AngrMetaOnlyFunctionError(AngrError):
     """
 
 
+class AngrReadOnlyFunctionError(AngrError):
+    """
+    Raised when a read-only Function is modified. Get the function without `read_only=True` and `meta_only=True` to
+    modify it.
+    """
+
+
 class AngrLifterError(AngrError):
     pass
 

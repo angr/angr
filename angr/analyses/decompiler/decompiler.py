@@ -212,13 +212,6 @@ class Decompiler(Analysis):
         if not isinstance(func, Function):
             func = self.kb.functions[func]
         self.func: Function = func
-        if self.func.evicted:
-            l.warning(
-                "The Function instance %r has been evicted. Pass in a non-evicted Function instance or the "
-                "function address instead to avoid unexpected decompilation output caused by using out-dated "
-                "data.",
-                func,
-            )
 
         self._flavor = flavor
 

@@ -8,6 +8,7 @@ __package__ = __package__ or "tests.knowledge_plugins.functions"  # pylint:disab
 
 import os
 import unittest
+import weakref
 
 import angr
 from angr.calling_conventions import SimCCMicrosoftAMD64
@@ -102,13 +103,18 @@ class TestFunctionManagerLMDB(unittest.TestCase):
         func.prototype = SimTypeFunction([], TypeRef("class Base::Type", cls)).with_arch(proj.arch)
         func.calling_convention = SimCCMicrosoftAMD64(proj.arch)
 
+        # an evicted function is only reloaded from LMDB after its last reference is gone
+        main_addr = func.addr
+        func_ref = weakref.ref(func)
+        del func
+
         fm.cache_limit = 1
         # touch other functions so that main is evicted, then reload it from LMDB
         for addr in list(fm._spilled_addrs)[:3]:
             _ = fm[addr]
-        assert func.addr in fm._spilled_addrs
-        reloaded = fm[func.addr]
-        assert reloaded is not func
+        assert main_addr in fm._spilled_addrs
+        assert func_ref() is None
+        reloaded = fm[main_addr]
 
         assert reloaded.prototype is not None
         returnty = reloaded.prototype.returnty

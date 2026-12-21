@@ -307,7 +307,8 @@ class GoCallResultBinder(OptimizationPass):
             if not ints and not floats:
                 return None
             sigs.set_inferred(callee.name, caller_results=bools, result_words=count, fp_results=floats)
-            applier.apply(callee)
+            # We write the prototype to the function instead of its meta-only copy
+            applier.apply(self.kb.functions.get_by_addr(target))
             l.debug(
                 "%s reads %d result words and %d float results of %s", self._func.name, count, len(floats), callee.name
             )
