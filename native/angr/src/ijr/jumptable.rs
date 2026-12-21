@@ -400,10 +400,8 @@ fn base_regs(ar: &Arena, e: Id, top: bool, out: &mut Vec<i32>) {
             op: BinOp::Shl | BinOp::Mul,
             a,
             ..
-        } => {
-            if matches!(ar.get(a), Node::Ld { .. } | Node::Conv { .. }) && reg(a).is_none() {
-                base_regs(ar, a, false, out);
-            }
+        } if matches!(ar.get(a), Node::Ld { .. } | Node::Conv { .. }) && reg(a).is_none() => {
+            base_regs(ar, a, false, out);
         }
         _ => {}
     }
