@@ -378,6 +378,16 @@ impl FunctionGraph {
             .map(|(i, _)| i as u32)
     }
 
+    fn edge_dicts<'py>(
+        py: Python<'py>,
+        edges: Vec<(u32, u32, Edge)>,
+    ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
+        edges
+            .into_iter()
+            .map(|(u, v, e)| Ok((u, v, e.to_dict(py)?)))
+            .collect()
+    }
+
     fn edge_pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         self.graph_nodes()
             .flat_map(move |u| self.out_adj[u as usize].iter().map(move |&v| (u, v)))
@@ -731,15 +741,13 @@ impl FunctionGraph {
 
     /// The edge-data dict of an edge, or None.
     pub fn edge_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         src: u32,
         dst: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.edges
-            .get(&(src, dst))
-            .map(|e| e.to_dict(py))
-            .transpose()
+        // Building a dict may run Python code, so we release the borrow before we build the dicts
+        let edge = slf.borrow().edges.get(&(src, dst)).copied();
+        edge.map(|e| e.to_dict(slf.py())).transpose()
     }
 
     pub fn set_edge_confirmed(&mut self, src: u32, dst: u32, confirmed: bool) -> PyResult<()> {
@@ -782,23 +790,29 @@ impl FunctionGraph {
 
     /// `(src, dst, data)` triples in networkx iteration order.
     pub fn edges_with_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.edge_pairs()
-            .map(|(u, v)| Ok((u, v, self.edges[&(u, v)].to_dict(py)?)))
-            .collect()
+        let edges: Vec<(u32, u32, Edge)> = {
+            let g = slf.borrow();
+            g.edge_pairs()
+                .map(|(u, v)| (u, v, g.edges[&(u, v)]))
+                .collect()
+        };
+        Self::edge_dicts(slf.py(), edges)
     }
 
     /// Edges of the local (intra-function) view, with data.
     pub fn local_edges_with_data<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
     ) -> PyResult<Vec<(u32, u32, Bound<'py, PyDict>)>> {
-        self.edge_pairs()
-            .filter(|(u, v)| self.edges[&(*u, *v)].is_local())
-            .map(|(u, v)| Ok((u, v, self.edges[&(u, v)].to_dict(py)?)))
-            .collect()
+        let edges: Vec<(u32, u32, Edge)> = {
+            let g = slf.borrow();
+            g.edge_pairs()
+                .map(|(u, v)| (u, v, g.edges[&(u, v)]))
+                .filter(|(_, _, e)| e.is_local())
+                .collect()
+        };
+        Self::edge_dicts(slf.py(), edges)
     }
 
     /// `(src, dst)` pairs of the edges of the local (intra-function) view.
@@ -1260,6 +1274,20 @@ pub fn function_graph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SiteKind>()?;
     m.add_class::<EndpointKind>()?;
     m.add_class::<FunctionGraph>()?;
+    // We create the keys of the edge dicts at import, so that no method creates the keys later
+    Edge {
+        kind: EdgeKind::Transition,
+        present: PRESENT_TYPE
+            | PRESENT_OUTSIDE
+            | PRESENT_INS_ADDR
+            | PRESENT_STMT_IDX
+            | PRESENT_CONFIRMED,
+        outside: false,
+        ins_addr: None,
+        stmt_idx: None,
+        confirmed: false,
+    }
+    .to_dict(m.py())?;
     m.add("PRESENT_TYPE", PRESENT_TYPE)?;
     m.add("PRESENT_OUTSIDE", PRESENT_OUTSIDE)?;
     m.add("PRESENT_INS_ADDR", PRESENT_INS_ADDR)?;
