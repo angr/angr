@@ -16,7 +16,7 @@ import archinfo
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast, CFGJob
 from angr.analyses.cfg.cfg_fast_soot import PendingJobs
-from angr.analyses.cfg.indirect_jump_resolvers import ConstantResolver, mips_elf_fast
+from angr.analyses.cfg.indirect_jump_resolvers import ArmElfFastResolver, ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
 from tests.common import bin_location, broken, python_indirect_jump_resolvers
@@ -1304,36 +1304,20 @@ class TestCfgfast(unittest.TestCase):
             node = cfg.model.get_any_node(error_site)
             assert len(list(cfg.model.get_successors(node, excluding_fakeret=False))) == 2  # both a call and a fakeret
 
-    def test_arm_iplt_stub_with_unmapped_target(self):
-        # The GOT slot of the .iplt stub at 0x415c74 has an IRELATIVE relocation, and its content is not an address
-        # in the loaded binary. __memcpy_chk jumps to the stub.
-        path = os.path.join(test_location, "armhf", "libc.so.6")
-        proj = angr.Project(path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(
-            regions=[(0x415C70, 0x415C80), (0x49D36C, 0x49D380), (0x49DC5C, 0x49DC80)], normalize=True
-        )
-
-        assert 0x415C74 in cfg.indirect_jumps
-        assert not cfg.indirect_jumps[0x415C74].resolved_targets
-        stub_node = cfg.model.get_any_node(0x415C74)
-        assert stub_node is not None
-        assert [succ.name for succ in cfg.model.get_successors(stub_node)] == ["UnresolvableJumpTarget"]
-        assert cfg.kb.functions[0x415C71].returning is True
-        assert cfg.kb.functions.callgraph.has_edge(0x49D36D, 0x415C71)
-        assert cfg.kb.functions["__memcpy_chk"].returning is True
-        assert cfg.kb.functions["__chk_fail"].returning is False
-
     def test_arm_iplt_stub_reached_by_tail_jump(self):
         # wmemcpy is `lsls r2, r2, #2; b.w 0x41a5e8`, and 0x41a5e8 is `bx pc` in front of the .iplt stub at 0x41a5ec.
         # The content of the GOT slot of the stub is not an address in the loaded binary.
         path = os.path.join(test_location, "armel", "libc-2.31.so")
         proj = angr.Project(path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(regions=[(0x41A5E8, 0x41A5F8), (0x4649F4, 0x4649FA)], normalize=True)
+        regions = [(0x41A5E8, 0x41A5F8), (0x4649F4, 0x4649FA)]
 
-        assert 0x41A5EC in cfg.indirect_jumps
-        assert not cfg.indirect_jumps[0x41A5EC].resolved_targets
-        assert cfg.kb.functions[0x41A5EC].returning is True
-        assert cfg.kb.functions["wmemcpy"].returning is True
+        for resolvers in (None, python_indirect_jump_resolvers(proj, ArmElfFastResolver)):
+            cfg = proj.analyses.CFGFast(regions=regions, normalize=True, indirect_jump_resolvers=resolvers)
+
+            assert 0x41A5EC in cfg.indirect_jumps
+            assert not cfg.indirect_jumps[0x41A5EC].resolved_targets
+            assert cfg.kb.functions[0x41A5EC].returning is True
+            assert cfg.kb.functions["wmemcpy"].returning is True
 
     def test_lea_padding_is_not_merged_with_next_function(self):
         # Two `lea` instructions at 0x41e773 pad the function at 0x41e780
@@ -1357,6 +1341,26 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.kb.functions[0x486C04].block_addrs_set == {0x486C04}
         assert 0x486C10 in cfg.kb.functions
         assert 0x486C10 in cfg.kb.functions[0x486C10].block_addrs_set
+
+    def test_arm_iplt_stub_with_unmapped_target(self):
+        # The GOT slot of the .iplt stub at 0x415c74 has an IRELATIVE relocation, and its content is not an address
+        # in the loaded binary. __memcpy_chk jumps to the stub.
+        path = os.path.join(test_location, "armhf", "libc.so.6")
+        proj = angr.Project(path, auto_load_libs=False)
+        regions = [(0x415C70, 0x415C80), (0x49D36C, 0x49D380), (0x49DC5C, 0x49DC80)]
+
+        for resolvers in (None, python_indirect_jump_resolvers(proj, ArmElfFastResolver)):
+            cfg = proj.analyses.CFGFast(regions=regions, normalize=True, indirect_jump_resolvers=resolvers)
+
+            assert 0x415C74 in cfg.indirect_jumps
+            assert not cfg.indirect_jumps[0x415C74].resolved_targets
+            stub_node = cfg.model.get_any_node(0x415C74)
+            assert stub_node is not None
+            assert [succ.name for succ in cfg.model.get_successors(stub_node)] == ["UnresolvableJumpTarget"]
+            assert cfg.kb.functions[0x415C71].returning is True
+            assert cfg.kb.functions.callgraph.has_edge(0x49D36D, 0x415C71)
+            assert cfg.kb.functions["__memcpy_chk"].returning is True
+            assert cfg.kb.functions["__chk_fail"].returning is False
 
     def test_kepler_server_armhf(self):
         binary_path = os.path.join(test_location, "armhf", "kepler_server")

@@ -215,6 +215,14 @@ impl Resolver for ArmElfFastResolver {
             _ => Ok(Outcome::Unresolved),
         };
         Ok(match r {
+            Ok(Outcome::Resolved(targets)) => {
+                for &target in &targets {
+                    if !cx.is_target_valid(py, target)? {
+                        return Ok(Decision::Done(Outcome::Unresolved));
+                    }
+                }
+                Decision::Done(Outcome::Resolved(targets))
+            }
             Ok(o) => Decision::Done(o),
             Err(d) => Decision::Python(d),
         })
