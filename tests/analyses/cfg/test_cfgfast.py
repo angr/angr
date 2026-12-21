@@ -1307,6 +1307,19 @@ class TestCfgfast(unittest.TestCase):
         assert proj.kb.functions[0x1000].get_call_target(0x1000) == 0x1008
         assert list(proj.kb.functions.callgraph.predecessors(0x1008)) == [0x1000]
 
+    def test_call_followed_by_undecodable_instruction_has_return_target(self):
+        # bl 0x1008; udf #0; bx lr
+        code = bytes.fromhex("000000ebf000f0e71eff2fe1")
+        proj = angr.Project(
+            io.BytesIO(code),
+            main_opts={"backend": "blob", "arch": "ARMEL", "base_addr": 0x1000, "entry_point": 0x1000},
+        )
+        proj.analyses.CFGFast(normalize=False, function_starts=[0x1000])
+        func = proj.kb.functions[0x1000]
+        # The return site is an empty node
+        assert func.get_call_target(0x1000) == 0x1008
+        assert func.get_call_return(0x1000) == 0x1004
+
 
 if __name__ == "__main__":
     unittest.main()
