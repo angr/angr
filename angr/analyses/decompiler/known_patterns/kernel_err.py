@@ -9,8 +9,7 @@ pattern that covers only one of them silently misses most real code: the literal
 ``>= THR``, the strength-reduced ``> THR-1`` (the value form at -O2), and the
 operand-swapped ``<=`` / ``<`` forms (the branch-condition form). All four are
 matched. The comparison must be unsigned (a signed compare against the same
-constant is an unrelated test), which is checked in ``where`` because the DSL
-does not model ``BinaryOp.signed``.
+constant is an unrelated test), which is what ``PBinOp`` matches by default.
 
 ``PTR_ERR`` and ``ERR_PTR`` are pure casts that compile to a bare register move
 and leave no residue at all, so there is nothing to match and they are
@@ -26,7 +25,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOp, BinaryOpKind
+from angr.ailment.expression import BinaryOpKind
 
 from .dsl import PBinOp, PChoice, PConst, PVVar
 from .gating import LINUX_KERNEL
@@ -34,8 +33,6 @@ from .pattern import KnownPattern, PatternParam
 from .templates import make_template
 
 if TYPE_CHECKING:
-    from angr.ailment.expression import Expression
-
     from .context import PatternContext
 
 MAX_ERRNO = 4095
@@ -53,11 +50,6 @@ def _is_err_value(cap: str, ctx: PatternContext) -> PChoice:
     )
 
 
-def _unsigned(bindings: dict[str, Expression]) -> bool:
-    cmp_expr = bindings.get("err_cmp")
-    return isinstance(cmp_expr, BinaryOp) and not cmp_expr.signed
-
-
 def _build_is_err(ctx: PatternContext) -> KnownPattern:
     return KnownPattern(
         name="is_err",
@@ -66,7 +58,6 @@ def _build_is_err(ctx: PatternContext) -> KnownPattern:
         pattern=_is_err_value("ptr", ctx),
         params=(PatternParam("ptr", "void *"),),
         returnty="int",
-        where=_unsigned,
         default_enabled=False,
     )
 
@@ -84,7 +75,6 @@ def _build_is_err_or_null(ctx: PatternContext) -> KnownPattern:
         ),
         params=(PatternParam("ptr", "void *"),),
         returnty="int",
-        where=_unsigned,
         default_enabled=False,
     )
 

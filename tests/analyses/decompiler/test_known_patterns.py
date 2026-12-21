@@ -217,6 +217,21 @@ def _redecompile(proj, cfg, func, dec, graph):
 
 
 class TestKnownPatternsDsl(TestCase):
+    def test_binop_signedness(self):
+        s = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
+        operands = [s, Const(None, 8, 64)]
+        unsigned = BinaryOp(None, BinaryOpKind.CmpLT, operands)
+        signed = BinaryOp(None, BinaryOpKind.CmpLT, operands, signed=True)
+        pattern_operands = (PVVar("s"), PConst(8))
+
+        pat = PBinOp(BinaryOpKind.CmpLT, pattern_operands)
+        assert pat.match(unsigned, MatchState(), MatchCtx()) is not None
+        assert pat.match(signed, MatchState(), MatchCtx()) is None
+
+        pat = PBinOp(BinaryOpKind.CmpLT, pattern_operands, signed=True)
+        assert pat.match(unsigned, MatchState(), MatchCtx()) is None
+        assert pat.match(signed, MatchState(), MatchCtx()) is not None
+
     def test_match_and_unification(self):
         s = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
         load = Load(None, BinaryOp(None, BinaryOpKind.Add, [s, Const(None, 8, 64)]), 8, "Iend_LE")

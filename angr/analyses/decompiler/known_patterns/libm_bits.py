@@ -237,8 +237,14 @@ def _build_isnan(_ctx: PatternContext) -> KnownPattern:
         call_name="isnan",
         pattern=PChoice(
             _unordered(_cmpf_operand("x", 64), _cmpf_operand("x", 64)),
-            PBinOp(BinaryOpKind.CmpLT, (PConst(INF64), _clear_sign("x", ABS64))),
-            PBinOp(BinaryOpKind.CmpGT, (_clear_sign("x", ABS64), PConst(INF64))),
+            *(
+                alt
+                for signed in (False, True)
+                for alt in (
+                    PBinOp(BinaryOpKind.CmpLT, (PConst(INF64), _clear_sign("x", ABS64)), signed=signed),
+                    PBinOp(BinaryOpKind.CmpGT, (_clear_sign("x", ABS64), PConst(INF64)), signed=signed),
+                )
+            ),
         ),
         params=(PatternParam("x", type="double"),),
         returnty="int",

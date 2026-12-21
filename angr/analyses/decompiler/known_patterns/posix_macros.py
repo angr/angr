@@ -82,8 +82,6 @@ from .pattern import KnownPattern, PatternParam
 from .templates import make_template
 
 if TYPE_CHECKING:
-    from angr.ailment.expression import Expression
-
     from .context import PatternContext
 
 # <sys/stat.h>: the file-type field mask and the seven legal type values
@@ -165,11 +163,6 @@ def _wifsignaled_shifted_arms():
     yield BinaryOpKind.CmpGE, (_shifted_status(), PConst(0x2000000))
 
 
-def _signed_cmp(bindings: dict[str, Expression]) -> bool:
-    cmp_expr = bindings.get("cmp")
-    return cmp_expr is not None and bool(getattr(cmp_expr, "signed", False))
-
-
 def _build_wifsignaled(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unused-argument
     # ((signed char) ((status & 0x7f) + 1) >> 1) > 0, folded by gcc into
     # (signed char) ((status & 0x7f) + 1) > 1
@@ -188,6 +181,7 @@ def _build_wifsignaled(ctx: PatternContext) -> KnownPattern:  # pylint:disable=u
                 ),
                 commutative=False,
                 name="cmp",
+                signed=True,
             ),
             # clang does not fold the cast away; it hoists the byte into the top
             # of the word and compares there, which keeps the signedness the
@@ -200,13 +194,13 @@ def _build_wifsignaled(ctx: PatternContext) -> KnownPattern:  # pylint:disable=u
                     operands,
                     commutative=False,
                     name="cmp",
+                    signed=True,
                 )
                 for op, operands in _wifsignaled_shifted_arms()
             ),
         ),
         params=(PatternParam("status", "int"),),
         returnty="int",
-        where=_signed_cmp,
     )
 
 
