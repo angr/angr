@@ -2403,7 +2403,15 @@ class SimCCGoAMD64(SimCC):
         if ty._arch is None:
             ty = ty.with_arch(self.arch)
 
-        classification = self._go_classify(ty)
+        # CCA packs a multi-register result into a single number. Give each whole word its own result register.
+        if (
+            isinstance(ty, SimTypeNum)
+            and ty.size % self.arch.bits == 0
+            and 0 < ty.size <= len(self.ARG_REGS) * self.arch.bits
+        ):
+            classification = ["INTEGER"] * (ty.size // self.arch.bits)
+        else:
+            classification = self._go_classify(ty)
         if (
             classification is not None
             and classification.count("INTEGER") <= len(self.ARG_REGS)

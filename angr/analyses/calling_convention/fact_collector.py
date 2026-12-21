@@ -10,14 +10,21 @@ import pyvex
 from archinfo.types import RegisterOffset
 
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
+from angr.calling_conventions import (
+    GO_REGISTER_CC,
+    SimCC,
+    SimRegArg,
+    SimStackArg,
+    default_cc_for_project,
+    is_x87_stack_arg,
+)
 from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
-from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
+from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction, SimTypeNum
 from angr.utils.bits import u2s
 from angr.utils.types import dereference_simtype_by_lib
 
@@ -222,6 +229,17 @@ class FactCollectorCallbacks:
             else _callee_proto(func, self._flavor)
         )
         assert isinstance(proto, SimTypeFunction) and proto.returnty is not None
+        # CCA may expand a two-register guess using the callee's Go result signature. Only the two
+        # registers the scan saw are evidence about a caller that returns after this call. The result remains
+        # inferred when the decompiler refines the prototype, including on a self-edge in a later CCA pass.
+        if (
+            isinstance(proto.returnty, SimTypeNum)
+            and proto.returnty.size > 2 * self._project.arch.bits
+            and type(func.calling_convention) is GO_REGISTER_CC.get(self._project.arch.name)
+            and func.uses_default_prototype_for(self._flavor)
+            and not func.is_prototype_groundtruth_for(self._flavor)
+        ):
+            return 2 * self._project.arch.bits
         return proto.returnty.with_arch(self._project.arch).size
 
     def _callee_arg_locs(
