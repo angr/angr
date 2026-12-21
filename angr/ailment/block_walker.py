@@ -102,12 +102,11 @@ _DEFAULT_EXPR_HANDLER_TYPES = {
 def _dispatch_key(obj):
     """Resolve a handler-dict key for ``obj``."""
     # Fast path: fat-enum instances are the overwhelming majority of dispatches (e.g., ~4M on ``doit``).
-    # Dispatch on the cached ``pykind`` instead of ``kind`` to avoid extra Rust-to-C conversion.
     t = type(obj)
     if t is _RustExpression:
-        return _EXPR_KIND_TO_MARKER.get(obj.pykind, _RustExpression)
+        return _EXPR_KIND_TO_MARKER.get(obj.kind, _RustExpression)
     if t is _RustStatement:
-        return _STMT_KIND_TO_MARKER.get(obj.pykind, _RustStatement)
+        return _STMT_KIND_TO_MARKER.get(obj.kind, _RustStatement)
     # Slow path: pure-Python instances may not expose ``kind``.
     kind = getattr(obj, "kind", None)
     if kind is None:
@@ -191,10 +190,10 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
 
     _default_stmt_funcs: dict[type, Callable]
     _default_expr_funcs: dict[type, Callable]
-    # pykind (int) -> handler shadows of the default tables, for zero-frame
+    # kind -> handler shadows of the default tables, for zero-frame
     # single-lookup dispatch of Rust nodes that use the default handler set.
-    _default_stmt_funcs_by_pykind: dict
-    _default_expr_funcs_by_pykind: dict
+    _default_stmt_funcs_by_kind: dict
+    _default_expr_funcs_by_kind: dict
     # Expression types that a subclass handles in addition to `_DEFAULT_EXPR_HANDLER_TYPES`
     _extra_expr_handler_types: ClassVar[tuple[type, ...]] = ()
 
@@ -220,10 +219,10 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
             t: getattr(cls, f"_handle_{t.__name__}")
             for t in (*_DEFAULT_EXPR_HANDLER_TYPES, *cls._extra_expr_handler_types)
         }
-        cls._default_stmt_funcs_by_pykind = {
+        cls._default_stmt_funcs_by_kind = {
             k: f for t, f in cls._default_stmt_funcs.items() if (k := t.__dict__.get("_kind")) is not None
         }
-        cls._default_expr_funcs_by_pykind = {
+        cls._default_expr_funcs_by_kind = {
             k: f for t, f in cls._default_expr_funcs.items() if (k := t.__dict__.get("_kind")) is not None
         }
 
@@ -283,20 +282,20 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         return self._handle_expr(0, expr, stmt_idx or 0, stmt, block)
 
     def _handle_stmt(self, stmt_idx: int, stmt: Statement, block: Block | None) -> StmtType:
-        # Inline the stmt-side dispatch (~1M/decompile): skip the ``_dispatch_key`` frame and dispatch on the cached
-        # ``pykind`` int directly.
+        # Inline the stmt-side dispatch (~1M/decompile): skip the ``_dispatch_key`` frame and dispatch on ``kind``
+        # directly.
         handlers = self._stmt_handlers
         if handlers is None:
             overrides = self._stmt_overrides
             if overrides:
-                handler = overrides.get(_STMT_KIND_TO_MARKER.get(stmt.pykind, _RustStatement))
+                handler = overrides.get(_STMT_KIND_TO_MARKER.get(stmt.kind, _RustStatement))
                 if handler is not None:
                     return handler(stmt_idx, stmt, block)
-            func = self._default_stmt_funcs_by_pykind.get(stmt.pykind)
+            func = self._default_stmt_funcs_by_kind.get(stmt.kind)
             if func is None:
                 return self._stmt_top(stmt_idx, stmt, block)
             return func(self, stmt_idx, stmt, block)
-        handler = handlers.get(_STMT_KIND_TO_MARKER.get(stmt.pykind, _RustStatement))
+        handler = handlers.get(_STMT_KIND_TO_MARKER.get(stmt.kind, _RustStatement))
         if handler is None:
             return self._stmt_top(stmt_idx, stmt, block)
         return handler(stmt_idx, stmt, block)
@@ -304,28 +303,28 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     def _handle_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> ExprType:
-        # Inline the expr-side dispatch: a Rust expression (the common case) dispatches on the cached ``pykind`` int
+        # Inline the expr-side dispatch: a Rust expression (the common case) dispatches on ``kind``
         # with no ``_dispatch_key`` frame and no redundant stmt-side check.
         handlers = self._expr_handlers
         if handlers is None:
             overrides = self._expr_overrides
             if overrides:
                 handler = overrides.get(
-                    _EXPR_KIND_TO_MARKER.get(expr.pykind, _RustExpression)
+                    _EXPR_KIND_TO_MARKER.get(expr.kind, _RustExpression)
                     if type(expr) is _RustExpression
                     else _dispatch_key(expr)
                 )
                 if handler is not None:
                     return handler(expr_idx, expr, stmt_idx, stmt, block)
             if type(expr) is _RustExpression:
-                func = self._default_expr_funcs_by_pykind.get(expr.pykind)
+                func = self._default_expr_funcs_by_kind.get(expr.kind)
             else:
                 func = self._default_expr_funcs.get(_dispatch_key(expr))
             if func is None:
                 return self._top(expr_idx, expr, stmt_idx, stmt, block)
             return func(self, expr_idx, expr, stmt_idx, stmt, block)
         if type(expr) is _RustExpression:
-            key = _EXPR_KIND_TO_MARKER.get(expr.pykind, _RustExpression)
+            key = _EXPR_KIND_TO_MARKER.get(expr.kind, _RustExpression)
         else:
             key = _dispatch_key(expr)
         handler = handlers.get(key)

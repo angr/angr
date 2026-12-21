@@ -1156,10 +1156,10 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
         redo = True
         while redo:
             redo = False
-            pykind = expr.pykind
-            opts_by_op = self.expr_opts_by_kind_and_op.get(pykind)
+            kind = expr.kind
+            opts_by_op = self.expr_opts_by_kind_and_op.get(kind)
             if opts_by_op is None:
-                expr_opts = self.expr_opts_by_kind.get(pykind)
+                expr_opts = self.expr_opts_by_kind.get(kind)
             else:
                 expr_opts = opts_by_op.get(expr.op)  # type: ignore
                 if expr_opts is None:
@@ -1309,7 +1309,7 @@ def peephole_optimize_stmts(block, stmt_opts, *, stmt_opts_by_kind=None, fixpoin
         redo = True
         while redo:
             redo = False
-            opts_for_kind = stmt_opts_by_kind.get(stmt.pykind)
+            opts_for_kind = stmt_opts_by_kind.get(stmt.kind)
             if not opts_for_kind:
                 break
             for opt in opts_for_kind:

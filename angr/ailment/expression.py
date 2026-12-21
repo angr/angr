@@ -78,8 +78,7 @@ else:
         _kind: EK
         _kinds: frozenset[EK]
         _match_kinds: frozenset[EK]
-        _match_kind_ints: frozenset[int]
-        _match_kind_int_single: int | None
+        _match_kind_single: EK | None
 
         def __init__(cls, name, bases, namespace, **kwargs):
             super().__init__(name, bases, namespace, **kwargs)
@@ -94,32 +93,24 @@ else:
                     cls._match_kinds = frozenset({kind})
             else:
                 cls._match_kinds = kinds if isinstance(kinds, frozenset) else frozenset(kinds)
-            # Mirror the match set as a frozenset of plain ints so
-            # ``__instancecheck__`` can do the membership test against
-            # ``instance.pykind`` (a cached ``Py<int>``) -- this skips the
-            # ``ExpressionKind`` pyclass allocation that ``instance.kind``
-            # otherwise mints on every read.
             if hasattr(cls, "_match_kinds"):
-                cls._match_kind_ints = frozenset(int(k) for k in cls._match_kinds)
                 # Single-kind markers (the overwhelming majority) let
-                # ``__instancecheck__`` compare the cached ``pykind`` int
-                # directly instead of a frozenset membership test.
-                cls._match_kind_int_single = (
-                    next(iter(cls._match_kind_ints)) if len(cls._match_kind_ints) == 1 else None
-                )
+                # ``__instancecheck__`` compare the kind directly instead of
+                # a frozenset membership test.
+                cls._match_kind_single = next(iter(cls._match_kinds)) if len(cls._match_kinds) == 1 else None
 
         def __instancecheck__(cls, instance: Any) -> bool:
             # Only marker classes use variant-tag dispatch. ``type(x) is``
             # (the rustlib ``Expression`` is a final pyclass) is a C-level
             # identity check, cheaper than the inner ``isinstance`` frame;
-            # single-kind markers then compare the cached ``pykind`` int
-            # directly. Hot: ~1M+ marker ``isinstance()`` calls / decompile.
+            # single-kind markers then compare ``kind`` directly. Hot: ~1M+ marker ``isinstance()`` calls / decompile.
             if type(instance) is not _Expression:
                 return False
-            k = cls._match_kind_int_single
+            kind = instance.kind
+            k = cls._match_kind_single
             if k is not None:
-                return instance.pykind == k
-            return instance.pykind in cls._match_kind_ints
+                return kind == k
+            return kind in cls._match_kinds
 
         def __subclasscheck__(cls, subclass: type) -> bool:
             # Markers don't support being subclassed. Reflexive equality

@@ -352,9 +352,6 @@ class Expression:
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    @property
-    def pykind(self) -> int:
-        """Cached ``Py<int>`` form of the kind tag. Pre-materialized at construction; access is a single ``clone_ref``."""
     def clear_hash(self) -> None: ...
     # ``variable`` / ``variable_offset`` are side-channel utility accessors
     # shared across the atom-shaped variants; kept on the base rather than
@@ -560,9 +557,6 @@ class Statement:
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    @property
-    def pykind(self) -> int:
-        """Cached ``Py<int>`` form of the kind tag. Pre-materialized at construction; access is a single ``clone_ref``."""
     @property
     def depth(self) -> int:
         """Assignment/WeakAssignment/Store/CJump/SES/Return/CAS/Dirty depth"""
