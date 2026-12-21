@@ -652,6 +652,17 @@ impl<'a> SiEval<'a> {
                 self.value_bits(a, depth + 1)
                     .map_or(wf as u32, |b| b.min(wf as u32)),
             ),
+            // A logical right shift does not set a bit above the bits of its operand
+            Node::Bin {
+                op: BinOp::Shr,
+                a,
+                b,
+                ..
+            } => {
+                let least = self.eval(b, depth + 1).map_or(0, |s| s.lo.min(128) as u32);
+                self.value_bits(a, depth + 1)
+                    .map(|bits| bits.saturating_sub(least))
+            }
             _ => None,
         };
         match (from_range, structural) {
@@ -1038,6 +1049,23 @@ mod tests {
         );
         // without the zero test the count may be 64
         assert_eq!(eval(&ar, &Ranges::default(), ctz), None);
+        // The mask is shifted right by an unknown amount, `shr rdx, cl`
+        let cl = ar.reg(24, 64);
+        let f3f = ar.konst(0x3f, 64);
+        let amount = ar.bin(BinOp::And, 64, cl, f3f);
+        let shifted = ar.bin(BinOp::Shr, 64, mask16, amount);
+        let ctz_shifted = ar.un(UnOp::Ctz, 64, shifted);
+        let shifted_nz = ar.cmp(CmpKind::Eq, 64, shifted, z);
+        let ranges = path_ranges(&ar, &[(shifted_nz, false)], true, &snap, 4096);
+        assert_eq!(
+            eval(&ar, &ranges, ctz_shifted),
+            Some(Si {
+                lo: 0,
+                hi: 15,
+                st: 1
+            })
+        );
+        assert_eq!(eval(&ar, &Ranges::default(), ctz_shifted), None);
         // cmp rdx, r8; jb not taken: r8 <= bsf, so r8 is below 16
         let r8 = ar.reg(80, 64);
         let jb = ar.cmp(CmpKind::Ltu, 64, ctz, r8);
