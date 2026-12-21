@@ -1,24 +1,23 @@
 """
-The p-code languages that angr ships.
+The p-code languages of angr.
 
-The SLEIGH files of the languages are in the `processors` directory, which has the layout of `pypcode/processors`.
+The SLEIGH files of the languages are in the `pcode/processors` directory of the angr-data package, which has the layout
+of `pypcode/processors`.
 """
 
 from __future__ import annotations
 
-import os
-
+import angr_data
 import pypcode
 
-PROCESSORS_DIR = os.path.join(os.path.dirname(__file__), "processors")
-X86_LDEFS = os.path.join(PROCESSORS_DIR, "x86", "data", "languages", "x86.ldefs")
+X86_LDEFS = angr_data.get_path("pcode", "processors", "x86", "data", "languages", "x86.ldefs")
 
 
 def x86_language(bits: int) -> pypcode.ArchLanguage:
     """
     Return the x86 language of angr for 32-bit or 64-bit code.
 
-    pypcode cannot lift code with the language, because angr does not ship the compiled .sla files.
+    pypcode cannot lift code with the language, because angr-data does not ship the compiled .sla files.
     """
     language_id = f"x86:LE:{bits}:angr"
     for language in pypcode.Arch("x86", X86_LDEFS).languages:

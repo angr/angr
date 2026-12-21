@@ -32,7 +32,7 @@ requires-python = ">=3.12"
 dependencies = [
     "cxxheaderparser~=2.0",
     "GitPython",
-    "angr-data~=0.3.0",
+    "angr-data~=0.4.1",
     "archinfo==10.0.10.dev0",
     "cachetools>=7.0,<9.0",
     "capstone==5.0.9",
@@ -108,7 +108,7 @@ exclude = ["tests*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-angr = ["py.typed", "unicornlib.*", "rustylib.*", "**/*.pyi", "pcode/processors/**/*"]
+angr = ["py.typed", "unicornlib.*", "rustylib.*", "**/*.pyi"]
 
 [tool.setuptools.dynamic]
 version = { attr = "angr.__version__" }

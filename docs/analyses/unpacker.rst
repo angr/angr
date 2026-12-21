@@ -208,7 +208,7 @@ angr can run the program on one of two emulators.
    This speed decides whether angr can unpack a heavily protected program within the time limit.
    Icicle is the default emulator.
 
-   Icicle takes the description of x86 instructions from the SLEIGH files in ``angr/pcode/processors``.
+   Icicle takes the description of x86 instructions from the SLEIGH files in the ``angr-data`` package.
    These files are the x86 files of the ``pypcode`` package with a number of corrections.
    Without these corrections, Icicle computes a few uncommon instructions incorrectly.
 
