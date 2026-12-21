@@ -545,7 +545,19 @@ class PhoenixStructurer(StructurerBase):
                             # the single-statement-block check is to ensure we don't execute any code before the
                             # conditional jump. this way the node's statement can be dropped.
                             edge_cond_left = self.cond_proc.recover_edge_condition(full_graph_raw, head_block, left)
-                            new_node = SequenceNode(node.addr, nodes=[left])
+                            # node's phi assignments stay at the start of the loop body, where the other while schemas
+                            # keep the head block. dephication deletes them after structuring; until then they are the
+                            # use that tells expression folding a value feeds the next iteration.
+                            phi_stmts = self._collect_phi_assignments(node)
+                            body: list[BaseNode | Block] = [left]
+                            if phi_stmts:
+                                phi_node = (
+                                    node.copy(statements=phi_stmts)
+                                    if isinstance(node, Block)
+                                    else Block(node.addr, 0, statements=phi_stmts)
+                                )
+                                body.insert(0, phi_node)
+                            new_node = SequenceNode(node.addr, nodes=body)
                             loop_node = LoopNode("while", edge_cond_left, new_node, addr=node.addr)
                             # node's labels stay in front of the loop: an entry into the loop that becomes a goto later
                             # still needs its target, and a goto there must test the loop condition again
@@ -4788,6 +4800,14 @@ class PhoenixStructurer(StructurerBase):
             return [stmt for stmt in node.statements if isinstance(stmt, Label)]
         if isinstance(node, (SequenceNode, MultiNode)):
             return [label for n in node.nodes for label in PhoenixStructurer._collect_labels(n)]
+        return []
+
+    @staticmethod
+    def _collect_phi_assignments(node) -> list[Statement]:
+        if isinstance(node, Block):
+            return [stmt for stmt in node.statements if is_phi_assignment(stmt)]
+        if isinstance(node, (SequenceNode, MultiNode)):
+            return [stmt for n in node.nodes for stmt in PhoenixStructurer._collect_phi_assignments(n)]
         return []
 
     @staticmethod

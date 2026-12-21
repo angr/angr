@@ -32,6 +32,22 @@ def _missing_blocks(dec, func):
     return missing
 
 
+def _brace_block_after(lines: list[str], i: int) -> list[str]:
+    # the lines inside the braces that open on the line after lines[i]; the decompiler puts every brace on its own line,
+    # and a do-while's closing line starts with its brace
+    assert lines[i + 1].strip() == "{"
+    depth = 0
+    for j in range(i + 1, len(lines)):
+        stripped = lines[j].strip()
+        if stripped == "{":
+            depth += 1
+        elif stripped.startswith("}"):
+            depth -= 1
+            if depth == 0:
+                return lines[i + 2 : j]
+    raise AssertionError(f"no closing brace for line {i}")
+
+
 class TestPhoenixGotoSuccessors(unittest.TestCase):
     """
     bzip2's BZ2_decompress is a resumable state machine: a switch whose cases jump into loops that other cases
@@ -298,16 +314,19 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
             end = next(i for i in range(close, len(lines)) if lines[i].lstrip().startswith("} while ("))
             assert lines[end - 1].strip() == "}"
 
-    def _decompile_zlib_minigzip(self, func_addr: int) -> str:
-        bin_path = os.path.join(test_location, "x86_64", "decbench", "zlib_minigzip_O0_stripped")
+    def _decompile_with_calling_conventions(self, bin_path: str, func: int | str) -> str:
         proj = angr.Project(bin_path, auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
         proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
-        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func], cfg=cfg.model)
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         assert not dec.structuring_failures
         return dec.codegen.text
+
+    def _decompile_zlib_minigzip(self, func_addr: int) -> str:
+        bin_path = os.path.join(test_location, "x86_64", "decbench", "zlib_minigzip_O0_stripped")
+        return self._decompile_with_calling_conventions(bin_path, func_addr)
 
     def test_zlib_inflate_flags_goes_on_to_the_time_field(self):
         # In inflate, the FLAGS state ends by setting the mode to 16182 (TIME) and jumping to 0x40ba7a, the head of
@@ -329,6 +348,44 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         targets = set(re.findall(r"goto (LABEL_\w+);", text))
         labels = set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
         assert targets <= labels, targets - labels
+
+    def test_tac_parse_bracket_element_skips_every_weof_entry(self):
+        # The inlined re_string_char_size_at counts the WEOF entries after a multibyte character:
+        # `for (byte_idx = 1; idx + byte_idx < valid_len; ++byte_idx) if (wcs[idx + byte_idx] != WEOF) break;`, with
+        # the increment at 0x40f806 (`add rdi,1`). The loop head's phi was the only other use of the incremented value,
+        # and the structurer dropped that phi with the head block, so expression folding moved the increment into the
+        # exit test (`if (v4 == v6 + 1)`) and the loop never advanced.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "tac")
+        lines = self._decompile_with_calling_conventions(bin_path, "parse_bracket_element").splitlines()
+        loops = [
+            i for i, line in enumerate(lines) if re.search(r"^\s*while \(.*\[(\w+) \+ \w+\] == 0xffffffff\)$", line)
+        ]
+        assert len(loops) == 2
+        for i in loops:
+            m = re.search(r"\[(\w+) \+ \w+\] == 0xffffffff\)$", lines[i])
+            assert m is not None
+            counter = m.group(1)
+            body = _brace_block_after(lines, i)
+            # the counter must go up inside the loop; assigning it the bound on the way out does not count
+            increments = (f"{counter} += 1;", f"{counter} = {counter} + 1;", f"++{counter};", f"{counter}++;")
+            assert any(line.strip() in increments for line in body), (counter, body)
+
+    def test_tac_parse_branch_postorder_walk_reads_the_right_child(self):
+        # parse_branch frees a tree it gives up on with two inlined postorder() walks. Each is printed as
+        # `for (v = node->right; !v; node = parent) { do { ...free node...; } while (parent->right == node); }`, and
+        # the loop must load the parent's right child into v before it tests v again. When the do-while's latch is
+        # moved into its condition, the load is a phi source whose phi the structurer dropped with the for loop's head
+        # block; expression folding then removed the assignment and the walk never descended into a right subtree.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "tac")
+        lines = self._decompile_with_calling_conventions(bin_path, "parse_branch").splitlines()
+        walks = [i for i, line in enumerate(lines) if re.match(r"\s*for \((\w+) = [^;]+; !\1; ", line)]
+        assert walks
+        for i in walks:
+            m = re.match(r"\s*for \((\w+) = ", lines[i])
+            assert m is not None
+            var = m.group(1)
+            body = _brace_block_after(lines, i)
+            assert any(re.search(rf"(^\s*|\(){var} = ", line) for line in body), (var, body)
 
 
 if __name__ == "__main__":
