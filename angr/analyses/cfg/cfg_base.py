@@ -1304,6 +1304,9 @@ class CFGBase(Analysis):
         for n in graph.nodes():
             if n.is_simprocedure:
                 continue
+            if n.size == 0:
+                # An empty node does not cover any byte, so we do not treat it as an overlapping block
+                continue
             end_addr = n.addr + n.size
             key = (end_addr, n.callstack_key)
             # add the new item

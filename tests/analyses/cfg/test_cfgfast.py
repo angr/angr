@@ -1291,6 +1291,22 @@ class TestCfgfast(unittest.TestCase):
         )
         assert cfg.kb.functions.contains_addr(0x14)
 
+    def test_normalization_keeps_successors_of_block_before_empty_node(self):
+        # bl 0x1008; udf #0; bx lr
+        code = bytes.fromhex("000000ebf000f0e71eff2fe1")
+        proj = angr.Project(
+            io.BytesIO(code),
+            main_opts={"backend": "blob", "arch": "ARMEL", "base_addr": 0x1000, "entry_point": 0x1000},
+        )
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x1000])
+        # The return site of the call is an empty node
+        node = cfg.model.get_any_node(0x1004)
+        assert node is not None and node.size == 0
+        edges = {(src.addr, dst.addr, data["jumpkind"]) for src, dst, data in cfg.graph.edges(data=True)}
+        assert edges == {(0x1000, 0x1008, "Ijk_Call"), (0x1000, 0x1004, "Ijk_FakeRet")}
+        assert proj.kb.functions[0x1000].get_call_target(0x1000) == 0x1008
+        assert list(proj.kb.functions.callgraph.predecessors(0x1008)) == [0x1000]
+
 
 if __name__ == "__main__":
     unittest.main()
