@@ -1614,6 +1614,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return None
 
         start_addr = next_addr
+        instr_alignment = self.project.arch.instruction_alignment or 1
 
         while True:
             pointer_length, string_length, cc_length = 0, 0, 0
@@ -1728,6 +1729,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 break
 
             zeros_length = self._scan_for_repeating_bytes(start_addr, 0x00)
+            # Zero padding fills whole instruction words, so we leave a partly-zero word to the decoder
+            zeros_length -= min(zeros_length, (start_addr + zeros_length) % instr_alignment)
             if zeros_length:
                 matched_something = True
                 self._seg_list.occupy(start_addr, zeros_length, "alignment")
@@ -1756,9 +1759,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # umm now it's probably code
                 break
 
-        instr_alignment = self.project.arch.instruction_alignment
-        if not instr_alignment:
-            instr_alignment = 1
         if start_addr % instr_alignment > 0:
             # occupy those few bytes
             size = instr_alignment - (start_addr % instr_alignment)
