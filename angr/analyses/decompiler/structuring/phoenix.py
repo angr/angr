@@ -2888,7 +2888,10 @@ class PhoenixStructurer(StructurerBase):
         node, whose conditional jump was consumed when the if-then was structured) falls through to its graph
         successor. When that successor is another case entry, the switch's successor or default node, or lies outside
         the region, the fallthrough must become an explicit jump: case reordering and goto handling only see jump
-        statements, and the case would otherwise fall into the case emitted after it.
+        statements, and the case would otherwise fall into the case emitted after it. The same holds when the body's
+        only successor is some other node of the region, for example the block that every case reaches when node_b is
+        itself one of the cases. Only a path that can go on past its last statement to that successor counts (see
+        _may_continue_past); without one, the jump would never run.
         """
         if not case_node.nodes:
             return
@@ -2896,22 +2899,22 @@ class PhoenixStructurer(StructurerBase):
             last_stmts = self.cond_proc.get_last_statements(case_node)
         except EmptyBlockNotice:
             return
-        if not any(
-            s is None or (isinstance(s, Statement) and not isinstance(s, (Jump, ConditionalJump, Return)))
-            for s in last_stmts
-        ):
-            return
+        successors = [
+            succ for succ in self._region.graph_with_successors.successors(entry_node) if succ is not entry_node
+        ]
         fallthroughs = [
             succ
-            for succ in self._region.graph_with_successors.successors(entry_node)
-            if succ is not entry_node
-            and (
-                succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
-            )
+            for succ in successors
+            if succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
         ]
+        if not fallthroughs and not case_entries_only and len(successors) == 1:
+            # the body falls off its end, and the only place that can go is this successor
+            fallthroughs = successors
         if len(fallthroughs) != 1:
             return
         target = fallthroughs[0]
+        if not any(self._may_continue_past(s, target.addr) for s in last_stmts):
+            return
         last = case_node.nodes[-1]
         jump = Jump(
             self.ail_manager.next_atom(),
@@ -2920,6 +2923,34 @@ class PhoenixStructurer(StructurerBase):
             ins_addr=last.addr,
         )
         case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
+
+    def _may_continue_past(self, stmt, successor_addr: int) -> bool:
+        """
+        Whether control can go on past stmt, the last statement on some path through a node, to the successor at
+        successor_addr that the node falls through to. A missing arm (None) can. A break can when it goes to that
+        successor: it leaves a loop or a switch nested in the node, and the node ends there. Any other jump or a return
+        cannot. Any other statement can, unless it is a call that does not return: the callee never returns, or the CFG
+        found no return from this call site, as for error() with a non-zero status, and left the call's block without
+        a fake-return edge.
+        """
+        if stmt is None:
+            return True
+        if isinstance(stmt, (BreakNode, ConditionalBreakNode)):
+            return stmt.target == successor_addr
+        if not isinstance(stmt, Statement) or isinstance(stmt, (Jump, ConditionalJump, Return)):
+            return False
+        if is_statement_terminating(stmt, self.kb.functions):
+            return False
+        ins_addr = stmt.tags.get("ins_addr")
+        if self.function is not None and ins_addr is not None:
+            for callsite in self.function.get_call_sites():
+                node = self.function.get_node(callsite)
+                if node is not None and node.addr <= ins_addr < node.addr + node.size:
+                    return any(
+                        data.get("type") == "fake_return"
+                        for _, _, data in self.function.transition_graph.out_edges(node, data=True)
+                    )
+        return True
 
     def _switch_default_node_needs_stub(self, graph: networkx.DiGraph, head_node, node_a, node_default) -> bool:
         """

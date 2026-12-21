@@ -467,6 +467,83 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         assert "simple_cat(" in text
         assert "copy_cat()" in text
 
+    def test_redis_rewrite_sorted_set_object_cases_do_not_fall_through(self):
+        # rewriteSortedSetObject switches on the sorted set's encoding, with one case for listpacks (176) and one for
+        # skiplists (112). Both reach 0x73ba32 (return 1) when they finish. That block is inside the switch's region,
+        # but it is neither a case entry nor the block the switch was structured to fall out to, so no jump was added
+        # at the end of either case: the listpack case ran on into the skiplist case, and the skiplist case ran on
+        # into the default case's panic.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "redis_server_O2")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        func_addr = 0x73B8C0
+        # a CFG over this function alone shows the defect in a few seconds
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(func_addr, func_addr + 0x500)], function_starts=[func_addr]
+        )
+        proj.analyses.CompleteCallingConventions(analyze_callsites=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+        lines = dec.codegen.text.splitlines()
+        case112 = next(i for i, line in enumerate(lines) if line.strip() == "case 112:")
+        indent = lines[case112][: len(lines[case112]) - len(lines[case112].lstrip())]
+        default = next(i for i in range(case112, len(lines)) if lines[i] == indent + "default:")
+        assert lines[case112 - 1].strip() == "break;", lines[case112 - 4 : case112 + 1]
+        assert lines[default - 1].strip() == "break;", lines[default - 4 : default + 1]
+
+    def test_dir_strftime_empty_field_goes_on_to_the_next_character(self):
+        # in dir's strftime core (0x411700), the case before `case 80:` ends in an if whose arm for n == 0 goes on to
+        # 0x4117e8, the next character of the format. Like 0x73ba32 in the redis test above, that block is inside the
+        # switch's region but is neither a case entry nor the switch's successor, so the n == 0 path ran into the code of
+        # `case 80:`.
+        bin_path = os.path.join(test_location, "x86_64", "decbench_coreutils_dir_O2_noinline_stripped")
+        lines = [line.strip() for line in self._decompile_with_calling_conventions(bin_path, 0x411700).splitlines()]
+        case80 = lines.index("case 80:")
+        assert lines[case80 - 1] == "goto LABEL_4117e8;", lines[case80 - 4 : case80 + 1]
+
+    def test_numfmt_main_adds_no_jump_after_an_error_that_does_not_return(self):
+        # in numfmt's main, the --field case (136) calls error(1, ...) at 0x404976 when fields were already given, and
+        # otherwise goes back to the getopt loop. error() returns only for a zero status, and the CFG has no return
+        # from that call. The case's only successor is the loop head, so the rule in the test above, which ends such a
+        # case with a jump to its only successor, must not count the error path as falling off the case's end:
+        # it did, and the case ended with a second continue after the first.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "numfmt.o")
+        lines = [line.strip() for line in self._decompile_with_calling_conventions(bin_path, 0x404570).splitlines()]
+        assert "case 136:" in lines
+        doubled = [i for i in range(1, len(lines)) if lines[i - 1] == lines[i] == "continue;"]
+        assert not doubled, [lines[i - 4 : i + 1] for i in doubled]
+
+    def test_df_main_adds_no_jump_after_a_usage_that_does_not_return(self):
+        # in df's main, the cases for -P (80), -T (84) and -i (105) set their flag and go back to the getopt loop at
+        # 0x403ae8, or, when header_mode is 4 (--output was given), report the conflict with error() and call usage(1)
+        # at 0x4040c4, which does not return. 0x403ae8 lies outside the region the switch is structured in, so each
+        # case is made to end with a jump to it, and that jump must only be added when a path can go on past the case's
+        # end: the usage path cannot, and counting it put a second, unreachable break after each of the three cases.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "df.o")
+        lines = [line.strip() for line in self._decompile_with_calling_conventions(bin_path, 0x403A00).splitlines()]
+        for case in ("case 80:", "case 84:", "case 105:"):
+            assert case in lines
+        doubled = [i for i in range(1, len(lines)) if lines[i - 1] == lines[i] and lines[i] in ("break;", "continue;")]
+        assert not doubled, [lines[i - 4 : i + 1] for i in doubled]
+
+    def test_binutils_ld_relocate_section_break_out_of_an_inner_switch_ends_the_case(self):
+        # in elf_x86_64_relocate_section (0x5bb7d0), one case of the switch whose default is at 0x5bbab0 ends in a
+        # switch of its own. Every break out of that inner switch goes to 0x5bc05e, the reloc loop's advance (0x5be022,
+        # 0x5be893, 0x5bede3, 0x5bcc6f: jmp 0x5bc05e), which is the outer case's only successor; the inner switch's
+        # other cases end in gotos or in calls that do not return. The rule in the numfmt test above must count those
+        # breaks as going on past the case, or the case runs on into the outer default.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "binutils_ld_bfd_O2")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x5BB7D0, window=0x4000, run_ccc=False)
+        dec = proj.analyses.Decompiler(cfg.functions[0x5BB7D0], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+        lines = dec.codegen.text.splitlines()
+        label = next(i for i, line in enumerate(lines) if line.strip() == "LABEL_5bbab0:")
+        assert lines[label - 1].strip() == "default:", lines[label - 4 : label + 1]
+        assert lines[label - 2].strip() == "break;", lines[label - 5 : label + 1]
+
 
 if __name__ == "__main__":
     unittest.main()
