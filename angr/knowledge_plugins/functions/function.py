@@ -264,8 +264,8 @@ _DEFAULT_PROTOTYPE_SOURCES: Mapping[str, PrototypeSource] = MappingProxyType(
 _NO_INFO: Mapping[str, Any] = MappingProxyType({})
 
 
-# FunctionCore fields that are pickled under their public names
-_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca")
+# Fields that are pickled under their public names
+_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca", "sp_delta")
 
 # FunctionCore flags; pickled states from before the core moved to Rust may hold None for them
 _CORE_BOOL_SLOTS = frozenset(
@@ -339,9 +339,9 @@ class Function(FunctionCore, Serializable):
         "_prototype_sources",
         "_prototypes",
         "_prototypes_resolved",
+        "_sp_delta",
         "_tags",
         "_transition_graph",
-        "sp_delta",
     )
 
     # None until first written: _prototypes/_prototype_sources (both None means only the default flavor with no
@@ -564,7 +564,7 @@ class Function(FunctionCore, Serializable):
         self._function_manager = function_manager
 
         # set by VariableManager
-        self.sp_delta = 0
+        self._sp_delta = 0
         # Calling convention
         self._calling_convention = calling_convention
         # Function prototypes, keyed by decompilation flavor. The default-flavor entry always exists; other
@@ -589,6 +589,19 @@ class Function(FunctionCore, Serializable):
         self._argument_stack_variables = None
 
         self._project: Project | None = None  # will be initialized upon the first access to self.project
+
+    @property
+    def sp_delta(self) -> int:
+        return self._sp_delta
+
+    @sp_delta.setter
+    def sp_delta(self, v: int) -> None:
+        if v == self._sp_delta:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._sp_delta = v
+        self.mark_dirty()
 
     def _set_name(self, v: str) -> None:
         old = self._name
@@ -1774,6 +1787,7 @@ class Function(FunctionCore, Serializable):
         d = self._core_state()
         # Omit the new index slot entirely so earlier readers can still restore the function.
         d.update((k, getattr(self, k)) for k in Function.__slots__ if k not in {"__weakref__", "_block_ranges"})
+        d["sp_delta"] = d.pop("_sp_delta")
         d["_local_transition_graph"] = None
         d["_transition_graph"] = None
         d["_node_objs"] = {}
@@ -3055,7 +3069,7 @@ class Function(FunctionCore, Serializable):
         func.binary_name = self.binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         func._calling_convention = self.calling_convention
         if self._prototypes is None or self._prototype_sources is None:
             func._prototypes = func._prototype_sources = None
@@ -3101,7 +3115,7 @@ class Function(FunctionCore, Serializable):
         func._binary_name = self._binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         if self._prototypes is not None and self._prototype_sources is not None:
             func._prototypes = dict(self._prototypes)
             func._prototype_sources = dict(self._prototype_sources)

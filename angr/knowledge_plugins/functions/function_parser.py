@@ -101,6 +101,7 @@ class FunctionParser:
             obj.returning = function.returning
         obj.alignment = function.is_alignment
         obj.tags.extend(function.tags)
+        obj.sp_delta = function.sp_delta
         obj.binary_name = function.binary_name or ""
         obj.normalized = function.normalized
         obj.calling_convention = (
@@ -263,6 +264,7 @@ class FunctionParser:
         obj._is_plt = cmsg.is_plt
         obj._name = cmsg.name
         obj._tags = tuple(cmsg.tags)
+        obj._sp_delta = cmsg.sp_delta
         obj._binary_name = cmsg.binary_name or obj._get_initial_binary_name()
         if returning is not None:
             obj.returning = returning
