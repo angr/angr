@@ -153,10 +153,17 @@ def demangle_function_name(name: str) -> str:
 
 
 def dirty_func(func):
+    """
+    Decorate a method of Function that modifies the function.
+    """
+
     @wraps(func)
     def wrapper(self, *args, **kwargs):
-        self._dirty = True
-        return func(self, *args, **kwargs)
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            # We must mark the function dirty after the modification
+            self.mark_dirty()
 
     return wrapper
 
@@ -201,7 +208,7 @@ class FunctionInfo(UserDict):
     def _mark_dirty(self) -> None:
         func = self._func
         if func is not None:
-            func._dirty = True
+            func.mark_dirty()
 
     def __getstate__(self):
         return {"data": self.data}
@@ -218,12 +225,12 @@ class FunctionInfo(UserDict):
             )
         if not isinstance(key, str):
             raise TypeError("FunctionInfo only supports str keys.")
-        self._mark_dirty()
         super().__setitem__(key, value)
+        self._mark_dirty()
 
     def __delitem__(self, key):
-        self._mark_dirty()
         super().__delitem__(key)
+        self._mark_dirty()
 
     def copy(self, owner: Function) -> FunctionInfo:  # type: ignore[reportIncompatibleMethodOverride]
         new_info = FunctionInfo(owner)
@@ -579,7 +586,7 @@ class Function(FunctionCore, Serializable):
             self._function_manager.function_name_changed(self.addr, old, v)
             self._function_manager.kb.labels[self.addr] = v
         self._name = v
-        self._dirty = True
+        self.mark_dirty()
 
     # the getters are FunctionCore's; the setters notify the function manager
     name = property(FunctionCore.name.__get__, _set_name)
@@ -588,11 +595,11 @@ class Function(FunctionCore, Serializable):
         if self._from_signature == v:
             return
         self._from_signature = v
-        self._dirty = True
 
         # update the cache
         if self._function_manager is not None:
             self._function_manager.set_from_signature(self.addr, v)
+        self.mark_dirty()
 
     from_signature = property(FunctionCore.from_signature.__get__, _set_from_signature)
 
@@ -600,9 +607,9 @@ class Function(FunctionCore, Serializable):
         if self._is_syscall == v:
             return
         self._is_syscall = v
-        self._dirty = True
         if self._function_manager is not None:
             self._function_manager.set_function_flag(self.addr, FLAG_SYSCALL, v)
+        self.mark_dirty()
 
     is_syscall = property(FunctionCore.is_syscall.__get__, _set_is_syscall)
 
@@ -610,9 +617,9 @@ class Function(FunctionCore, Serializable):
         if self._is_simprocedure == v:
             return
         self._is_simprocedure = v
-        self._dirty = True
         if self._function_manager is not None:
             self._function_manager.set_function_flag(self.addr, FLAG_SIMPROCEDURE, v)
+        self.mark_dirty()
 
     is_simprocedure = property(FunctionCore.is_simprocedure.__get__, _set_is_simprocedure)
 
@@ -620,9 +627,9 @@ class Function(FunctionCore, Serializable):
         if self._is_alignment == v:
             return
         self._is_alignment = v
-        self._dirty = True
         if self._function_manager is not None:
             self._function_manager.set_function_flag(self.addr, FLAG_ALIGNMENT, v)
+        self.mark_dirty()
 
     is_alignment = property(FunctionCore.is_alignment.__get__, _set_is_alignment)
 
@@ -639,9 +646,9 @@ class Function(FunctionCore, Serializable):
         if self._tags == v:
             return
         self._tags = v
-        self._dirty = True
         if self._function_manager is not None:
             self._function_manager.set_func_tags(self.addr, v)
+        self.mark_dirty()
 
     @property
     def project(self) -> Project | None:
@@ -654,11 +661,11 @@ class Function(FunctionCore, Serializable):
         if self._returning == v:
             return
         self._returning = v if v is None else bool(v)
-        self._dirty = True
 
         # update the cache
         if self._function_manager is not None:
             self._function_manager.set_function_returning(self.addr, self._returning)
+        self.mark_dirty()
 
     returning = property(FunctionCore.returning.__get__, _set_returning)
 
@@ -858,7 +865,7 @@ class Function(FunctionCore, Serializable):
         self._prototype_libname = libname
         self._prototypes_resolved = None
         self._prototype_ref_warned = None
-        self._dirty = True
+        self.mark_dirty()
 
     prototype_libname = property(FunctionCore.prototype_libname.__get__, _set_prototype_libname)
 
@@ -1821,6 +1828,10 @@ class Function(FunctionCore, Serializable):
 
     # dirty and mark_dirty() are FunctionCore's
 
+    def _readopt(self) -> None:
+        if self._function_manager is not None:
+            self._function_manager._readopt_function(self)
+
     @dirty_func
     def add_jumpout_site(self, node: CodeNode):
         """
@@ -2155,7 +2166,7 @@ class Function(FunctionCore, Serializable):
             node_objs = self._node_objs = {}
         if created or idx not in node_objs:
             node_objs[idx] = node
-        self._dirty = True
+        self.mark_dirty()
         self._local_transition_graph = None
         if new_local:
             self._block_ranges = None

@@ -125,6 +125,28 @@ impl FunctionCore {
         self.graph = Some(rec.graph);
     }
 
+    /// Sets a field. A new value marks the function as modified.
+    fn set_field<T: PartialEq>(
+        slf: &Bound<'_, Self>,
+        field: impl FnOnce(&mut Self) -> &mut T,
+        v: T,
+    ) -> PyResult<()> {
+        let changed = {
+            let mut core = slf.shared_mut()?;
+            let slot = field(&mut core);
+            if *slot == v {
+                false
+            } else {
+                *slot = v;
+                true
+            }
+        };
+        if changed {
+            Self::mark_dirty(slf)?;
+        }
+        Ok(())
+    }
+
     /// Returns the graph. Raises AngrMetaOnlyFunctionError for a meta-only function.
     pub fn checked_graph(&self, py: Python<'_>) -> PyResult<Option<&Py<FunctionGraph>>> {
         self.graph_or_meta_only().map_err(|e| e.into_pyerr(py))
@@ -307,9 +329,22 @@ impl FunctionCore {
         self.dirty
     }
 
-    fn mark_dirty(&mut self) {
-        self.dirty = true;
+    /// Records that this function was modified. We must call this method after the modification, so that the
+    /// function manager can put an evicted function back into the cache.
+    fn mark_dirty(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let evicted = {
+            let mut core = slf.shared_mut()?;
+            core.dirty = true;
+            core.evicted
+        };
+        if evicted {
+            slf.call_method0(intern!(slf.py(), "_readopt"))?;
+        }
+        Ok(())
     }
+
+    /// Puts this evicted function back into the cache of its function manager. `Function` overrides this method.
+    fn _readopt(&self) {}
 
     #[getter]
     fn is_plt(&self) -> bool {
@@ -317,11 +352,8 @@ impl FunctionCore {
     }
 
     #[setter]
-    fn set_is_plt(&mut self, v: bool) {
-        if self.is_plt != v {
-            self.is_plt = v;
-            self.dirty = true;
-        }
+    fn set_is_plt(slf: &Bound<'_, Self>, v: bool) -> PyResult<()> {
+        Self::set_field(slf, |core| &mut core.is_plt, v)
     }
 
     #[getter]
@@ -330,11 +362,8 @@ impl FunctionCore {
     }
 
     #[setter]
-    fn set_normalized(&mut self, v: bool) {
-        if self.normalized != v {
-            self.normalized = v;
-            self.dirty = true;
-        }
+    fn set_normalized(slf: &Bound<'_, Self>, v: bool) -> PyResult<()> {
+        Self::set_field(slf, |core| &mut core.normalized, v)
     }
 
     #[getter]
@@ -343,11 +372,8 @@ impl FunctionCore {
     }
 
     #[setter]
-    fn set_is_default_name(&mut self, v: bool) {
-        if self.is_default_name != v {
-            self.is_default_name = v;
-            self.dirty = true;
-        }
+    fn set_is_default_name(slf: &Bound<'_, Self>, v: bool) -> PyResult<()> {
+        Self::set_field(slf, |core| &mut core.is_default_name, v)
     }
 
     #[getter]
@@ -356,11 +382,8 @@ impl FunctionCore {
     }
 
     #[setter]
-    fn set_binary_name(&mut self, v: Option<String>) {
-        if self.binary_name != v {
-            self.binary_name = v;
-            self.dirty = true;
-        }
+    fn set_binary_name(slf: &Bound<'_, Self>, v: Option<String>) -> PyResult<()> {
+        Self::set_field(slf, |core| &mut core.binary_name, v)
     }
 
     #[getter]
@@ -369,11 +392,8 @@ impl FunctionCore {
     }
 
     #[setter]
-    fn set_ran_cca(&mut self, v: bool) {
-        if self.ran_cca != v {
-            self.ran_cca = v;
-            self.dirty = true;
-        }
+    fn set_ran_cca(slf: &Bound<'_, Self>, v: bool) -> PyResult<()> {
+        Self::set_field(slf, |core| &mut core.ran_cca, v)
     }
 
     #[getter]

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # pylint: disable=missing-class-docstring,no-self-use,protected-access
 """
-Changes to the FunctionCore fields of a function are saved when the function is spilled.
+Changes to the FunctionCore fields of a function are saved when the function is spilled, and a held evicted function
+follows the changes that the function manager makes to the stored record of the function.
 """
 
 from __future__ import annotations
@@ -44,6 +45,28 @@ class TestFunctionCoreSpilling(unittest.TestCase):
         main = self.fm.get_by_addr(addr)
         for name, value in new_values.items():
             assert getattr(main, name) == value
+
+    def test_mark_alignments_updates_a_held_evicted_function(self):
+        main = self.fm["main"]
+        addr = main.addr
+        self.func_map.evict_all_cached()
+        assert main.evicted and not main.is_alignment
+
+        self.fm.mark_alignments([addr])
+        assert main.is_alignment and self.fm.get_by_addr(addr) is main
+        assert self.fm.is_alignment_cached(addr)
+
+        del main
+        self.func_map.evict_all_cached()
+        assert self.fm.get_by_addr(addr).is_alignment
+
+    def test_mark_alignments_updates_a_spilled_function(self):
+        addr = self.fm["main"].addr
+        self.func_map.evict_all_cached()
+        self.fm.mark_alignments([addr])
+        assert not self.func_map.is_cached(addr)
+        assert self.fm.is_alignment_cached(addr)
+        assert self.fm.get_by_addr(addr).is_alignment
 
 
 if __name__ == "__main__":

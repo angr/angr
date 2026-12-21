@@ -272,16 +272,19 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
     These meta-only Function objects are read-only and may become stale if the full Function is later loaded and
     updated. Therefore, please be extremely cautious when using these meta-only Function objects.
 
+    The Function objects in the cache are the editable instances. There is one editable instance per function.
+    A Function instance becomes "dirty" (Function.dirty) if it has been modified since it was loaded from LMDB.
+    Dirty functions are saved back to LMDB when they are evicted, while clean functions are skipped.
+
+    An eviction saves a dirty function and removes the function from the cache.
+    An evicted function that is still referenced remains the function of its address. A lookup returns the same
+    object, and a modification puts the evicted function back into the cache.
+    An evicted function that is not referenced is freed, and the function is parsed from LMDB at the next lookup.
+
+    One re-entrant lock guards the cache. Cache hits do not take the lock.
+
     SpillingFunctionDict._load_from_lmdb() does not support reentry. If a function being loaded from LMDB triggers
     another load from LMDB, the inner load will raise a RuntimeError.
-
-    A Function instance becomes "dirty" (Function.dirty) if it has been modified since being loaded from LMDB. Dirty
-    functions are always saved back to LMDB when evicted, while clean functions are skipped during eviction.
-
-    A Function instance becomes "evicted" (Function.evicted) and stale if it has been spilled to LMDB. An evicted
-    Function instance may not reflect the most recent state of the function, and any changes to an evicted Function
-    instance will not be saved to LMDB. Therefore, if SpillingFunctionDict is in use, it is advised not to hold a
-    Function instance for too long before using it.
 
     :ivar cache_limit:          The maximum number of functions to keep in memory.
     :ivar rtdb:                 A reference to the RuntimeDb knowledge base plugin.
@@ -289,6 +292,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
     :ivar _spilled_keys:        A set of function addresses that have been spilled to LMDB.
     :ivar _db_batch_size:       The number of functions that are evicted in a single batch.
     :ivar _meta_func_cache:     An LRU cache for meta-only Function objects.
+    :ivar _alive:               A dict of function addresses -> weak references to the editable Function objects.
     :ivar _eviction_enabled:    A flag indicating whether eviction is currently enabled or not.
     """
 
@@ -318,56 +322,55 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._db_batch_size: int = db_batch_size
         self._eviction_enabled: bool = True
         self._loading_from_lmdb: bool = False
-        self._db_load_lock = threading.Lock()
-        self._db_store_lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._alive: dict[K, weakref.ref[Function]] = {}
 
     def __del__(self):
         self._cleanup_lmdb()
 
     def __getitem__(self, addr: K) -> Function:
-        # First try to get from in-memory cache
-        if self.is_cached(addr):
-            try:
-                func = super().__getitem__(addr)
-                # Touch to update LRU order
-                self._touch(addr)
-                return func
-            except KeyError:
-                pass
+        func = self.data.get(addr)
+        if func is not None:
+            self._touch(addr)
+            return func
 
         # not found in memory
         if not isinstance(addr, self._key_types):
             raise TypeError(f"SpillingFunctionDict only supports {self._key_types} as key type")
 
-        # Try to load from LMDB if it's spilled
-        if addr in self._spilled_keys:
-            func = self._load_from_lmdb(addr)
+        with self._lock:
+            func = self._get_uncached(addr)
             if func is not None:
                 return func
-
-        return self._getitem_create_new_function(addr)
+            return self._getitem_create_new_function(addr)
 
     def __setitem__(self, key: K, value: Function) -> None:
-        if key not in self:
-            self._index.add(key)
-        # insert before clearing the spilled flag so that concurrent readers always find the function somewhere
-        super().__setitem__(key, value)
-        self._spilled_keys.discard(key)
-        self._on_function_stored(key)
+        with self._lock:
+            if key not in self:
+                self._index.add(key)
+            value.evicted = False
+            # The previous editable instance is no longer the function of this address
+            self._alive[key] = weakref.ref(value)
+            # insert before clearing the spilled flag so that concurrent readers always find the function somewhere
+            super().__setitem__(key, value)
+            self._spilled_keys.discard(key)
+            self._on_function_stored(key)
 
     def __delitem__(self, key: K) -> None:
-        # Remove from in-memory map if present
-        if self.is_cached(key):
-            super().__delitem__(key)
-        # Remove from spilled set if present; don't remove it from lmdb to save time
-        if key in self._spilled_keys:
-            self._spilled_keys.discard(key)
-        # Remove from LRU order
-        if key in self._lru_order:
-            del self._lru_order[key]
-        # Remove from the index
-        if not self._index.discard(key):
-            raise KeyError(key)
+        with self._lock:
+            self._alive.pop(key, None)
+            # Remove from in-memory map if present
+            if self.is_cached(key):
+                super().__delitem__(key)
+            # Remove from spilled set if present; don't remove it from lmdb to save time
+            if key in self._spilled_keys:
+                self._spilled_keys.discard(key)
+            # Remove from LRU order
+            if key in self._lru_order:
+                del self._lru_order[key]
+            # Remove from the index
+            if not self._index.discard(key):
+                raise KeyError(key)
 
     def __setstate__(self, state: dict):
         self._cache_limit = state["cache_limit"]
@@ -386,8 +389,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._funcsdb = None
         self._eviction_enabled = True
         self._loading_from_lmdb = False
-        self._db_load_lock = threading.Lock()
-        self._db_store_lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._alive = {}
 
         for k, v in state["items"].items():
             # Functions restored from a pickle have no LMDB backing store behind them; mark them dirty so that
@@ -414,26 +417,29 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         )
         # Temporarily disable eviction during copy
         new_dict._eviction_enabled = False
-        # iterate over in-memory functions and copy them
-        for address, function in self.data.items():
-            new_dict._index.add(address)
-            super(SpillingFunctionDict, new_dict).__setitem__(address, function.copy())
-            new_dict._lru_order[address] = None
+        with self._lock:
+            # iterate over in-memory functions and copy them
+            for address, function in self.data.items():
+                new_function = function.copy()
+                new_dict._index.add(address)
+                super(SpillingFunctionDict, new_dict).__setitem__(address, new_function)
+                new_dict._alive[address] = weakref.ref(new_function)
+                new_dict._lru_order[address] = None
 
-        # Copy any remaining spilled addresses and their LMDB data
-        if self._spilled_keys and self._funcsdb is not None:
-            new_dict._init_lmdb()
-            with (
-                self.rtdb.begin_txn(self._funcsdb) as src_txn,
-                self.rtdb.begin_txn(new_dict._funcsdb, write=True) as dst_txn,
-            ):
-                for addr in self._spilled_keys:
-                    key = str(addr).encode("utf-8")
-                    value = src_txn.get(key)
-                    if value is not None:
-                        dst_txn.put(key, value)
-                        new_dict._spilled_keys.add(addr)
-                        new_dict._index.add(addr)
+            # Copy any remaining spilled addresses and their LMDB data
+            if self._spilled_keys and self._funcsdb is not None:
+                new_dict._init_lmdb()
+                with (
+                    self.rtdb.begin_txn(self._funcsdb) as src_txn,
+                    self.rtdb.begin_txn(new_dict._funcsdb, write=True) as dst_txn,
+                ):
+                    for addr in self._spilled_keys:
+                        key = str(addr).encode("utf-8")
+                        value = src_txn.get(key)
+                        if value is not None:
+                            dst_txn.put(key, value)
+                            new_dict._spilled_keys.add(addr)
+                            new_dict._index.add(addr)
 
         new_dict._eviction_enabled = True
         return new_dict
@@ -442,11 +448,13 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         """
         Clear all functions from memory and spilled storage.
         """
-        super().clear()
-        self._lru_order.clear()
-        self._spilled_keys.clear()
-        self._index.clear_addrs()
-        self._cleanup_lmdb()
+        with self._lock:
+            super().clear()
+            self._alive.clear()
+            self._lru_order.clear()
+            self._spilled_keys.clear()
+            self._index.clear_addrs()
+            self._cleanup_lmdb()
 
     def __contains__(self, item) -> bool:
         # Check both in-memory and spilled
@@ -467,26 +475,86 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
     def get[T](self, key: K, default: T, /, meta_only: bool = False) -> Function | T: ...  # type: ignore
 
     def get(self, addr, default=_missing, /, meta_only: bool = False):  # type: ignore
-        # First check in-memory
-        if self.is_cached(addr):
-            try:
-                func = super().__getitem__(addr)
-                self._touch(addr)
-                return func
-            except KeyError:
-                pass
+        func = self.data.get(addr)
+        if func is not None:
+            self._touch(addr)
+        else:
+            with self._lock:
+                if meta_only and addr in self._spilled_keys and not self.is_cached(addr):
+                    func = self._get_spilled_meta(addr)
+                    if func is not None:
+                        return func
+                func = self._get_uncached(addr)
 
-        # Check if spilled to LMDB
-        if addr in self._spilled_keys:
-            if meta_only and addr in self._meta_func_cache:
-                return self._meta_func_cache[addr]
-            func = self._load_from_lmdb(addr, meta_only=meta_only)
-            if func is not None:
-                return func
+        if func is None:
+            if default is _missing:
+                raise KeyError(addr)
+            return default
+        return func
 
-        if default is _missing:
-            raise KeyError(addr)
-        return default
+    def _get_uncached(self, addr: K) -> Function | None:
+        """
+        Get a function that is not in the cache. The caller must hold the lock.
+
+        :return: The function. None if there is no such function.
+        """
+        func = self.data.get(addr)
+        if func is not None:
+            # another thread loaded it while we were waiting for the lock
+            self._touch(addr)
+            return func
+        if addr not in self._spilled_keys:
+            return None
+        func = self._alive_function(addr)
+        if func is not None:
+            # An evicted function that is still referenced remains the function of its address
+            self._readopt(func)
+            return func
+        return self._load_from_lmdb(addr)
+
+    def _alive_function(self, addr: K) -> Function | None:
+        """
+        Get the editable instance of a function if the editable instance is still in memory.
+        """
+        ref = self._alive.get(addr)
+        if ref is None:
+            return None
+        func = ref()
+        if func is None:
+            del self._alive[addr]
+        return func
+
+    def _get_spilled_meta(self, addr: K) -> Function | None:
+        """
+        Get the meta-only copy of a function that is not in the cache. The caller must hold the lock.
+        """
+        func = self._meta_func_cache.get(addr)
+        if func is None:
+            func = self._load_from_lmdb(addr, meta_only=True)
+        return func
+
+    def _readopt(self, func: Function) -> None:
+        """
+        Put an evicted function that is still referenced back into the cache. The caller must hold the lock.
+        """
+        addr = func.addr
+        if not func.evicted or addr not in self._spilled_keys or self._alive_function(addr) is not func:
+            # The function is in the cache, or the function was deleted or replaced
+            return
+        func.evicted = False
+        super().__setitem__(addr, func)
+        self._spilled_keys.discard(addr)
+        self._on_function_stored(addr)
+
+    def readopt_modified(self, func: Function) -> None:
+        """
+        Put a function that was modified after its eviction back into the cache, so that the modification is saved
+        at its next eviction.
+        """
+        with self._lock:
+            # An eviction may have cleared the dirty flag after the modification
+            func._dirty = True
+            self._readopt(func)
 
     def local_block_specs(self, addr: K) -> list[tuple[int, int, bytes | None]]:
         """
@@ -498,7 +566,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if func is not None:
                 return func.local_block_specs()
         if addr in self._spilled_keys and self._funcsdb is not None:
-            with self._db_load_lock, self.rtdb.begin_txn(self._funcsdb) as txn:
+            with self._lock, self.rtdb.begin_txn(self._funcsdb) as txn:
                 value = txn.get(str(addr).encode("utf-8"))
             if value is not None:
                 return FunctionParser.local_block_specs_from_serialized(
@@ -516,7 +584,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if func is not None:
                 return func.local_block_source()
         if addr in self._spilled_keys and self._funcsdb is not None:
-            with self._db_load_lock, self.rtdb.begin_txn(self._funcsdb) as txn:
+            with self._lock, self.rtdb.begin_txn(self._funcsdb) as txn:
                 value = txn.get(str(addr).encode("utf-8"))
             if value is not None:
                 return FunctionParser.local_block_source_from_serialized(
@@ -533,7 +601,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         """
         if addr not in self._spilled_keys or self._funcsdb is None:
             return None
-        with self._db_load_lock, self.rtdb.begin_txn(self._funcsdb) as txn:
+        with self._lock, self.rtdb.begin_txn(self._funcsdb) as txn:
             value = txn.get(str(addr).encode("utf-8"))
         return None if value is None else FunctionParser.size_info_from_serialized(value)
 
@@ -543,7 +611,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         spilled function is read from LMDB without being loaded into the cache, and the LRU order is left alone.
         """
         out: list[tuple[FunctionGraph, bool] | None] = []
-        with self._db_load_lock, contextlib.ExitStack() as stack:
+        with self._lock, contextlib.ExitStack() as stack:
             txn = None if self._funcsdb is None else stack.enter_context(self.rtdb.begin_txn(self._funcsdb))
             for addr in addrs:
                 func = self.data.get(addr)
@@ -582,6 +650,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         spilled = []
         for addr in addrs:
             func = self.data.get(addr)
+            if func is None and addr in self._spilled_keys:
+                # An evicted function that is still referenced remains the function of its address
+                func = self._alive_function(addr)
             if func is not None:
                 func.is_alignment = True
             elif addr in self._spilled_keys and self._funcsdb is not None:
@@ -593,7 +664,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         while True:
             missing = []
             try:
-                with self._db_store_lock, self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
+                with self._lock, self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
                     for addr in spilled:
                         key = str(addr).encode("utf-8")
                         value = txn.get(key)
@@ -703,7 +774,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         :return: True if at least one function was successfully evicted, False otherwise.
         """
-        with self._db_store_lock:
+        with self._lock:
             evicted_any = False
             while self.cached_count > self._cache_limit:
                 # evict in batches, but keep the most recently used half of the cache: callers may still be holding
@@ -741,9 +812,12 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if func is None:
                 # stale LRU entry: the function is not in memory
                 continue
+            # We must set `evicted` before we serialize the function. A modification that the serialization misses then
+            # puts the function back into the cache.
             func.evicted = True
             self._index.set_size_info(lru_addr, func.size, func.cyclomatic_complexity)
             if func.dirty:
+                func._dirty = False
                 funcs_to_evict.append(func)
             evicting.append(lru_addr)
 
@@ -751,9 +825,15 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         # (spilled and present in LMDB), never in between
         if funcs_to_evict:
             self._save_to_lmdb(funcs_to_evict)
+        # We must drop our references so that they do not keep a function alive
+        func = None
+        funcs_to_evict.clear()
         for lru_addr in evicting:
             self._spilled_keys.add(lru_addr)
+            # The function is freed here if nothing else refers to the function
             self.data.pop(lru_addr, None)
+            # We remove the weak reference if the function was freed
+            self._alive_function(lru_addr)
 
         return len(evicting)
 
@@ -817,7 +897,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         if self._funcsdb is None:
             return None
 
-        with self._db_load_lock:
+        with self._lock:
             return self._load_from_lmdb_core(addr, meta_only=meta_only)
 
     def _load_from_lmdb_core(self, addr: K, meta_only: bool = False) -> Function | None:
@@ -858,6 +938,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if meta_only:
                 self._meta_func_cache[addr] = func
             else:
+                self._alive[addr] = weakref.ref(func)
                 # insert before clearing the spilled flag so that concurrent readers always find the function somewhere
                 super().__setitem__(addr, func)
                 self._spilled_keys.discard(addr)
@@ -892,7 +973,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._init_lmdb()
         assert self._funcsdb is not None
 
-        with self._db_store_lock:
+        with self._lock:
             while True:
                 try:
                     with self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
@@ -913,8 +994,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                     self._index.discard_size_info(addr)
                 else:
                     self._index.set_size_info(addr, *info)
+                # drop the stale in-memory copy; LMDB now holds the authoritative data
+                self._alive.pop(addr, None)
                 if self.is_cached(addr):
-                    # drop the stale in-memory copy; LMDB now holds the authoritative data
                     self._lru_order.pop(addr, None)
                     self.data.pop(addr, None)
                 if addr in self._meta_func_cache:
@@ -934,7 +1016,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._init_lmdb()
         assert self._funcsdb is not None
 
-        with self._db_store_lock:
+        with self._lock:
             while True:
                 try:
                     with self.rtdb.begin_txn(self._funcsdb, write=True) as txn:
@@ -969,7 +1051,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         copied: dict[K, bytes] = {}
         if copy_addrs and self.rtdb is not None and self._funcsdb is not None:
-            with self._db_load_lock, self.rtdb.begin_txn(self._funcsdb) as txn:
+            with self._lock, self.rtdb.begin_txn(self._funcsdb) as txn:
                 for addr in copy_addrs:
                     value = txn.get(str(addr).encode("utf-8"))
                     if value is not None:
@@ -1000,10 +1082,10 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._eviction_enabled = False
 
         try:
-            # Make a copy of spilled_addrs since _load_from_lmdb modifies it
-            addrs_to_load = list(self._spilled_keys)
-            for addr in addrs_to_load:
-                self._load_from_lmdb(addr)
+            with self._lock:
+                # Make a copy of spilled_addrs since loading modifies it
+                for addr in list(self._spilled_keys):
+                    self._get_uncached(addr)
         finally:
             self._eviction_enabled = old_eviction_state
 
@@ -1011,9 +1093,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         """
         Evict all cached functions to LMDB.
         """
-        if self.cached_count == 0:
-            return
-        self._evict_n(self.cached_count)
+        with self._lock:
+            if self.cached_count != 0:
+                self._evict_n(self.cached_count)
 
 
 class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, collections.abc.Mapping[K, Function]):
@@ -1615,6 +1697,13 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def get_by_addr(self, addr, meta_only: bool = False) -> Function:
         return self._function_map.get(addr, meta_only=meta_only)
+
+    def _readopt_function(self, func: Function) -> None:
+        """
+        Put a function that was modified after its eviction back into the cache.
+        """
+        if isinstance(self._function_map, SpillingFunctionDict):
+            self._function_map.readopt_modified(func)
 
     def read_graphs(self, addrs: list[K]) -> list[tuple[FunctionGraph, bool]]:
         """
