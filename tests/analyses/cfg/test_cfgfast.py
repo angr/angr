@@ -323,6 +323,14 @@ class TestCfgfast(unittest.TestCase):
         # The call after the taken branch uses the value from the delay slot
         assert self._call_targets(cfg, 0x5446F4) == {0x4A5E08}
 
+    def test_mips_indirect_call_with_several_predecessors(self):
+        # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x4D6C50, 0x4D8500)])
+
+        assert self._call_targets(cfg, 0x4D8274) == {0x4D3088, 0x4D2D5C, 0x4D5EAC, 0x4D6C50}
+        assert self._call_targets(cfg, 0x4D841C) == {0x4D5DD8, 0x4D4C58, 0x4D5EAC, 0x4D6C50, 0x4D6E04}
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),

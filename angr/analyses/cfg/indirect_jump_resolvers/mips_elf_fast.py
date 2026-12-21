@@ -129,7 +129,7 @@ class MipsElfFastResolver(IndirectJumpResolver):
 
         # we support two cases:
         # Case 1. t9 is set in the current block, and jalr $t9 at the end of the same block.
-        # Case 2. t9 is set in both predecessor blocks, and jalr $t9 at the end of the current block.
+        # Case 2. t9 is set in the predecessor blocks, and jalr $t9 at the end of the current block.
 
         # The PIC calling convention puts the address of a function in t9 when the function starts.
         # A block that derives the call target from its incoming t9 gets the value from its predecessor, unless the
@@ -137,8 +137,11 @@ class MipsElfFastResolver(IndirectJumpResolver):
         block_addrs = {block_addr for block_addr, _ in b.slice}
         t9_from_predecessor = addr != func_addr and self._t9_from_incoming_t9(addr, block.size)
         t9_value = None if t9_from_predecessor else func_addr
-        if len(block_addrs) == 2 and addr in block_addrs:
-            first_block_addr = next(iter(block_addrs - {addr}))
+        # Each predecessor block on the slice may leave its own value in t9
+        targets: list[int] = []
+        first_block_addrs = sorted(block_addrs - {addr}) if addr in block_addrs else []
+        t9_values: list[int | None] = [] if first_block_addrs else [t9_value]
+        for first_block_addr in first_block_addrs:
             if first_block_addr != func_addr and self._t9_from_incoming_t9(first_block_addr):
                 first_t9_value = None
             else:
@@ -147,18 +150,23 @@ class MipsElfFastResolver(IndirectJumpResolver):
             if r == Case2Result.SUCCESS:
                 if PROFILING:
                     HITS_CASE_2 += 1
-                return True, [target]
-            if r == Case2Result.FAILURE:
-                return False, []
-            # The current block sets t9 from its incoming t9, so we use the value that the first block leaves in t9
-            if t9_from_predecessor:
-                t9_value = target
+                if target is not None and target not in targets:
+                    targets.append(target)
+            elif r == Case2Result.RESUME:
+                # The current block sets t9 from its incoming t9, so we use the value that the first block leaves in t9
+                resumed_t9_value = target if t9_from_predecessor else t9_value
+                if resumed_t9_value not in t9_values:
+                    t9_values.append(resumed_t9_value)
 
-        target = self._resolve_case_1(addr, block, t9_value, gp_value, cfg)
-        if target is not None:
-            if PROFILING:
-                HITS_CASE_1 += 1
-            return True, [target]
+        for value in t9_values:
+            target = self._resolve_case_1(addr, block, value, gp_value, cfg)
+            if target is not None:
+                if PROFILING:
+                    HITS_CASE_1 += 1
+                if target not in targets:
+                    targets.append(target)
+        if targets:
+            return True, targets
 
         # no luck
         return False, []
