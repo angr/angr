@@ -655,6 +655,142 @@ impl StridedInterval {
     // Set Operations: Intersection, Union, Widen, Complement
     // ================================================================================================
 
+    /// Returns the members as runs that do not wrap. A run is a tuple of its first member, its last member
+    /// and its stride. A wrapping interval has two runs, and the stride continues from one run to the other.
+    fn runs(&self) -> Vec<(BigUint, BigUint, BigUint)> {
+        let StridedInterval::Normal {
+            bits,
+            stride,
+            lower_bound,
+            upper_bound,
+        } = self
+        else {
+            return vec![];
+        };
+        if stride.is_zero() || lower_bound == upper_bound {
+            return vec![(lower_bound.clone(), lower_bound.clone(), BigUint::zero())];
+        }
+        let run = |first: BigUint, steps: BigUint| {
+            let last = &first + &steps * stride;
+            let stride = if steps.is_zero() {
+                BigUint::zero()
+            } else {
+                stride.clone()
+            };
+            (first, last, stride)
+        };
+        let steps = modular_sub(upper_bound, lower_bound, *bits) / stride;
+        let steps_before_wrap = (max_int(*bits) - lower_bound) / stride;
+        if steps <= steps_before_wrap {
+            return vec![run(lower_bound.clone(), steps)];
+        }
+        let modulus = BigUint::one() << *bits;
+        let second = lower_bound + (&steps_before_wrap + BigUint::one()) * stride - modulus;
+        vec![
+            run(second, steps - &steps_before_wrap - BigUint::one()),
+            run(lower_bound.clone(), steps_before_wrap),
+        ]
+    }
+
+    /// Returns the common members of two runs as a run, or None if the two runs do not have a common member
+    fn intersect_runs(
+        a: &(BigUint, BigUint, BigUint),
+        b: &(BigUint, BigUint, BigUint),
+    ) -> Option<(BigUint, BigUint, BigUint)> {
+        let (f1, l1, s1) = a;
+        let (f2, l2, s2) = b;
+        let lo = max(f1, f2).clone();
+        let hi = min(l1, l2).clone();
+        if lo > hi {
+            return None;
+        }
+        // A run with one member has a stride of 0
+        if s1.is_zero() || s2.is_zero() {
+            let (value, other_first, other_stride) = if s1.is_zero() {
+                (f1, f2, s2)
+            } else {
+                (f2, f1, s1)
+            };
+            let is_member = if other_stride.is_zero() {
+                value == other_first
+            } else {
+                ((value - other_first) % other_stride).is_zero()
+            };
+            return is_member.then(|| (value.clone(), value.clone(), BigUint::zero()));
+        }
+        let g = gcd(s1, s2);
+        let to_int = |v: &BigUint| v.to_bigint().unwrap();
+        let (f1i, s1i, s2i, gi) = (to_int(f1), to_int(s1), to_int(s2), to_int(&g));
+        let d = to_int(f2) - &f1i;
+        if !(&d % &gi).is_zero() {
+            // The two runs do not share a residue
+            return None;
+        }
+        // We solve `(s1 / g) * t = (f2 - f1) / g` modulo `s2 / g` for `t`
+        let m2 = &s2i / &gi;
+        let inverse = {
+            // The extended Euclidean algorithm gives the inverse of `s1 / g` modulo `s2 / g`
+            let (mut r0, mut r1) = (&s1i / &gi, m2.clone());
+            let (mut x0, mut x1) = (BigInt::one(), BigInt::zero());
+            while !r1.is_zero() {
+                let q = &r0 / &r1;
+                (r0, r1) = (r1.clone(), r0 - &q * &r1);
+                (x0, x1) = (x1.clone(), x0 - &q * &x1);
+            }
+            x0
+        };
+        let floor_mod = |v: BigInt, m: &BigInt| ((v % m) + m) % m;
+        let t = floor_mod((&d / &gi) * inverse, &m2);
+        let lcm = &s1i * &m2;
+        let any = f1i + &s1i * t;
+        let (loi, hii) = (to_int(&lo), to_int(&hi));
+        let first = &loi + floor_mod(any - &loi, &lcm);
+        if first > hii {
+            return None;
+        }
+        let last = &hii - (&hii - &first) % &lcm;
+        let stride = if first == last { BigInt::zero() } else { lcm };
+        Some((
+            first.to_biguint().unwrap(),
+            last.to_biguint().unwrap(),
+            stride.to_biguint().unwrap(),
+        ))
+    }
+
+    /// Returns the interval with the fewest members that holds every run and starts at the first member of
+    /// a run. The runs must be disjoint and must not wrap.
+    fn join_runs(bits: u32, mut runs: Vec<(BigUint, BigUint, BigUint)>) -> Self {
+        if runs.is_empty() {
+            return Self::empty(bits);
+        }
+        runs.sort();
+        let count = runs.len();
+        let mut best: Option<(BigUint, Self)> = None;
+        for start in 0..count {
+            let origin = &runs[start].0;
+            // The interval starts at `origin` and ends at the last member of the run before `origin`
+            let mut g = BigUint::zero();
+            for (first, _, stride) in &runs {
+                for v in [stride.clone(), modular_sub(first, origin, bits)] {
+                    if !v.is_zero() {
+                        g = if g.is_zero() { v } else { gcd(&g, &v) };
+                    }
+                }
+            }
+            let end = &runs[(start + count - 1) % count].1;
+            let span = modular_sub(end, origin, bits);
+            let members = if g.is_zero() {
+                BigUint::one()
+            } else {
+                &span / &g + BigUint::one()
+            };
+            if best.as_ref().is_none_or(|(fewest, _)| &members < fewest) {
+                best = Some((members, Self::new(bits, g, origin.clone(), end.clone())));
+            }
+        }
+        best.unwrap().1
+    }
+
     /// Finds the intersection of two StridedIntervals
     pub fn intersection(&self, other: &Self) -> Self {
         if self.is_empty() || other.is_empty() {
@@ -684,293 +820,14 @@ impl StridedInterval {
             }
         }
 
-        // Handle wrapping ranges by splitting into non-wrapping parts
-        // A wrapping SI has lower_bound > upper_bound, representing [lower_bound, MAX] ∪ [0, upper_bound]
-        let self_wraps = matches!(self, StridedInterval::Normal { lower_bound, upper_bound, .. } if upper_bound < lower_bound);
-        let other_wraps = matches!(other, StridedInterval::Normal { lower_bound, upper_bound, .. } if upper_bound < lower_bound);
-
-        if self_wraps || other_wraps {
-            // Quick containment check for wrapping SIs to avoid imprecise union
-            if self_wraps && other_wraps {
-                if let (
-                    StridedInterval::Normal {
-                        lower_bound: s_lb,
-                        upper_bound: s_ub,
-                        ..
-                    },
-                    StridedInterval::Normal {
-                        lower_bound: o_lb,
-                        upper_bound: o_ub,
-                        ..
-                    },
-                ) = (self, other)
-                {
-                    // For two wrapping SIs [s_lb, MAX]∪[0, s_ub] and [o_lb, MAX]∪[0, o_ub]:
-                    // self ⊆ other when o_lb <= s_lb && s_ub <= o_ub
-                    if o_lb <= s_lb && s_ub <= o_ub {
-                        return self.clone();
-                    }
-                    if s_lb <= o_lb && o_ub <= s_ub {
-                        return other.clone();
-                    }
-                }
-            } else if self_wraps {
-                // other doesn't wrap: other = [o_lb, o_ub]
-                // self wraps: self = [s_lb, MAX] ∪ [0, s_ub]
-                // other ⊆ self if other is fully in the upper or lower part
-                if let (
-                    StridedInterval::Normal {
-                        lower_bound: s_lb,
-                        upper_bound: s_ub,
-                        ..
-                    },
-                    StridedInterval::Normal {
-                        lower_bound: o_lb,
-                        upper_bound: o_ub,
-                        ..
-                    },
-                ) = (self, other)
-                    && (o_lb >= s_lb || o_ub <= s_ub)
-                    && ((o_lb >= s_lb && o_ub >= s_lb) || (o_lb <= s_ub && o_ub <= s_ub))
-                {
-                    return other.clone();
-                }
-            } else {
-                // self doesn't wrap, other wraps - symmetric case
-                if let (
-                    StridedInterval::Normal {
-                        lower_bound: s_lb,
-                        upper_bound: s_ub,
-                        ..
-                    },
-                    StridedInterval::Normal {
-                        lower_bound: o_lb,
-                        upper_bound: o_ub,
-                        ..
-                    },
-                ) = (self, other)
-                    && (s_lb >= o_lb || s_ub <= o_ub)
-                    && ((s_lb >= o_lb && s_ub >= o_lb) || (s_lb <= o_ub && s_ub <= o_ub))
-                {
-                    return self.clone();
-                }
-            }
-
-            // Fall back to splitting into non-wrapping parts
-            let self_parts = if self_wraps {
-                if let StridedInterval::Normal {
-                    stride,
-                    lower_bound,
-                    upper_bound,
-                    bits,
-                    ..
-                } = self
-                {
-                    vec![
-                        Self::new(*bits, stride.clone(), lower_bound.clone(), max_int(*bits)),
-                        Self::new(*bits, stride.clone(), BigUint::zero(), upper_bound.clone()),
-                    ]
-                } else {
-                    vec![self.clone()]
-                }
-            } else {
-                vec![self.clone()]
-            };
-            let other_parts = if other_wraps {
-                if let StridedInterval::Normal {
-                    stride,
-                    lower_bound,
-                    upper_bound,
-                    bits,
-                    ..
-                } = other
-                {
-                    vec![
-                        Self::new(*bits, stride.clone(), lower_bound.clone(), max_int(*bits)),
-                        Self::new(*bits, stride.clone(), BigUint::zero(), upper_bound.clone()),
-                    ]
-                } else {
-                    vec![other.clone()]
-                }
-            } else {
-                vec![other.clone()]
-            };
-
-            // Collect non-empty partial intersections
-            let mut parts: Vec<Self> = Vec::new();
-            for sp in &self_parts {
-                for op in &other_parts {
-                    let partial = sp.intersection(op);
-                    if !partial.is_empty() {
-                        parts.push(partial);
-                    }
-                }
-            }
-
-            if parts.is_empty() {
-                return Self::empty(self.bits());
-            }
-            if parts.len() == 1 {
-                return parts.into_iter().next().unwrap();
-            }
-
-            // For two non-wrapping parts, try to construct a wrapping SI directly
-            // instead of using union (which may lose precision)
-            if parts.len() == 2 {
-                let (p_lo_0, p_hi_0) = parts[0].get_unsigned_bounds();
-                let (p_lo_1, p_hi_1) = parts[1].get_unsigned_bounds();
-                // If one part is near MAX and other near 0, create wrapping SI
-                if p_hi_0 == max_int(self.bits()) || p_lo_1 == BigUint::zero() {
-                    let stride = match (&parts[0], &parts[1]) {
-                        (
-                            StridedInterval::Normal { stride: s0, .. },
-                            StridedInterval::Normal { stride: s1, .. },
-                        ) => {
-                            if s0.is_zero() && s1.is_zero() {
-                                BigUint::one()
-                            } else if s0.is_zero() {
-                                s1.clone()
-                            } else if s1.is_zero() {
-                                s0.clone()
-                            } else {
-                                gcd(s0, s1)
-                            }
-                        }
-                        _ => BigUint::one(),
-                    };
-                    return Self::new(self.bits(), stride, p_lo_0, p_hi_1);
-                }
-                if p_hi_1 == max_int(self.bits()) || p_lo_0 == BigUint::zero() {
-                    let stride = match (&parts[0], &parts[1]) {
-                        (
-                            StridedInterval::Normal { stride: s0, .. },
-                            StridedInterval::Normal { stride: s1, .. },
-                        ) => {
-                            if s0.is_zero() && s1.is_zero() {
-                                BigUint::one()
-                            } else if s0.is_zero() {
-                                s1.clone()
-                            } else if s1.is_zero() {
-                                s0.clone()
-                            } else {
-                                gcd(s0, s1)
-                            }
-                        }
-                        _ => BigUint::one(),
-                    };
-                    return Self::new(self.bits(), stride, p_lo_1, p_hi_0);
-                }
-            }
-
-            // Fallback: use union (may lose precision)
-            let mut result = Self::empty(self.bits());
-            for p in parts {
-                result = result.union(&p);
-            }
-            return result;
-        }
-
-        // Check if ranges overlap
-        let (self_min, self_max) = self.get_unsigned_bounds();
-        let (other_min, other_max) = other.get_unsigned_bounds();
-
-        // Simple case: one interval is contained within the other
-        if let (
-            StridedInterval::Normal {
-                stride: s_stride, ..
-            },
-            StridedInterval::Normal {
-                stride: o_stride, ..
-            },
-        ) = (self, other)
-        {
-            if self_min >= other_min
-                && self_max <= other_max
-                && (s_stride.is_zero()
-                    || o_stride.is_zero()
-                    || s_stride % o_stride == BigUint::zero())
-            {
-                return self.clone();
-            }
-            if other_min >= self_min
-                && other_max <= self_max
-                && (s_stride.is_zero()
-                    || o_stride.is_zero()
-                    || o_stride % s_stride == BigUint::zero())
-            {
-                return other.clone();
+        // We intersect every pair of runs exactly and return an interval that holds all common runs
+        let mut common = Vec::new();
+        for a in &self.runs() {
+            for b in &other.runs() {
+                common.extend(Self::intersect_runs(a, b));
             }
         }
-
-        // Handle non-overlapping case
-        if (self_min > other_max && self_max > other_max)
-            || (other_min > self_max && other_max > self_max)
-        {
-            return Self::empty(self.bits());
-        }
-
-        // Robust handling of zero strides to avoid division by zero
-        if let (
-            StridedInterval::Normal {
-                stride: s_stride,
-                lower_bound: s_lb,
-                ..
-            },
-            StridedInterval::Normal {
-                stride: o_stride,
-                lower_bound: o_lb,
-                ..
-            },
-        ) = (self, other)
-        {
-            if s_stride.is_zero() && o_stride.is_zero() {
-                if s_lb == o_lb {
-                    return self.clone();
-                } else {
-                    return Self::empty(self.bits());
-                }
-            }
-            if s_stride.is_zero() {
-                if other.contains(self) {
-                    return self.clone();
-                } else {
-                    return Self::empty(self.bits());
-                }
-            }
-            if o_stride.is_zero() {
-                if self.contains(other) {
-                    return other.clone();
-                } else {
-                    return Self::empty(self.bits());
-                }
-            }
-        }
-
-        let (gcd, s_stride, o_stride) = match (self, other) {
-            (
-                StridedInterval::Normal {
-                    stride: s_stride, ..
-                },
-                StridedInterval::Normal {
-                    stride: o_stride, ..
-                },
-            ) => {
-                let gcd = gcd(s_stride, o_stride);
-                (gcd, s_stride, o_stride)
-            }
-            _ => (BigUint::zero(), &BigUint::zero(), &BigUint::zero()),
-        };
-        let new_stride = if gcd.is_zero() {
-            BigUint::zero()
-        } else {
-            (s_stride * o_stride) / &gcd
-        };
-
-        // Find the smallest value >= lower_bound that satisfies both intervals
-        let new_lower = max(self_min, other_min);
-        let new_upper = min(self_max, other_max);
-
-        Self::new(self.bits(), new_stride, new_lower, new_upper)
+        Self::join_runs(self.bits(), common)
     }
 
     /// Finds the union of two StridedIntervals
@@ -3501,6 +3358,103 @@ mod si_set_op_tests {
         let b = StridedInterval::range(32, 30u32, 40u32);
         let result = a.union(&b);
         assert_eq!(result, StridedInterval::range(32, 10u32, 40u32));
+    }
+
+    #[test]
+    fn test_intersection_keeps_the_common_members() {
+        // The first common member is not the larger lower bound
+        assert_eq!(
+            si(8, 4, 2, 14).intersection(&si(8, 1, 3, 13)),
+            si(8, 4, 6, 10)
+        );
+        assert_eq!(
+            si(12, 4, 1738, 2834).intersection(&si(12, 1, 2369, 4020)),
+            si(12, 4, 2370, 2834)
+        );
+        // The two intervals do not share a residue
+        assert!(si(8, 2, 0, 10).intersection(&si(8, 2, 1, 11)).is_empty());
+        assert!(
+            StridedInterval::constant(8, 5u32)
+                .intersection(&si(8, 2, 2, 8))
+                .is_empty()
+        );
+        // A wrapping interval continues its stride across 2^bits
+        assert_eq!(
+            si(8, 3, 251, 6).intersection(&si(8, 1, 0, 10)),
+            si(8, 3, 1, 4)
+        );
+        // The common members are on both sides of 2^bits
+        assert_eq!(
+            si(8, 1, 250, 5).intersection(&si(8, 1, 0, 255)),
+            si(8, 1, 250, 5)
+        );
+        assert_eq!(
+            si(8, 7, 242, 0).intersection(&si(8, 255, 0, 255)),
+            StridedInterval::constant(8, 0u32)
+        );
+        assert_eq!(
+            si(8, 7, 244, 251).intersection(&si(8, 5, 246, 5)),
+            StridedInterval::constant(8, 251u32)
+        );
+    }
+
+    #[test]
+    fn test_intersection_random_sample() {
+        // A fixed pseudo-random sequence
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |bound: u32| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % u64::from(bound)) as u32
+        };
+        for (bits, pairs) in [(8, 20_000), (16, 2_000)] {
+            let modulus = 1u32 << bits;
+            let interval = |next: &mut dyn FnMut(u32) -> u32| {
+                let stride = 1 + next(24);
+                let lower = next(modulus);
+                let steps = next(32.min((modulus - 1) / stride + 1));
+                si(bits, stride, lower, (lower + steps * stride) % modulus)
+            };
+            for _ in 0..pairs {
+                let (x, y) = (interval(&mut next), interval(&mut next));
+                let (xs, ys) = (members(&x), members(&y));
+                let r = x.intersection(&y);
+                let rs = members(&r);
+                let common: Vec<u64> = xs.iter().copied().filter(|v| ys.contains(v)).collect();
+                assert_eq!(r.is_empty(), common.is_empty(), "{x:?} & {y:?} = {r:?}");
+                for v in &common {
+                    assert!(rs.contains(v), "{x:?} & {y:?} = {r:?} misses {v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_intersection_brute_force() {
+        for bits in 1..=3 {
+            let sis: Vec<_> = all_intervals(bits)
+                .into_iter()
+                .map(|x| (members(&x), x))
+                .collect();
+            for (xs, x) in &sis {
+                for (ys, y) in &sis {
+                    let r = x.intersection(y);
+                    let mut rs = members(&r);
+                    let mut common: Vec<u64> =
+                        xs.iter().copied().filter(|v| ys.contains(v)).collect();
+                    for v in &common {
+                        assert!(rs.contains(v), "{x:?} & {y:?} = {r:?} misses {v}");
+                    }
+                    if !x.wraps() && !y.wraps() {
+                        // The result is exact when neither interval wraps
+                        rs.sort_unstable();
+                        common.sort_unstable();
+                        assert_eq!(rs, common, "{x:?} & {y:?} = {r:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
