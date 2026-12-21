@@ -23,11 +23,14 @@ class NotMemoryview:
         self.offset = offset
         self.size = size
 
+    def __buffer__(self, flags):
+        return memoryview(self.obj)[self.offset : self.offset + self.size]
+
     def __getitem__(self, k):
-        return memoryview(self.obj)[self.offset : self.offset + self.size][k]
+        return self.__buffer__(0)[k]
 
     def __setitem__(self, k, v):
-        memoryview(self.obj)[self.offset : self.offset + self.size][k] = v
+        self.__buffer__(0)[k] = v
 
 
 class ClemoryBackerMixin(PagedMemoryMixin):
