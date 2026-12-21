@@ -296,6 +296,38 @@ impl StridedInterval {
         psplit_list
     }
 
+    fn wraps(&self) -> bool {
+        matches!(self, StridedInterval::Normal { lower_bound, upper_bound, .. } if upper_bound < lower_bound)
+    }
+
+    /// Returns the smallest interval that does not wrap and holds every member of this interval
+    fn unwrapped(&self) -> Self {
+        let StridedInterval::Normal {
+            bits,
+            stride,
+            lower_bound,
+            upper_bound,
+        } = self
+        else {
+            return self.clone();
+        };
+        if upper_bound >= lower_bound {
+            return self.clone();
+        }
+        // The members go from 0 to `upper_bound`, and from `lower_bound` to the last member below 2^bits
+        let max_value = max_int(*bits);
+        let last = &max_value - (&max_value - lower_bound) % stride;
+        let first = modular_add(&last, stride, *bits);
+        // We only keep the stride when one of the two parts has more than one member
+        let gap = lower_bound - &first;
+        let new_stride = if &last > lower_bound || upper_bound > &first {
+            gcd(stride, &gap)
+        } else {
+            gap
+        };
+        Self::new(*bits, new_stride, first, last)
+    }
+
     /// Gets the unsigned bounds as a tuple (min, max)
     pub fn get_unsigned_bounds(&self) -> (BigUint, BigUint) {
         match self {
@@ -973,57 +1005,80 @@ impl StridedInterval {
             }
         }
 
-        // Simple case: one interval is contained within the other
-        if self.contains(other) {
-            return self.clone();
+        let (
+            StridedInterval::Normal {
+                bits,
+                stride: s1,
+                lower_bound: l1,
+                upper_bound: u1,
+            },
+            StridedInterval::Normal {
+                stride: s2,
+                lower_bound: l2,
+                upper_bound: u2,
+                ..
+            },
+        ) = (self, other)
+        else {
+            unreachable!("empty intervals are handled above");
+        };
+        let bits = *bits;
+        let modulus = BigUint::one() << bits;
+        let span1 = modular_sub(u1, l1, bits);
+        let span2 = modular_sub(u2, l2, bits);
+        // `gcd(0, 0)` returns 1, so we use 0 for two constants
+        let g12 = if s1.is_zero() && s2.is_zero() {
+            BigUint::zero()
+        } else {
+            gcd(s1, s2)
+        };
+        // Returns the stride and the span of the run that starts at `la` and holds both operands.
+        // Returns None if the members of the second operand reach `la + 2^bits`.
+        let cover = |la: &BigUint,
+                     spa: &BigUint,
+                     lb: &BigUint,
+                     spb: &BigUint|
+         -> Option<(BigUint, BigUint)> {
+            let d = modular_sub(lb, la, bits);
+            if &d + spb >= modulus {
+                return None;
+            }
+            let span = max(spa.clone(), &d + spb);
+            Some((gcd(&g12, &d), span))
+        };
+        let new_from = |la: &BigUint, (g, span): (BigUint, BigUint)| {
+            Self::new(bits, g, la.clone(), modular_add(la, &span, bits))
+        };
+        let from1 = cover(l1, &span1, l2, &span2);
+        let from2 = cover(l2, &span2, l1, &span1);
+        if l1 <= u1 && l2 <= u2 {
+            // Neither operand wraps, so we start the run at the lower one of the two lower bounds
+            return if l1 <= l2 {
+                new_from(l1, from1.unwrap())
+            } else {
+                new_from(l2, from2.unwrap())
+            };
         }
-        if other.contains(self) {
-            return other.clone();
-        }
-
-        // Calculate the new bounds
-        let (self_min, self_max) = self.get_unsigned_bounds();
-        let (other_min, other_max) = other.get_unsigned_bounds();
-
-        let new_lower = min(self_min, other_min);
-        let new_upper = max(self_max, other_max);
-
-        // For union, handle special cases to avoid GCD(0,0) and division by zero
-        let new_stride = match (self, other) {
-            (
-                StridedInterval::Normal {
-                    stride: s_stride,
-                    lower_bound: s_lb,
-                    upper_bound: s_ub,
-                    ..
-                },
-                StridedInterval::Normal {
-                    stride: o_stride,
-                    lower_bound: o_lb,
-                    upper_bound: o_ub,
-                    ..
-                },
-            ) => {
-                if s_stride.is_zero() && o_stride.is_zero() {
-                    if s_lb == o_lb && s_ub == o_ub {
-                        BigUint::zero()
-                    } else if s_lb > o_lb {
-                        s_lb - o_lb
-                    } else {
-                        o_lb - s_lb
-                    }
-                } else if s_stride.is_zero() {
-                    o_stride.clone()
-                } else if o_stride.is_zero() {
-                    s_stride.clone()
+        match (from1, from2) {
+            (Some(a), Some(b)) => {
+                // We take the run with fewer members
+                if &a.1 / &a.0 <= &b.1 / &b.0 {
+                    new_from(l1, a)
                 } else {
-                    gcd(s_stride, o_stride)
+                    new_from(l2, b)
                 }
             }
-            _ => BigUint::one(),
-        };
-
-        Self::new(self.bits(), new_stride, new_lower, new_upper)
+            (Some(a), None) => new_from(l1, a),
+            (None, Some(b)) => new_from(l2, b),
+            (None, None) => {
+                // The two operands together go around the whole range, so we only keep their residue modulo a power
+                // of two
+                let g = gcd(&gcd(&g12, &modular_sub(l2, l1, bits)), &modulus);
+                let r = l1 % &g;
+                let upper = &modulus - &g + &r;
+                Self::new(bits, g, r, upper)
+            }
+        }
     }
 
     /// Create a widened interval by extending bounds
@@ -2408,6 +2463,14 @@ impl StridedInterval {
                     let factor = BigUint::one() << shift;
                     let new_stride = stride * &factor;
                     let new_lower = modular_mul(lower_bound, &factor, *bits);
+                    let modulus = BigUint::one() << *bits;
+                    if modular_sub(upper_bound, lower_bound, *bits) * &factor >= modulus {
+                        // The shifted run is longer than 2^bits, so we only keep its residue modulo gcd(stride, 2^bits)
+                        let g = gcd(&new_stride, &modulus);
+                        let r = &new_lower % &g;
+                        let upper = &modulus - &g + &r;
+                        return Ok(Self::new(*bits, g, r, upper));
+                    }
                     let new_upper = modular_mul(upper_bound, &factor, *bits);
                     return Ok(Self::new(*bits, new_stride, new_lower, new_upper));
                 }
@@ -2872,62 +2935,41 @@ impl StridedInterval {
             return Self::empty(high_bit - low_bit + 1);
         }
 
-        match self {
-            StridedInterval::Normal {
-                stride,
-                lower_bound,
-                upper_bound,
-                ..
-            } => {
-                // First shift right by low_bit
-                let shifted_lower = lower_bound >> low_bit;
-                let shifted_upper = upper_bound >> low_bit;
-
-                // Then mask to only keep the bits we want
-                let mask = (BigUint::one() << (high_bit - low_bit + 1)) - BigUint::one();
-                let new_lower = &shifted_lower & &mask;
-                let new_upper = &shifted_upper & &mask;
-
-                // Compute new stride - preserve if possible
-                let new_stride = if stride.is_zero() {
-                    BigUint::zero()
-                } else {
-                    // Check if stride is preserved after extraction
-                    let shift_divisor = BigUint::one() << low_bit;
-
-                    // If stride is divisible by 2^low_bit, we can preserve it
-                    if stride % &shift_divisor == BigUint::zero() {
-                        let preserved_stride = stride / &shift_divisor;
-                        // Make sure the preserved stride doesn't exceed the new range
-                        let range = if new_upper >= new_lower {
-                            &new_upper - &new_lower
-                        } else {
-                            BigUint::zero()
-                        };
-                        if preserved_stride <= range {
-                            preserved_stride
-                        } else {
-                            BigUint::one()
-                        }
-                    } else {
-                        // Find GCD to get the best stride we can preserve
-                        let gcd = gcd(stride, &shift_divisor);
-                        if gcd > BigUint::one() {
-                            let candidate = &gcd / &shift_divisor;
-                            if candidate.is_zero() {
-                                BigUint::one()
-                            } else {
-                                candidate
-                            }
-                        } else {
-                            BigUint::one()
-                        }
-                    }
-                };
-
-                Self::new(high_bit - low_bit + 1, new_stride, new_lower, new_upper)
-            }
-            StridedInterval::Empty { .. } => Self::empty(high_bit - low_bit + 1),
+        let width = high_bit - low_bit + 1;
+        let StridedInterval::Normal {
+            bits,
+            stride,
+            lower_bound,
+            upper_bound,
+        } = self
+        else {
+            return Self::empty(width);
+        };
+        // The members are `lower + i * stride` with `i * stride <= span`. We shift the members as integers,
+        // so the shifted members go from `first` to `last` without wrapping.
+        let span = modular_sub(upper_bound, lower_bound, *bits);
+        let first = lower_bound >> low_bit;
+        let last = (lower_bound + &span) >> low_bit;
+        let modulus = BigUint::one() << width;
+        let mask = &modulus - BigUint::one();
+        // A stride that is a multiple of 2^low_bit does not change the low bits, so we keep the shifted stride
+        let divisible = (stride % (BigUint::one() << low_bit)).is_zero();
+        let new_stride = if divisible {
+            stride >> low_bit
+        } else {
+            BigUint::one()
+        };
+        if &last - &first < mask || (&last - &first == mask && !new_stride.is_one()) {
+            // The shifted run is shorter than 2^width, so we truncate its two ends to `width` bits
+            Self::new(width, new_stride, &first & &mask, &last & &mask)
+        } else if divisible {
+            // The shifted run is longer than 2^width, so we only keep its residue modulo gcd(stride, 2^width)
+            let g = gcd(&new_stride, &modulus);
+            let r = &first % &g;
+            let upper = &modulus - &g + &r;
+            Self::new(width, g, r, upper)
+        } else {
+            Self::top(width)
         }
     }
 
@@ -2945,6 +2987,12 @@ impl StridedInterval {
             ) => Self::empty(bits + other_bits),
             (StridedInterval::Normal { bits, .. }, StridedInterval::Empty { bits: other_bits }) => {
                 Self::empty(bits + other_bits)
+            }
+            (StridedInterval::Normal { .. }, StridedInterval::Normal { .. })
+                if self.wraps() || other.wraps() =>
+            {
+                // The bounds of a wrapping operand do not bound its members, so we remove the wrapping first
+                self.unwrapped().concat(&other.unwrapped())
             }
             (
                 StridedInterval::Normal {
@@ -3017,9 +3065,19 @@ impl StridedInterval {
                 if extra_bits == 0 {
                     return self.clone();
                 }
+                // The members after the wrap move by 2^new_bits - 2^bits in the wider interval, so we use a stride
+                // that divides this distance
+                let new_stride = if self.wraps() {
+                    gcd(
+                        stride,
+                        &((BigUint::one() << new_bits) - (BigUint::one() << self.bits())),
+                    )
+                } else {
+                    stride.clone()
+                };
                 Self::new(
                     new_bits,
-                    stride.clone(),
+                    new_stride,
                     lower_bound.clone(),
                     upper_bound.clone(),
                 )
@@ -3060,7 +3118,13 @@ impl StridedInterval {
                     upper_bound.clone()
                 };
 
-                Self::new(new_bits, stride.clone(), new_lower, new_upper)
+                // Only the negative members get the extension bits, so we use a stride that divides the extension
+                let new_stride = if self.nsplit().len() > 1 {
+                    gcd(stride, &(&extension_mask << *bits))
+                } else {
+                    stride.clone()
+                };
+                Self::new(new_bits, new_stride, new_lower, new_upper)
             }
         }
     }
@@ -3376,7 +3440,55 @@ mod si_properties_tests {
 
 #[cfg(test)]
 mod si_set_op_tests {
+    use super::si_bitvector_ext_op_tests::{all_intervals, members, si};
     use super::*;
+
+    #[test]
+    fn test_union_keeps_the_offset_between_the_operands() {
+        // The constant is not on the stride of the other interval
+        assert_eq!(
+            StridedInterval::constant(4, 0u32).union(&si(4, 2, 1, 3)),
+            si(4, 1, 0, 3)
+        );
+        assert_eq!(
+            StridedInterval::constant(8, 14u32).union(&si(8, 49, 15, 64)),
+            si(8, 1, 14, 64)
+        );
+        // The stride of two constants is their distance
+        assert_eq!(
+            StridedInterval::constant(8, 3u32).union(&StridedInterval::constant(8, 11u32)),
+            si(8, 8, 3, 11)
+        );
+        // An operand that the other operand contains does not change the result
+        assert_eq!(
+            si(8, 2, 0, 10).union(&StridedInterval::constant(8, 4u32)),
+            si(8, 2, 0, 10)
+        );
+        // With a wrapping operand, we take the shorter one of the two runs
+        assert_eq!(
+            si(8, 1, 0xf0, 0x10).union(&StridedInterval::constant(8, 0x20u32)),
+            si(8, 1, 0xf0, 0x20)
+        );
+    }
+
+    #[test]
+    fn test_union_brute_force() {
+        for bits in 1..=3 {
+            let sis: Vec<_> = all_intervals(bits)
+                .into_iter()
+                .map(|x| (members(&x), x))
+                .collect();
+            for (xs, x) in &sis {
+                for (ys, y) in &sis {
+                    let r = x.union(y);
+                    let rs = members(&r);
+                    for v in xs.iter().chain(ys) {
+                        assert!(rs.contains(v), "{x:?} | {y:?} = {r:?} misses {v}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_union() {
@@ -3688,7 +3800,40 @@ mod si_bitwise_op_tests {
 
 #[cfg(test)]
 mod si_shift_op_tests {
+    use super::si_bitvector_ext_op_tests::{all_intervals, members, si};
     use super::*;
+
+    #[test]
+    fn test_shl_by_a_constant_that_laps() {
+        // [0, 5] << 3 in 5 bits is 0, 8, 16, 24, 0, 8
+        let r = si(5, 1, 0, 5)
+            .shl(&StridedInterval::constant(5, 3u32))
+            .unwrap();
+        assert_eq!(r, si(5, 8, 0, 24));
+        // A shifted run that is shorter than 2^bits keeps its bounds
+        let r = si(8, 1, 1, 3)
+            .shl(&StridedInterval::constant(8, 4u32))
+            .unwrap();
+        assert_eq!(r, si(8, 16, 0x10, 0x30));
+    }
+
+    #[test]
+    fn test_shl_by_a_constant_brute_force() {
+        for bits in 1..=5 {
+            let modulus = 1u64 << bits;
+            for x in all_intervals(bits) {
+                let xs = members(&x);
+                for k in 0..=bits {
+                    let r = x.shl(&StridedInterval::constant(bits, k)).unwrap();
+                    let rs = members(&r);
+                    for v in &xs {
+                        let t = if k >= bits { 0 } else { (v << k) % modulus };
+                        assert!(rs.contains(&t), "{x:?} << {k} = {r:?} misses {t}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_shl_with_range() {
@@ -3768,6 +3913,194 @@ mod si_shift_op_tests {
 #[cfg(test)]
 mod si_bitvector_ext_op_tests {
     use super::*;
+
+    pub(super) fn si(bits: u32, stride: u32, lower: u32, upper: u32) -> StridedInterval {
+        StridedInterval::new(
+            bits,
+            BigUint::from(stride),
+            BigUint::from(lower),
+            BigUint::from(upper),
+        )
+    }
+
+    /// Returns the members of a well-formed interval
+    pub(super) fn members(si: &StridedInterval) -> Vec<u64> {
+        let StridedInterval::Normal {
+            bits,
+            stride,
+            lower_bound,
+            upper_bound,
+        } = si
+        else {
+            return vec![];
+        };
+        let modulus = 1u64 << bits;
+        let (a, b, s) = (
+            lower_bound.to_u64().unwrap(),
+            upper_bound.to_u64().unwrap(),
+            stride.to_u64().unwrap(),
+        );
+        let span = (b + modulus - a) % modulus;
+        if s == 0 {
+            return vec![a];
+        }
+        assert_eq!(span % s, 0, "ill-formed {si:?}");
+        (0..=span / s).map(|i| (a + i * s) % modulus).collect()
+    }
+
+    /// Returns every well-formed interval of `bits` bits
+    pub(super) fn all_intervals(bits: u32) -> Vec<StridedInterval> {
+        let modulus = 1u32 << bits;
+        let mut out = vec![];
+        for lower in 0..modulus {
+            out.push(StridedInterval::constant(bits, lower));
+            for stride in 1..modulus {
+                for k in (1..).take_while(|k| k * stride < modulus) {
+                    out.push(si(bits, stride, lower, (lower + k * stride) % modulus));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_extract_covers_every_member() {
+        // Bit 0 of [1, 0xffff] is 0 or 1
+        assert_eq!(si(16, 1, 1, 0xffff).extract(0, 0), si(1, 1, 0, 1));
+        // Bit 2 of {4, 8, 12} is 1, 0, 1
+        assert_eq!(si(16, 4, 4, 12).extract(2, 2), si(1, 1, 0, 1));
+        // The low two bits of [2, 5] are 2, 3, 0, 1
+        assert!(si(16, 1, 2, 5).extract(1, 0).is_top());
+        assert!(si(16, 1, 2, 0x401).extract(3, 0).is_top());
+        // The low 8 bits of the wrapping 16-bit interval [-4, 3] are a wrapping interval
+        assert_eq!(si(16, 1, 0xfffc, 3).extract(7, 0), si(8, 1, 0xfc, 3));
+        // Bits 3..1 of [0xe, 0x12] are 7, 0, 1, which is a wrapping interval
+        assert_eq!(si(16, 1, 0xe, 0x12).extract(3, 1), si(3, 1, 7, 1));
+        // A shifted run that is longer than 2^width keeps its residue
+        assert_eq!(si(10, 4, 0, 0x3fc).extract(7, 0), si(8, 4, 0, 0xfc));
+        assert_eq!(
+            si(16, 0x100, 0x12, 0xf12).extract(7, 0),
+            StridedInterval::constant(8, 0x12u32)
+        );
+        // A run inside one block of 2^width stays exact
+        assert_eq!(si(16, 1, 0x12, 0x1e).extract(3, 0), si(4, 1, 2, 14));
+        assert_eq!(si(16, 8, 0x10, 0x30).extract(15, 3), si(13, 1, 2, 6));
+    }
+
+    #[test]
+    fn test_extract_brute_force() {
+        for bits in 1..=5 {
+            for x in all_intervals(bits) {
+                let xs = members(&x);
+                for high in 0..bits {
+                    for low in 0..=high {
+                        let width = high - low + 1;
+                        let r = x.extract(high, low);
+                        assert_eq!(r.bits(), width);
+                        let rs = members(&r);
+                        let mut truth: Vec<u64> =
+                            xs.iter().map(|v| (v >> low) & ((1 << width) - 1)).collect();
+                        truth.sort_unstable();
+                        truth.dedup();
+                        for v in &truth {
+                            assert!(rs.contains(v), "{x:?}[{high}:{low}] = {r:?} misses {v}");
+                        }
+                        // The result is exact when the stride keeps the bits below `low`
+                        // and the shifted run is shorter than 2^width
+                        let StridedInterval::Normal { stride, .. } = &x else {
+                            unreachable!()
+                        };
+                        let span = (xs.len() as u64 - 1) * stride.to_u64().unwrap();
+                        let first = xs[0] >> low;
+                        if stride.to_u64().unwrap() % (1 << low) == 0
+                            && ((xs[0] + span) >> low) - first < (1 << width)
+                        {
+                            assert_eq!(
+                                rs.len(),
+                                truth.len(),
+                                "{x:?}[{high}:{low}] = {r:?} is not exact"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_extend_a_wrapping_or_sign_straddling_interval() {
+        // In {0xfe, 0x05}, the member 0x05 is 0xff00 below its place in a 16-bit run from 0xfe
+        let r = si(8, 7, 0xfe, 0x05).zero_extend(8);
+        assert!(
+            r.contains_value(&BigUint::from(0xfeu32)) && r.contains_value(&BigUint::from(0x05u32))
+        );
+        // In {0x7d, 0x84}, only the negative member gets the extension bits
+        let r = si(8, 7, 0x7d, 0x84).sign_extend(8);
+        assert!(
+            r.contains_value(&BigUint::from(0x7du32))
+                && r.contains_value(&BigUint::from(0xff84u32))
+        );
+        // We keep a stride that divides the extension
+        assert_eq!(si(8, 4, 0xfc, 0x04).zero_extend(8), si(16, 4, 0xfc, 0x04));
+        assert_eq!(si(8, 4, 0x7c, 0x84).sign_extend(8), si(16, 4, 0x7c, 0xff84));
+    }
+
+    #[test]
+    fn test_concat_of_a_wrapping_interval() {
+        // 0 .. {0xe, 0xf, 0, 1}
+        let r = StridedInterval::constant(4, 0u32).concat(&si(4, 1, 0xe, 0x1));
+        assert_eq!(r, si(8, 1, 0, 0xf));
+        // {0xf, 0} .. 3
+        let r = si(4, 1, 0xf, 0).concat(&StridedInterval::constant(4, 3u32));
+        assert_eq!(r, si(8, 0xf0, 0x03, 0xf3));
+    }
+
+    #[test]
+    fn test_extend_brute_force() {
+        for bits in 1..=5 {
+            for x in all_intervals(bits) {
+                let xs = members(&x);
+                for extra in 1..=3 {
+                    let z = members(&x.zero_extend(extra));
+                    let s = members(&x.sign_extend(extra));
+                    for v in &xs {
+                        let sv = if v >> (bits - 1) == 1 {
+                            v | (((1 << extra) - 1) << bits)
+                        } else {
+                            *v
+                        };
+                        assert!(z.contains(v), "zext({x:?}, {extra}) misses {v}");
+                        assert!(s.contains(&sv), "sext({x:?}, {extra}) misses {sv}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_concat_brute_force() {
+        for (hb, lb) in [(1, 3), (3, 1), (3, 3)] {
+            let lows: Vec<_> = all_intervals(lb)
+                .into_iter()
+                .map(|y| (members(&y), y))
+                .collect();
+            for x in all_intervals(hb) {
+                let xs = members(&x);
+                for (ys, y) in &lows {
+                    let r = x.concat(y);
+                    let rs = members(&r);
+                    for a in &xs {
+                        for b in ys {
+                            assert!(
+                                rs.contains(&((a << lb) | b)),
+                                "{x:?} .. {y:?} = {r:?} misses {a}..{b}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_extract_preserves_stride() {
