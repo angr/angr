@@ -809,8 +809,10 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         if not self._lru_order:
             return 0
 
-        funcs_to_evict = []
+        records: list[tuple[bytes, bytes]] = []
         evicting = []
+        saving = []
+        error: Exception | None = None
         # pop from the LRU front instead of iterating: no snapshot of _lru_order is needed, and a concurrent reader
         # that touches the LRU in the meantime cannot invalidate an iterator we no longer hold
         while len(evicting) < n:
@@ -825,19 +827,45 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             # We must set `evicted` before we serialize the function. A modification that the serialization misses then
             # puts the function back into the cache.
             func.evicted = True
-            self._index.set_size_info(lru_addr, func.size, func.cyclomatic_complexity)
             if func.dirty:
                 func._dirty = False
-                funcs_to_evict.append(func)
+                try:
+                    record = func.serialize_to_cmessage().SerializeToString()
+                except Exception as ex:  # pylint:disable=broad-exception-caught
+                    # The function stays in the cache
+                    func._dirty = True
+                    func.evicted = False
+                    self._lru_order[lru_addr] = None
+                    if isinstance(ex, RuntimeError):
+                        # Another thread is modifying the function
+                        continue
+                    # We raise the exception after we evict the functions before this function
+                    error = ex
+                    break
+                records.append((str(lru_addr).encode("utf-8"), record))
+                saving.append(func)
+            self._index.set_size_info(lru_addr, func.size, func.cyclomatic_complexity)
             evicting.append(lru_addr)
 
         # persist first, then drop from memory: a concurrent reader always finds a function either cached or
         # (spilled and present in LMDB), never in between
-        if funcs_to_evict:
-            self._save_to_lmdb(funcs_to_evict)
+        if records:
+            try:
+                self._save_to_lmdb(records)
+            except BaseException:
+                # No function was saved, so all functions stay in the cache
+                for func in saving:
+                    func._dirty = True
+                for lru_addr in reversed(evicting):
+                    func = self.data.get(lru_addr)
+                    if func is not None:
+                        func.evicted = False
+                        self._lru_order[lru_addr] = None
+                        self._lru_order.move_to_end(lru_addr, last=False)
+                raise
         # We must drop our references so that they do not keep a function alive
         func = None
-        funcs_to_evict.clear()
+        saving.clear()
         for lru_addr in evicting:
             self._spilled_keys.add(lru_addr)
             # The function is freed here if nothing else refers to the function
@@ -845,6 +873,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             # We remove the weak reference if the function was freed
             self._alive_function(lru_addr)
 
+        if error is not None:
+            raise error
         return len(evicting)
 
     #
@@ -867,15 +897,12 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             self.rtdb.drop_db(self._funcsdb)
             self._funcsdb = None
 
-    def _save_to_lmdb(self, funcs: list[Function]) -> None:
+    def _save_to_lmdb(self, records: list[tuple[bytes, bytes]]) -> None:
         """
-        Save multiple functions to LMDB.
+        Save the serialized records of multiple functions to LMDB.
         """
         self._init_lmdb()
         assert self._funcsdb is not None
-
-        # We must serialize the functions before we begin the transaction
-        records = [(str(func.addr).encode("utf-8"), func.serialize_to_cmessage().SerializeToString()) for func in funcs]
 
         while True:
             try:
