@@ -298,6 +298,38 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
             end = next(i for i in range(close, len(lines)) if lines[i].lstrip().startswith("} while ("))
             assert lines[end - 1].strip() == "}"
 
+    def _decompile_zlib_minigzip(self, func_addr: int) -> str:
+        bin_path = os.path.join(test_location, "x86_64", "decbench", "zlib_minigzip_O0_stripped")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+        return dec.codegen.text
+
+    def test_zlib_inflate_flags_goes_on_to_the_time_field(self):
+        # In inflate, the FLAGS state ends by setting the mode to 16182 (TIME) and jumping to 0x40ba7a, the head of
+        # TIME's NEEDBITS(32) loop. Structuring that loop dropped its head block together with the block's label, so no
+        # node had the address 0x40ba7a any more, GotoSimplifier deleted the goto as useless, and FLAGS ran into the
+        # code of case 16193 (STORED) instead.
+        text = self._decompile_zlib_minigzip(0x40B568)
+        lines = text.splitlines()
+        stores = [i for i, line in enumerate(lines) if line.strip().endswith(" = 16182;")]
+        assert len(stores) == 1
+        assert lines[stores[0] + 1].strip() == "goto LABEL_40ba7a;"
+        assert sum(1 for line in lines if line.strip() == "LABEL_40ba7a:") == 1
+
+    def test_zlib_minigzip_write_loop_head_keeps_its_label(self):
+        # Paths of the loop at 0x4042ba go to 0x404390, the head of the loop that writes out the buffer. When they
+        # become gotos, they need the label of that head, which structuring the write loop used to drop; the goto was
+        # then printed with a label that the function does not define.
+        text = self._decompile_zlib_minigzip(0x404176)
+        targets = set(re.findall(r"goto (LABEL_\w+);", text))
+        labels = set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
+        assert targets <= labels, targets - labels
+
 
 if __name__ == "__main__":
     unittest.main()

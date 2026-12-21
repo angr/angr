@@ -543,17 +543,28 @@ class PhoenixStructurer(StructurerBase):
                         # c = !c
                         if PhoenixStructurer._is_single_statement_block(node):
                             # the single-statement-block check is to ensure we don't execute any code before the
-                            # conditional jump. this way the entire node can be dropped.
+                            # conditional jump. this way the node's statement can be dropped.
                             edge_cond_left = self.cond_proc.recover_edge_condition(full_graph_raw, head_block, left)
                             new_node = SequenceNode(node.addr, nodes=[left])
                             loop_node = LoopNode("while", edge_cond_left, new_node, addr=node.addr)
+                            # node's labels stay in front of the loop: an entry into the loop that becomes a goto later
+                            # still needs its target, and a goto there must test the loop condition again
+                            labels: list[Statement] = list(self._collect_labels(node))
+                            replacement = loop_node
+                            if labels:
+                                label_node = (
+                                    node.copy(statements=labels)
+                                    if isinstance(node, Block)
+                                    else Block(node.addr, 0, statements=labels)
+                                )
+                                replacement = SequenceNode(node.addr, nodes=[label_node, loop_node])
 
                             self.replace_nodes_both(
-                                node, loop_node, old_node_1=left, self_loop=False, drop_refinement_marks=True
+                                node, replacement, old_node_1=left, self_loop=False, drop_refinement_marks=True
                             )
 
                             # ensure the loop has only one successor: the right node
-                            self._remove_edges_except_overlay(loop_node, right)
+                            self._remove_edges_except_overlay(replacement, right)
 
                             return True, loop_node, right
                         # we generate a while-true loop instead
