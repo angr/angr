@@ -762,6 +762,13 @@ class CallingConventionAnalysis(Analysis):
         args_observation_point = self._callsite_args_observation_point(caller_block, call_insn_addr)
         observation_points: list = [args_observation_point, ("node", caller_block_addr, OP_AFTER)]
 
+        call_site_addrs = set(func.get_call_sites())
+        call_pred_addrs = {
+            pred.addr
+            for pred in subgraph.predecessors(caller_block)
+            if pred is not caller_block and pred.addr in call_site_addrs
+        }
+
         # find the return site
         return_site_block = next(iter(subgraph.successors(caller_block)), None)
         if return_site_block is not None:
@@ -774,7 +781,7 @@ class CallingConventionAnalysis(Analysis):
             flavor=self._flavor,
         )
         # rda_model: Optional[ReachingDefinitionsModel] = self.kb.defs.get_model(caller.addr)
-        return self._collect_callsite_fact(caller_block, args_observation_point, rda.model)
+        return self._collect_callsite_fact(caller_block, args_observation_point, rda.model, call_pred_addrs)
 
     def _callsite_args_observation_point(
         self, caller_block: BlockNode | ailment.Block, call_insn_addr: int
@@ -922,6 +929,7 @@ class CallingConventionAnalysis(Analysis):
         caller_block,
         args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
+        call_pred_addrs: set[int],
     ) -> CallSiteFact:
         fact = CallSiteFact(
             True,  # by default we treat all return values as used
@@ -931,7 +939,7 @@ class CallingConventionAnalysis(Analysis):
         if default_cc_cls is not None:
             cc: SimCC = default_cc_cls(self.project.arch)
             self._analyze_callsite_return_value_uses(cc, caller_block.addr, rda, fact)
-            self._analyze_callsite_arguments(cc, caller_block, args_observation_point, rda, fact)
+            self._analyze_callsite_arguments(cc, caller_block, args_observation_point, rda, fact, call_pred_addrs)
 
         return fact
 
@@ -1002,6 +1010,7 @@ class CallingConventionAnalysis(Analysis):
         args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
         fact: CallSiteFact,
+        call_pred_addrs: set[int],
     ) -> None:
         # determine if potential register and stack arguments are set
         state = rda.observed_results.get(args_observation_point)
@@ -1025,6 +1034,12 @@ class CallingConventionAnalysis(Analysis):
                 and not (d.codeloc.block_addr == caller_block.addr and d.codeloc.stmt_idx == DEFAULT_STATEMENT)
                 # registers clobbered by a preceding call are not arguments
                 and not (d.codeloc.stmt_idx is None and d.atom.reg_offset not in ret_reg_offsets)
+                # registers that a predecessor set before its own call are not arguments
+                and not (
+                    d.codeloc.block_addr in call_pred_addrs
+                    and d.codeloc.stmt_idx is not None
+                    and d.codeloc.stmt_idx != DEFAULT_STATEMENT
+                )
             ):
                 # do an extra check because of how entry and callN work on Xtensa
                 if isinstance(caller_block, ailment.Block) and self._likely_saving_temp_reg(
