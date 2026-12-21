@@ -303,6 +303,26 @@ class TestCfgfast(unittest.TestCase):
 
         assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
 
+    def test_mips_elf_fast_annulled_delay_slot(self):
+        # 0x5446dc: ld $t9, 0x38($v0)
+        # 0x5446e0: beql $t9, $zero, 0x5446f4
+        # 0x5446e4: ld $t9, -0x5b30($gp)    the delay slot only runs when the branch is taken
+        # 0x5446e8: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x5446A8, 0x544730), (0x4A5E08, 0x4A5E18)],
+            function_starts=[0x5446A8],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert 0x4A5E08 not in self._call_targets(cfg, 0x5446E8)
+        # The call after the taken branch uses the value from the delay slot
+        assert self._call_targets(cfg, 0x5446F4) == {0x4A5E08}
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),

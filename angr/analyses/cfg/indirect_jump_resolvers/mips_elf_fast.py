@@ -232,7 +232,14 @@ class MipsElfFastResolver(IndirectJumpResolver):
             # t9 does not survive the call at the end of the first block
             return failure
 
-        last_reg_setting_tmp = self._get_last_reg_setting_tmp(first_irsb, jump_target_reg)
+        # A branch-likely instruction does not run its delay slot when the branch is not taken, so we only use the
+        # statements before the exit to the second block
+        end = None
+        for idx, stmt in enumerate(first_irsb.statements):
+            if isinstance(stmt, pyvex.IRStmt.Exit) and stmt.dst.value == second_block.addr:
+                end = idx
+                break
+        last_reg_setting_tmp = self._get_last_reg_setting_tmp(first_irsb, jump_target_reg, end)
         if last_reg_setting_tmp is None:
             return failure
 
@@ -275,8 +282,8 @@ class MipsElfFastResolver(IndirectJumpResolver):
         return None
 
     @staticmethod
-    def _get_last_reg_setting_tmp(block: pyvex.IRSB, target_reg: int) -> int | None:
-        for stmt in reversed(block.statements):
+    def _get_last_reg_setting_tmp(block: pyvex.IRSB, target_reg: int, end: int | None = None) -> int | None:
+        for stmt in reversed(block.statements[:end]):
             if isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == target_reg:
                 if isinstance(stmt.data, pyvex.IRExpr.RdTmp):
                     return stmt.data.tmp
