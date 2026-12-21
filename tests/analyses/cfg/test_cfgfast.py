@@ -352,6 +352,24 @@ class TestCfgfast(unittest.TestCase):
         assert return_site is not None
         assert [pred.addr for pred in func.transition_graph.predecessors(return_site)] == [0x4D8274]
 
+    def test_mips_indirect_call_resolved_by_a_later_predecessor(self):
+        # 0x40acf8: lw $t9, -0x7d64($gp)
+        # 0x40ad04: bltz $s1, 0x40ad20
+        # 0x40ad14: bnez $v0, 0x40ad20      this block does not set t9
+        # 0x40ad20: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mipsel", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x40AC88, 0x40AE0C), (0x40B064, 0x40B074)],
+            function_starts=[0x40AC88],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert 0x40B064 in self._call_targets(cfg, 0x40AD20)
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),

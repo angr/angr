@@ -4347,6 +4347,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 else:  # jumpkind == "Ijk_Call" or jumpkind.startswith('Ijk_Sys')
                     self._indirect_jumps_to_resolve.add(ij)
                     self._register_analysis_job(current_function_addr, ij)
+                    if jumpkind == "Ijk_Call" and self._call_target_depends_on_predecessors(irsb):
+                        # A predecessor that we find later may bring the call target
+                        self._predecessor_dependent_calls[addr] = set()
 
                     jobs += self._create_job_call(
                         addr,
