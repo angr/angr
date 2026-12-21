@@ -105,6 +105,31 @@ class TestPeepholeOptimizations(unittest.TestCase):
         mul = BinaryOp(4, BinaryOpKind.Mul, [lhs, rhs], False, bits=32)
         assert opt.optimize(Convert(5, 32, 64, True, mul)) is None
 
+    def test_fp_arithmetic_keeps_single_precision_rounding(self):
+        # (double)((float)a * (float)b) rounds both inputs and the product before widening.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        a = Register(1, 8, 64)
+        b = Register(2, 16, 64)
+        for signed in (False, True):
+            x = Convert(3, 64, 32, signed, a, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+            y = Convert(4, 64, 32, signed, b, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+            for op in (BinaryOpKind.MulF, BinaryOpKind.AddF, BinaryOpKind.SubF, BinaryOpKind.DivF):
+                with self.subTest(op=op, signed=signed):
+                    narrow = BinaryOp(5, op, [x, y], False, bits=32, rounding_mode=Const(6, 0, 32))
+                    wide = Convert(7, 32, 64, signed, narrow, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+                    assert opt.optimize(wide) is None
+
+    def test_integer_arithmetic_on_converted_floats(self):
+        # (double)((unsigned int)a * (unsigned int)b) must still truncate each operand to an integer.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        a = Register(1, 8, 64)
+        b = Register(2, 16, 64)
+        x = Convert(3, 64, 32, False, a, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_INT)
+        y = Convert(4, 64, 32, False, b, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_INT)
+        mul = BinaryOp(5, BinaryOpKind.Mul, [x, y], False, bits=32)
+        result = Convert(6, 32, 64, False, mul, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_FP)
+        assert opt.optimize(result) is None
+
     def test_narrow_division_preserves_signedness(self):
         manager = Manager()
         opt = RemoveRedundantConversions(None, None, manager)
