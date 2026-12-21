@@ -1707,23 +1707,27 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def items(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[tuple[K, Function]]:  # type: ignore
         """
-        Iterate over the addresses and the functions.
+        Iterate over the addresses and the functions. A function that is removed during the iteration is skipped.
 
         :param meta_only:   True to get read-only copies of the functions without their graphs.
         :param read_only:   True to get read-only copies of the functions.
         """
         for addr in self._function_map:
-            yield addr, self._function_map.get(addr, meta_only=meta_only, read_only=read_only)
+            func = self._function_map.get(addr, None, meta_only=meta_only, read_only=read_only)
+            if func is not None:
+                yield addr, func
 
     def values(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[Function]:  # type: ignore
         """
-        Iterate over the functions.
+        Iterate over the functions. A function that is removed during the iteration is skipped.
 
         :param meta_only:   True to get read-only copies of the functions without their graphs.
         :param read_only:   True to get read-only copies of the functions.
         """
         for addr in self._function_map:
-            yield self._function_map.get(addr, meta_only=meta_only, read_only=read_only)
+            func = self._function_map.get(addr, None, meta_only=meta_only, read_only=read_only)
+            if func is not None:
+                yield func
 
     def iter_local_block_specs(self) -> Generator[tuple[K, list[tuple[int, int, bytes | None]]]]:
         """
