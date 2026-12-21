@@ -721,7 +721,7 @@ impl BlockScanner {
         let mut new_memory_data_addrs = Vec::new();
         let data_refs = std::mem::take(&mut self.data_refs);
         if !data_refs.is_empty() {
-            // Other threads can read these stores. They are released before Python code runs below.
+            // Other threads can read these stores, so we must release the borrows before we run Python code below
             let mut mds = ctx.md_store.shared_mut()?;
             let mut xrefs = ctx.xref_store.shared_mut()?;
             let mut insn_to_data = ctx.insn_to_data.shared_mut()?;

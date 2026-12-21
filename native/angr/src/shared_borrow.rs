@@ -1,7 +1,8 @@
 //! Borrows of objects that more than one thread can reach.
 //!
-//! `Bound::borrow()` panics when the object is borrowed in a conflicting way, and Python sees a PanicException,
-//! which `except Exception` does not catch. The methods here raise a RuntimeError instead.
+//! Use `shared()` and `shared_mut()` instead of `Bound::borrow()` and `Bound::borrow_mut()` on these objects.
+//! `Bound::borrow()` panics when another borrow conflicts with it, and Python gets a PanicException, which
+//! `except Exception` does not catch. `shared()` and `shared_mut()` raise a RuntimeError.
 
 use pyo3::PyClass;
 use pyo3::exceptions::PyRuntimeError;

@@ -32,12 +32,12 @@ def _table_targets(arch: str, head: str) -> int:
     base, n = 0x10000, 16
     code = bytes.fromhex(head)
     if arch == "ARMEL":
-        # ldr pc, [pc, r0, lsl #2]; cases are `mov r0, #i; bx lr`
+        # The jump is `ldr pc, [pc, r0, lsl #2]`, and each case is `mov r0, #i; bx lr`
         cases = base + len(code) + 4 * n
         code += b"".join(struct.pack("<I", cases + 8 * i) for i in range(n))
         code += b"".join(struct.pack("<II", 0xE3A00000 | i, 0xE12FFF1E) for i in range(n + 1))
     else:
-        # entries are relative to the table; cases are `mov x0, #i; ret`
+        # The entries are relative to the table, and each case is `mov x0, #i; ret`
         code += b"".join(struct.pack("<i", 4 * n + 8 * i) for i in range(n))
         code += b"".join(struct.pack("<II", 0xD2800000 | (i << 5), 0xD65F03C0) for i in range(n + 1))
     proj = angr.Project(

@@ -69,7 +69,7 @@ class TestReturnDuplicatorInputGraph(unittest.TestCase):
         assert _InputGuardedReturnDuplicatorLow.runs
         for _, before, after in _InputGuardedReturnDuplicatorLow.runs:
             assert before == after
-        # the result of the pass is kept
+        # The result of the pass is kept
         assert not any(rejected for rejected, _, _ in _InputGuardedReturnDuplicatorLow.runs)
 
         text = dec.codegen.text

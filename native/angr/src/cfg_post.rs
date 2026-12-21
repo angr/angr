@@ -127,8 +127,8 @@ pub fn classify_x86_head(bytes: &[u8], is_64: bool) -> X86Head {
         0x86 | 0x87 | 0x91..=0x97 | 0x9B | 0xD8..=0xDF | 0xF4 | 0xE9 | 0xEB => X86Head::NotNopInsn,
         // VEX/EVEX encodings never decode to `nop`, `lea` or `mov`, but may lift to nothing
         0xC4 | 0xC5 | 0x62 => X86Head::NotNopInsn,
-        // Not valid in 64-bit mode. capstone decodes none of them, but libVEX lifts some (aam, aad), and a block
-        // without capstone instructions counts as an alignment.
+        // These opcodes are not valid in 64-bit mode. capstone does not decode them, and a block without capstone
+        // instructions is an alignment, so we return `X86Head::Unknown` for these opcodes.
         0x06 | 0x07 | 0x0E | 0x16 | 0x17 | 0x1E | 0x1F | 0x27 | 0x2F | 0x37 | 0x3F | 0x60
         | 0x61 | 0x82 | 0x9A | 0xCE | 0xD4 | 0xD5 | 0xD6 | 0xEA
             if is_64 =>
@@ -232,7 +232,7 @@ pub struct OverlapScan {
     /// Addresses at or above this one may be syscall addresses; `is_syscall_addr` decides.
     syscall_from: Option<u64>,
     is_syscall_addr: Option<Py<PyAny>>,
-    /// Second walk: ARM and THUMB blocks are only compared with blocks of their own mode.
+    /// True for ARM binaries. In the second walk, we only compare a block with blocks of the same decoding mode.
     is_arm: bool,
     /// x86 only (64-bit mode flag), when blocks are lifted from the loader's bytes: skip the lifting for blocks
     /// whose first instruction decides the outcome.
@@ -303,7 +303,7 @@ impl OverlapScan {
         x86_all_nops(&bytes, is_64)
     }
 
-    /// The index into `a_keys` for a block.
+    /// Returns the index into `a_keys` for a block
     fn mode_of(&self, key: Key) -> usize {
         if self.is_arm { (key.0 & 1) as usize } else { 0 }
     }
@@ -424,8 +424,8 @@ impl OverlapScan {
 
     /// The next overlapping `(a_key, b_key, big_nop)` that Python must handle; `resolve` must be called before
     /// asking for the next one. `big_nop` tells whether the bytes between a and b are all nops, None if they must be
-    /// lifted to find out. Pairs that the Python code would leave alone are skipped here. On ARM, a is always a block
-    /// of b's mode, so an ARM block and a THUMB block over the same bytes are never a pair.
+    /// lifted to find out. Pairs that the Python code would leave alone are skipped here. On ARM, we only pair a
+    /// block with a block of the same decoding mode.
     fn next_overlap(
         &mut self,
         py: Python<'_>,

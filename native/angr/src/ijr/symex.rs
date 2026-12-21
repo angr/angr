@@ -938,7 +938,7 @@ pub struct PathState<'a> {
     pub ar: &'a mut Arena,
     arch: &'a SymArch,
     snap: &'a Snapshot,
-    /// (register offset, value) of the registers with a known value at the start of the path.
+    /// A list of (register offset, value) for the registers with a known value at the start of the path
     pins: &'a [(i32, u64)],
     /// MIPS: (gp offset, the function's gp); gp reads are pinned to it (Python's MIPSGPHook).
     gp: Option<(i32, u64)>,
@@ -1084,8 +1084,8 @@ impl<'a> PathState<'a> {
         self.regs.insert(off, (bits, v));
     }
 
-    /// Whether `a` is in an initialized, writable and non-executable region of the main object. The regions are
-    /// the segments when the main object has no sections.
+    /// Returns true if `a` is in an initialized, writable and non-executable region of the main object. Returns false
+    /// otherwise. The regions are the segments when the main object does not have sections.
     fn in_initialized_data(&self, a: u64) -> bool {
         let snap = self.snap;
         let Some(obj) = snap.objects[..snap.loader_object_count]
@@ -1105,8 +1105,9 @@ impl<'a> PathState<'a> {
         }
     }
 
-    /// A constant load from memory that cannot change (read-only sections/segments, `.got`, `.data.rel.ro`), or a
-    /// pointer-sized load from initialized data whose initial value is an address inside a loaded object.
+    /// Returns the value of a constant load. A load is constant if it reads memory that cannot change, which includes
+    /// read-only sections, read-only segments, `.got` and `.data.rel.ro`. A pointer-sized load from initialized data
+    /// is also constant if its initial value is an address inside a loaded object.
     fn read_const(&self, a: u64, size: usize, be: bool) -> Option<u64> {
         let snap = self.snap;
         snap.find_object_containing(a, true)?;
@@ -1368,9 +1369,8 @@ impl<'a> PathState<'a> {
             }
             ThunkKind::Logic => {
                 let z = self.ar.konst(0, w);
-                // N and Z come from the result everywhere; C and V differ:
-                // x86 clears both, arm64 clears both where C = 0 means "borrow", arm takes C from dep2 and V
-                // from dep3.
+                // N and Z come from the result on every architecture. x86 and arm64 clear C and V, and arm takes C
+                // from dep2 and V from dep3.
                 let (carry, overflow) = if x86 || helper.starts_with("arm64") {
                     (Some(0), Some(0))
                 } else {

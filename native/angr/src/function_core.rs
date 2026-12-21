@@ -130,8 +130,8 @@ impl FunctionCore {
         self.graph_or_meta_only().map_err(|e| e.into_pyerr(py))
     }
 
-    /// The graph, or what the AngrMetaOnlyFunctionError of a meta-only function needs. Creating the exception
-    /// runs Python code, so callers that hold a borrow of the function create it after they release the borrow.
+    /// Returns the graph, or a `MetaOnly` error for a meta-only function. A caller that holds a borrow of the function
+    /// must release the borrow before it calls `into_pyerr`, because creating the exception runs Python code.
     fn graph_or_meta_only(&self) -> Result<Option<&Py<FunctionGraph>>, MetaOnly> {
         if self.meta_only {
             return Err(MetaOnly {
@@ -143,7 +143,6 @@ impl FunctionCore {
     }
 }
 
-/// A meta-only function was asked for its graph.
 struct MetaOnly {
     name: String,
     addr: u64,
@@ -248,7 +247,7 @@ impl FunctionCore {
                 Err(e) => Err(e),
             }
         };
-        // the old graph is freed and the exception is created without the borrow
+        // We free the old graph and create the exception after the borrow is released
         old.map(drop).map_err(|e| e.into_pyerr(slf.py()))
     }
 
@@ -263,7 +262,7 @@ impl FunctionCore {
     /// Lists are kept as they are (aliased, like a plain attribute); other iterables are copied into a list.
     #[setter]
     fn set_previous_names(slf: &Bound<'_, Self>, names: &Bound<'_, PyAny>) -> PyResult<()> {
-        // Iterating runs Python code, so the function is borrowed only afterwards
+        // Iterating runs Python code, so we borrow the function after the iteration
         let list = match names.cast::<PyList>() {
             Ok(l) => l.clone(),
             Err(_) => PyList::new(names.py(), names.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
@@ -276,7 +275,7 @@ impl FunctionCore {
     /// Records `name` as a previous name unless it already is one.
     fn _add_previous_name(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
         let list = slf.shared_mut()?.previous_names(slf.py());
-        // comparing runs Python code, so the function is not borrowed here
+        // Comparing names runs Python code, so we must not borrow the function here
         if !list.contains(name)? {
             list.append(name)?;
         }
@@ -368,8 +367,7 @@ impl FunctionCore {
     /// for a meta-only function.
     fn _core_state<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
         let py = slf.py();
-        // Building the dict may run Python code, so the fields are copied first and the function is not
-        // borrowed afterwards.
+        // Building the dict may run Python code, so we copy the fields and release the borrow before we build the dict
         let state = {
             let mut core = slf.shared_mut()?;
             match core.graph_or_meta_only() {
@@ -490,7 +488,7 @@ impl FunctionCore {
         let py = cls.py();
         let mut recs = Vec::new();
         let mut extra = Vec::new();
-        // Creating the functions runs Python code, so the store is borrowed only while the records are copied
+        // Creating the functions runs Python code, so we only borrow the store while we copy the records
         let store = store.try_borrow()?;
         let addrs = addrs.unwrap_or_else(|| store.funcs.keys().copied().collect());
         recs.reserve(addrs.len());

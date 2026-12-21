@@ -29,11 +29,13 @@ l = logging.getLogger(name=__name__)
 # block.
 # Remember to rebuild `table_base_far_from_jump` in the binaries repository if you change this number, because its
 # code under test must be within `MAX_LEVELS_FROM_START` levels of the function start.
+# Remember to update `MAX_LEVELS_FROM_START` in `native/angr/src/ijr/cvm.rs` as well.
 MAX_LEVELS_FROM_START = 20
 # The maximum number of predecessor levels before the indirect jump block within which a block is selected for
 # constant propagation.
 # Remember to run `test_decompiling_reused_entries_between_switch_cases` if you raise this number, because an
 # indirect jump is resolved when some of its predecessors are not in the function graph yet.
+# Remember to update `MAX_LEVELS_BEFORE_JUMP` in `native/angr/src/ijr/cvm.rs` as well.
 MAX_LEVELS_BEFORE_JUMP = 5
 
 

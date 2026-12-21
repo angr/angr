@@ -754,13 +754,13 @@ impl LifterCore {
         let bytes_offset = u32::try_from(offset + thumb).map_err(|_| Fallback::OffsetOverflow)?;
         let max_bytes = (size as u32).min(VEX_MAX_BYTES);
         let insn_addr = real_addr + thumb;
-        // libVEX may read a few bytes past the window. As pyvex.lift does, lift from a copy padded with 8 NUL bytes
-        // when the window ends within 8 bytes of the end of the backer.
+        // libVEX may read a few bytes past the window. We lift from a copy padded with 8 NUL bytes when the window
+        // ends within 8 bytes of the end of the backer, as `pyvex.lift` does.
         let padded: Option<Vec<u8>> =
             if bytes_offset as u64 + max_bytes as u64 + 8 <= backer.len as u64 {
                 None
             } else {
-                // from the block start, which is one byte before bytes_offset in THUMB mode
+                // We copy from the block start, which is one byte before `bytes_offset` in THUMB mode
                 let tail = unsafe {
                     std::slice::from_raw_parts(base.add(offset as usize), available as usize)
                 };

@@ -6,8 +6,7 @@ import subprocess
 import sys
 import unittest
 
-# PyO3 creates the keys of the state dict once per process and releases the GIL while it does, so only the first
-# state dict of a process can show the failure. The script therefore runs in a fresh interpreter.
+# Only the first state dict of a process can show the failure, so we run the script in a fresh interpreter
 _SCRIPT = """
 import collections, itertools, operator, threading, time
 from angr.rustylib.function_core import FunctionCore

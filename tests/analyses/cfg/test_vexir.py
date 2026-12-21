@@ -195,7 +195,7 @@ class TestVexIr(unittest.TestCase):
         assert len(self._check("mips/fauxware")) >= 30
 
     def test_stop_point_cut(self):
-        # a hook in the middle of a block cuts the statement lift there, as VEXLifter._first_stoppoint does
+        # A hook in the middle of a block cuts the statement lift there, as `VEXLifter._first_stoppoint` does
         proj = angr.Project(os.path.join(test_location, "x86_64/fauxware"), auto_load_libs=False)
         lifter = _lifter(proj)
         main = proj.loader.find_symbol("main").rebased_addr
@@ -219,12 +219,12 @@ class TestVexIr(unittest.TestCase):
             )
             backer = next(b for _, b in proj.loader.main_object.memory.backers())
             assert isinstance(backer, bytearray)
-            # leave `behind` in the spare capacity of the bytearray
+            # We leave `behind` in the spare capacity of the bytearray
             backer.extend(behind)
             del backer[len(code) :]
             lifter = _lifter(proj)
             results.append((lifter.lift(0x10000, 400), lifter.last_fallback))
-        # the truncated instruction does not decode, whatever follows the backer
+        # The truncated instruction does not decode, whatever follows the backer
         assert results[0] == results[1] == (None, "partial_nodecode")
 
     def test_load_with_a_huge_size(self):

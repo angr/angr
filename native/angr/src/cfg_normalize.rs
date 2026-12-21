@@ -356,7 +356,7 @@ impl<'py> Normalizer<'py> {
             .objs
             .iter()
             .enumerate()
-            // an empty node covers no bytes and does not overlap with the node that ends at its address
+            // An empty node does not cover any byte, so we do not treat it as an overlapping block
             .filter(|(_, o)| o.size != 0)
             .map(|(h, o)| (o.end(), h as u32))
             .collect();

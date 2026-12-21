@@ -1327,7 +1327,8 @@ class Clinic(Analysis, Serializable):
         # jumps whose targets only became constant during simplification (e.g., MIPS `jr $t9` through the GOT) may be
         # tail jumps to other functions; turn them into calls before call sites are made
         self._replace_resolved_tail_jumps_with_calls(self._ail_graph)
-        # the function-level simplification may resolve more tail jumps. we keep the definitions of their arguments
+        # The function-level simplification may resolve more tail jumps, so we keep the definitions of the arguments
+        # of these jumps
         preserve_vvar_ids = self._preserve_vvar_ids | self._unresolved_exit_jump_arg_vvar_ids(self._ail_graph)
 
         # Make call-sites again so we may identify variadic function arguments

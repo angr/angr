@@ -122,7 +122,7 @@ class TestHugeUnknown(unittest.TestCase):
         assert isinstance(unknown, Unknown)
         assert unknown.size > 2**63 and addr + unknown.size == base
 
-        # both parts of a split Unknown keep their sizes
+        # Both parts of a split Unknown keep their sizes
         cfb.add_obj(0x1000, MemoryData(0x1000, 8, "integer"))
         assert cfb.floor_item(0xFFF)[1].size == 0x1000 - addr
         cfb = pickle.loads(pickle.dumps(cfb))

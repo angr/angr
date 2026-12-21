@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use super::symex::{Arena, BinOp, CmpKind, ConvKind, Id, Node, UnOp, mask};
 use crate::cfg_scan::Snapshot;
 
-/// The most elements that a vector reserves before the entries of a table are read.
+/// The maximum number of elements that a vector reserves before we read the entries of a table.
 pub const RESERVE_CAP: usize = 4096;
 
 /// A strided interval `{lo, lo + st, ..., hi}`; `st == 0` iff `lo == hi`.
@@ -584,7 +584,7 @@ pub struct SiEval<'a> {
     pub ar: &'a Arena,
     pub ranges: &'a Ranges,
     pub snap: &'a Snapshot,
-    /// `indirect_jump_target_limit`. A larger table is not read.
+    /// The value of `indirect_jump_target_limit`. We do not read a larger table.
     max_entries: u128,
     memo: FxHashMap<Id, Option<Si>>,
 }

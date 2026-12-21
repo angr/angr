@@ -44,7 +44,7 @@ class XRef:
 
     def copy(self) -> XRef: ...
     def serialize_to_cmessage(self) -> Any:
-        """The ``primitives_pb2.CodeReference`` message of this XRef."""
+        """Get the `primitives_pb2.CodeReference` message of this XRef."""
 
     def serialize(self) -> bytes: ...
     @classmethod

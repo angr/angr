@@ -54,7 +54,7 @@ class GotoSimplifier(SequenceWalker):
 
     def _outside_targets(self) -> set[int]:
         """
-        The addresses of the blocks of other functions that this function jumps to.
+        Get the addresses of the blocks of other functions that this function jumps to.
         """
         if self._outside_target_addrs is None:
             if self._function is None:
@@ -146,8 +146,8 @@ class GotoSimplifier(SequenceWalker):
                 if successor and goto_target == successor.addr:
                     can_remove = True
                 elif goto_target not in self._node_addrs and goto_target not in self._outside_targets():
-                    # the target block has been removed. we assume this goto is useless. we keep a goto to a block
-                    # of another function that this function jumps to (e.g., a tail shared with another function).
+                    # The target block has been removed, so we assume this goto is useless. We keep a goto to a block
+                    # of another function that this function jumps to, such as a tail shared with another function.
                     can_remove = True
                 else:
                     can_remove = False

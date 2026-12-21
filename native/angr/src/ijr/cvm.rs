@@ -46,13 +46,15 @@ impl CvmMapping {
     }
 }
 
-/// `MAX_LEVELS_FROM_START` and `MAX_LEVELS_BEFORE_JUMP` of constant_value_manager.py.
+/// The maximum numbers of levels that `cvm_blocks` covers from the function start and before the indirect jump block.
+/// Remember to keep these numbers equal to `MAX_LEVELS_FROM_START` and `MAX_LEVELS_BEFORE_JUMP` in
+/// `constant_value_manager.py`.
 const MAX_LEVELS_FROM_START: u32 = 20;
 const MAX_LEVELS_BEFORE_JUMP: u32 = 5;
 
-/// The blocks `_build_mapping` propagates over: the blocks within `MAX_LEVELS_FROM_START` edges of the entry (fake
-/// returns do not count), and the jump block with `MAX_LEVELS_BEFORE_JUMP` levels of predecessors. Err(()) where
-/// Python would raise.
+/// Returns the blocks that constant propagation covers for an indirect jump, or Err(()) where Python would raise.
+/// These blocks are the blocks within `MAX_LEVELS_FROM_START` levels of the function start, and the jump block with
+/// `MAX_LEVELS_BEFORE_JUMP` levels of predecessors. A fake return does not count as a level.
 fn cvm_blocks(
     py: Python<'_>,
     store: &Bound<'_, crate::recovery_functions::RecoveryFunctions>,

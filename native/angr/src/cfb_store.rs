@@ -46,7 +46,7 @@ const MD_CODE_REFERENCE: &str = "code reference";
 
 #[derive(Clone, Copy, Debug)]
 struct Rec {
-    /// The size of an Unknown is unsigned, and 0 stands for 2**64: an Unknown can cover the address space.
+    /// The size of the record. An Unknown stores its size as an unsigned number, and 0 stands for 2**64.
     size: i64,
     /// PYOBJ/TRIM: slot index; UNKNOWN: region id.
     payload: u32,
@@ -58,7 +58,7 @@ struct Rec {
     flags: u8,
 }
 
-/// A size that converts to a Python int; most sizes take the fast i64 path.
+/// A size that converts to a Python int.
 #[derive(Clone, Copy)]
 struct PySize(i128);
 
@@ -91,7 +91,7 @@ impl Rec {
         self.flags & F_SIZED != 0
     }
 
-    /// The size as Python sees it.
+    /// Returns the size of the record. The size of an Unknown is between 1 and 2**64.
     fn real_size(&self) -> i128 {
         if self.kind != KIND_UNKNOWN {
             self.size as i128
@@ -106,7 +106,7 @@ impl Rec {
         self.sized().then(|| PySize(self.real_size()))
     }
 
-    /// The size field of an Unknown of `size` bytes, where 1 <= size <= 2**64.
+    /// Returns the value of the size field for an Unknown of `size` bytes. `size` must be between 1 and 2**64.
     fn unknown_size(size: u128) -> i64 {
         size as u64 as i64
     }

@@ -1005,8 +1005,8 @@ impl PyIrBlock {
         self.inner.instruction_addresses.clone()
     }
 
-    /// `(statements, next, tyenv)` as nested tuples. Each statement and expression is a tuple of its tag and its
-    /// fields. `canonical()` in tests/analyses/cfg/test_vexir.py builds the same tuples from a pyvex IRSB.
+    /// Returns `(statements, next, tyenv)` as nested tuples. Each statement and expression is a tuple of its tag and
+    /// its fields. `canonical()` in tests/analyses/cfg/test_vexir.py builds the same tuples from a pyvex IRSB.
     fn to_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let ir = &self.inner;
         let stmts = PyList::empty(py);

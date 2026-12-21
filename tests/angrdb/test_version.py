@@ -32,7 +32,7 @@ class TestAngrDbVersion(unittest.TestCase):
                 assert db.get_info(session, "version") == "4"
             db.invalidate()
 
-            # databases of version 3 still load
+            # Databases of version 3 still load
             self._set_version(db, path, "3")
             assert set(AngrDB().load(path).kb.functions) == set(proj.kb.functions)
 

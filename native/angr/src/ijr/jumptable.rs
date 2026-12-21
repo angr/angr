@@ -359,8 +359,9 @@ fn unscaled_reg(ar: &Arena, e: Id) -> bool {
     }
 }
 
-/// The registers that are added, unscaled, to a table load or to the address of one (the table bases), and a
-/// register that is the whole target. A register next to a constant or to another register may be an index.
+/// Collects the registers that may hold a table base. A table base is a register that is added without a scale to a
+/// table load or to the address of a table load. A register that is the whole target is collected as well. We do not
+/// collect a register next to a constant or to another register, because this register may be an index.
 fn base_regs(ar: &Arena, e: Id, top: bool, out: &mut Vec<i32>) {
     let reg = |x: Id| match ar.get(x) {
         Node::R { off, .. } => Some(off),
@@ -529,7 +530,8 @@ struct Job<'a> {
     ar: Arena,
     /// The registers that the last `try_paths` found as table bases without a value.
     base_regs: Vec<i32>,
-    /// The constant that a register holds on every way into a node, by (node, register offset).
+    /// A map of (node, register offset) -> the constant that the register holds on every way into the node.
+    /// The value is None if the register does not hold one constant.
     reaching: FxHashMap<(u64, i32), Option<u64>>,
     gp: Option<(i32, u64)>,
     /// i386 PIC: (ebx offset, block after the thunk call, GOT, function), and the thunks.
@@ -537,7 +539,7 @@ struct Job<'a> {
     thunks: Rc<FxHashSet<u64>>,
     /// Accept a table address with a single value when the paths are the jump block alone.
     single_ok: bool,
-    /// `indirect_jump_target_limit`. A table with more entries is declined.
+    /// The value of `indirect_jump_target_limit`. We decline a table with more entries.
     target_limit: u64,
 }
 
@@ -1028,9 +1030,10 @@ impl Job<'_> {
         Ok(None)
     }
 
-    /// The constant that a register holds on every way into `start`: searching backwards, the last block that writes
-    /// the register sets it to the same constant on every way. None when a way has no such block, crosses a call
-    /// that may change the register, or the search gets too large.
+    /// Returns the constant that a register holds on every way into `start`. We search backwards from `start`, and
+    /// the last block that writes the register on each way must set the register to the same constant. Returns None
+    /// if a way does not have a block that writes the register, if a way crosses a call that may change the register,
+    /// or if the search visits too many blocks.
     fn reaching_const(
         &mut self,
         cx: &mut ResolveCx,
@@ -1066,7 +1069,7 @@ impl Job<'_> {
                 return Ok(None);
             };
             if preds.is_empty() {
-                // the register comes from outside
+                // The register comes from outside the function
                 return Ok(None);
             }
             for p in preds {
@@ -1084,7 +1087,7 @@ impl Job<'_> {
                 }
                 let writes = ir.stmts.iter().any(|s| match s {
                     Stmt::Put { offset, .. } => *offset < off + width && off < *offset + width,
-                    // an element is at most 16 bytes
+                    // An element is at most 16 bytes
                     Stmt::PutI { descr, .. } => {
                         descr.base < off + width && off < descr.base + descr.n_elems * 16
                     }
@@ -1130,7 +1133,7 @@ impl Job<'_> {
         paths: &[Vec<PNode>],
         pin_bases: bool,
     ) -> PyResult<Try> {
-        // with pin_bases, the table bases that the last call found get their reaching constants
+        // With `pin_bases`, we replace the table bases that the last call found with their reaching constants
         let bases = std::mem::take(&mut self.base_regs);
         let mut const_targets = Vec::new();
         let mut table: Option<(Id, Id, u32, bool)> = None; // (load, target, width, be)
@@ -1588,8 +1591,8 @@ impl JumpTableResolver {
                 }
             );
             if base_missing && !job.base_regs.is_empty() {
-                // The paths do not set the register of a table base. The function may set it once for several
-                // jumps: take the constant that reaches the paths on every way.
+                // The paths do not set the register of a table base, because the function may set the register once
+                // for several jumps. We take the constant that reaches the paths on every way.
                 let pinned = job.try_paths(cx, &paths, true)?;
                 if matches!(pinned, Try::Resolved(_)) {
                     out = pinned;

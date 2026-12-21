@@ -24,8 +24,11 @@ class ResolverChain:
     def rust_kinds(self) -> tuple[list[str], list[str]]: ...
     def write_back_resolved(self, cfg: Any, jump: Any, by: Any, targets: Any) -> bool:
         """
-        ``CFGFast._indirect_jump_resolved`` with the jobs of the targets queued in Rust. Returns False, and does
-        nothing, when this run cannot do that.
+        Record the resolved targets of an indirect jump as `CFGFast._indirect_jump_resolved` does, and queue the jobs
+        of the targets in Rust.
+
+        :return: True if the targets were recorded. False if this run cannot queue the jobs in Rust, in which case
+                 nothing is changed.
         """
 
     def resolve_timeless(
@@ -85,7 +88,7 @@ class FcpService:
     def stats(self) -> dict[str, int]: ...
 
 def jt_trace_addr(*addrs: int) -> None:
-    """Trace every resolution of the jumps at ``addrs`` during a run; no address stops the trace."""
+    """Trace every resolution of the jumps at `addrs` during a run. Call it without an address to stop the trace."""
 
 def jt_trace_take() -> list[str]:
-    """The lines that the trace collected so far."""
+    """Get the lines that the trace has collected so far."""

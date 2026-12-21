@@ -214,9 +214,6 @@ class _ObjKeys:
         self._g = graph
 
     def bind_model(self, model: CFGModel) -> None:
-        """
-        Set the CFG model of every node.
-        """
         for node in self._objs.values():
             node._cfg_model = model
 

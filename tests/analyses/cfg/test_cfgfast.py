@@ -1920,7 +1920,7 @@ class TestCfgfast(unittest.TestCase):
         assert 0x1000 not in cfg.indirect_jumps
 
     def test_resolve_overlapping_blocks_skips_removed_blocks(self):
-        # Rescanning for one overlapping pair can remove blocks of later pairs.
+        # Rescanning for one overlapping pair can remove blocks of later pairs
         proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast()
         node = cfg.model.get_any_node(proj.entry)

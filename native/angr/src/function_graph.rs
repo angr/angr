@@ -1297,7 +1297,7 @@ impl FunctionGraph {
         src: u32,
         dst: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        // Building a dict may run Python code, so the graph is not borrowed then
+        // Building a dict may run Python code, so we release the borrow before we build the dicts
         let edge = slf.shared()?.slot(src, dst).map(|e| e.edge());
         edge.map(|e| e.to_dict(slf.py())).transpose()
     }
@@ -1865,7 +1865,7 @@ impl FunctionGraph {
                     .iter()
                     .find(|&&i| g.nodes[i as usize].addr == smallest_addr)
                 {
-                    // The callback runs Python code, where another thread may read the graph
+                    // We must release the borrow before the callback runs Python code
                     drop(g);
                     let computed = branch_ins_addr.call1((n_addr, new_size));
                     g = slf.try_borrow_mut()?;
@@ -1949,8 +1949,7 @@ pub fn function_graph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SiteKind>()?;
     m.add_class::<EndpointKind>()?;
     m.add_class::<FunctionGraph>()?;
-    // PyO3 releases the GIL when it creates an interned string. Create the keys of the edge dicts now, so that
-    // no method does it later.
+    // We create the keys of the edge dicts at import, so that no method creates the keys later
     Edge {
         kind: EdgeKind::Transition,
         present: PRESENT_TYPE
