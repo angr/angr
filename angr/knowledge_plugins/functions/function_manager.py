@@ -659,10 +659,11 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         """
         spilled = []
         for addr in addrs:
-            func = self.data.get(addr)
-            if func is None and addr in self._spilled_keys:
-                # An evicted function that is still referenced remains the function of its address
-                func = self._alive_function(addr)
+            with self._lock:
+                func = self.data.get(addr)
+                if func is None and addr in self._spilled_keys:
+                    # An evicted function that is still referenced remains the function of its address
+                    func = self._alive_function(addr)
             if func is not None:
                 func.is_alignment = True
             elif addr in self._spilled_keys and self._funcsdb is not None:
