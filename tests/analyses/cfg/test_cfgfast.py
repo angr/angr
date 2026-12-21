@@ -1320,6 +1320,50 @@ class TestCfgfast(unittest.TestCase):
         assert func.get_call_target(0x1000) == 0x1008
         assert func.get_call_return(0x1000) == 0x1004
 
+    def test_overlapping_arm_and_thumb_blocks_are_kept(self):
+        # andeq r0, r0, r0; bx lr
+        proj = self._blob_project(bytes.fromhex("000000001eff2fe1"), arch="ARMEL")
+        cfg = proj.analyses.CFGFast(function_starts=[0], symbols=False, function_prologues=False)
+        assert sorted(cfg.graph.node_keys) == [(0, 8)]
+
+        # A THUMB block inside the ARM block
+        cfg.graph.add_node(CFGNode(3, 2, cfg.model, function_address=3, instruction_addrs=[3], thumb=True, block_id=3))
+        cfg._remove_redundant_overlapping_blocks(function_alignment=4, is_arm=True)
+
+        assert sorted(cfg.graph.node_keys) == [(0, 8), (3, 2)]
+
+    def test_force_scan_does_not_guess_thumb_in_arm_only_code(self):
+        # No block reachable from the function symbols of this binary is a THUMB block
+        proj = angr.Project(os.path.join(test_location, "armel", "dbus-cleanup-sockets_stripped"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        assert not any(addr & 1 for addr, _ in cfg.graph.node_keys)
+
+    def test_force_scan_does_not_guess_thumb_when_the_entry_point_reaches_imports(self):
+        # The entry point of this stripped ARM binary calls imported functions
+        proj = angr.Project(os.path.join(test_location, "armel", "sha224sum"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        assert not any(addr & 1 for addr, _ in cfg.graph.node_keys)
+
+    def test_force_scan_guesses_thumb_without_function_symbols(self):
+        # THUMB code without symbols at an even entry point
+        proj = angr.Project(
+            os.path.join(test_location, "armel", "arm_thumb_filter_jump_successors"), auto_load_libs=False
+        )
+        cfg = proj.analyses.CFGFast(normalize=True)
+        assert sum(addr & 1 for addr, _ in cfg.graph.node_keys) == 9
+
+    def test_conflicting_arm_and_thumb_blocks_are_removed_by_reachability(self):
+        # The ARM block at 0x107f4 is decoded from the bytes of the THUMB block at 0x107fb, which a function symbol
+        # reaches.
+        proj = angr.Project(os.path.join(test_location, "armhf", "test_division"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        assert cfg.model.get_any_node(0x107F4) is None
+        assert cfg.model.get_any_node(0x107FB) is not None
+        arm = [(addr, addr + size) for addr, size in cfg.graph.node_keys if not addr & 1]
+        thumb = [(addr - 1, addr - 1 + size) for addr, size in cfg.graph.node_keys if addr & 1]
+        assert not any(a_start < t_end and t_start < a_end for a_start, a_end in arm for t_start, t_end in thumb)
+
 
 if __name__ == "__main__":
     unittest.main()
