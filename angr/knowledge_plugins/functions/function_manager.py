@@ -146,13 +146,13 @@ class FunctionDictBase[K: (int, SootMethodDescriptor)]:
         raise NotImplementedError
 
     @overload
-    def get(self, key: K, default: None = None, /, meta_only: bool = False) -> Function: ...
+    def get(self, key: K, default: None = None, /, meta_only: bool = False, read_only: bool = False) -> Function: ...
     @overload
-    def get(self, key: K, default: Function, /, meta_only: bool = False) -> Function: ...
+    def get(self, key: K, default: Function, /, meta_only: bool = False, read_only: bool = False) -> Function: ...
     @overload
-    def get[T](self, key: K, default: T, /, meta_only: bool = False) -> Function | T: ...
+    def get[T](self, key: K, default: T, /, meta_only: bool = False, read_only: bool = False) -> Function | T: ...
 
-    def get(self, addr: K, default=_missing, /, meta_only: bool = False):
+    def get(self, addr: K, default=_missing, /, meta_only: bool = False, read_only: bool = False):
         raise NotImplementedError
 
 
@@ -225,21 +225,21 @@ class FunctionDict(FunctionDictBase[K], collections.abc.MutableMapping[K, Functi
         return [(a, data[a]) for a in self._index.addrs()]
 
     @overload
-    def get(self, key: K, default: None = None, /, meta_only: bool = False) -> Function: ...
+    def get(self, key: K, default: None = None, /, meta_only: bool = False, read_only: bool = False) -> Function: ...
     @overload
-    def get(self, key: K, default: Function, /, meta_only: bool = False) -> Function: ...  # type: ignore
+    def get(self, key: K, default: Function, /, meta_only: bool = False, read_only: bool = False) -> Function: ...  # type: ignore
     @overload
-    def get[T](self, key: K, default: T, /, meta_only: bool = False) -> Function | T: ...  # type: ignore
+    def get[T](self, key: K, default: T, /, meta_only: bool = False, read_only: bool = False) -> Function | T: ...  # type: ignore
 
-    def get(self, addr: K, default=_missing, /, meta_only: bool = False):  # type: ignore #pylint:disable=unused-argument
-        try:
-            return self.data[addr]
-        except KeyError:
-            pass
-
-        if default is _missing:
-            raise KeyError(addr)
-        return default
+    def get(self, addr: K, default=_missing, /, meta_only: bool = False, read_only: bool = False):  # type: ignore
+        func = self.data.get(addr)
+        if func is None:
+            if default is _missing:
+                raise KeyError(addr)
+            return default
+        if meta_only or read_only:
+            return func.read_only_copy(meta_only=meta_only)
+        return func
 
     def local_block_specs(self, addr: K) -> list[tuple[int, int, bytes | None]]:
         return self.data[addr].local_block_specs()
@@ -268,11 +268,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
     SpillingFunctionDict extends FunctionDict with LRU caching and LMDB spilling. This class keeps only the most
     recently accessed N functions in memory, spilling others to an LMDB database on disk.
 
-    SpillingFunctionDict also keeps a cache of meta-only Function objects that do not have graph or block information.
-    These meta-only Function objects are read-only and may become stale if the full Function is later loaded and
-    updated. Therefore, please be extremely cautious when using these meta-only Function objects.
-
-    The Function objects in the cache are the editable instances. There is one editable instance per function.
+    The Function objects in the cache are the editable instances. There is one editable instance per function, and
+    every accessor returns the editable instance unless the caller asks for a read-only copy or a meta-only copy.
     A Function instance becomes "dirty" (Function.dirty) if it has been modified since it was loaded from LMDB.
     Dirty functions are saved back to LMDB when they are evicted, while clean functions are skipped.
 
@@ -280,6 +277,11 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
     An evicted function that is still referenced remains the function of its address. A lookup returns the same
     object, and a modification puts the evicted function back into the cache.
     An evicted function that is not referenced is freed, and the function is parsed from LMDB at the next lookup.
+
+    A read-only copy is a copy of the editable instance at the time of the call. Getting a read-only copy is a normal
+    cache access, which may load the function and evict other functions.
+    A meta-only copy is a read-only copy without the graph. Getting a meta-only copy of a function that is not in the
+    cache does not load the function.
 
     One re-entrant lock guards the cache. Cache hits do not take the lock.
 
@@ -468,13 +470,19 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         return self.cached_count + len(self._spilled_keys)
 
     @overload
-    def get(self, key: K, default: None = None, /, meta_only: bool = False) -> Function: ...
+    def get(self, key: K, default: None = None, /, meta_only: bool = False, read_only: bool = False) -> Function: ...
     @overload
-    def get(self, key: K, default: Function, /, meta_only: bool = False) -> Function: ...  # type: ignore
+    def get(self, key: K, default: Function, /, meta_only: bool = False, read_only: bool = False) -> Function: ...  # type: ignore
     @overload
-    def get[T](self, key: K, default: T, /, meta_only: bool = False) -> Function | T: ...  # type: ignore
+    def get[T](self, key: K, default: T, /, meta_only: bool = False, read_only: bool = False) -> Function | T: ...  # type: ignore
 
-    def get(self, addr, default=_missing, /, meta_only: bool = False):  # type: ignore
+    def get(self, addr, default=_missing, /, meta_only: bool = False, read_only: bool = False):  # type: ignore
+        """
+        Get a function.
+
+        :param meta_only:   True to get a read-only copy of the function without its graph.
+        :param read_only:   True to get a read-only copy of the function.
+        """
         func = self.data.get(addr)
         if func is not None:
             self._touch(addr)
@@ -490,6 +498,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             if default is _missing:
                 raise KeyError(addr)
             return default
+        if meta_only or read_only:
+            return func.read_only_copy(meta_only=meta_only)
         return func
 
     def _get_uncached(self, addr: K) -> Function | None:
@@ -1668,13 +1678,25 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         # Delegate to _function_map (SpillingFunctionDict handles spilled addrs)
         yield from self._function_map
 
-    def items(self, /, meta_only: bool = False) -> Generator[tuple[K, Function]]:  # type: ignore
-        for addr in self._function_map:
-            yield addr, self._function_map.get(addr, meta_only=meta_only)
+    def items(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[tuple[K, Function]]:  # type: ignore
+        """
+        Iterate over the addresses and the functions.
 
-    def values(self, /, meta_only: bool = False) -> Generator[Function]:  # type: ignore
+        :param meta_only:   True to get read-only copies of the functions without their graphs.
+        :param read_only:   True to get read-only copies of the functions.
+        """
         for addr in self._function_map:
-            yield self._function_map.get(addr, meta_only=meta_only)
+            yield addr, self._function_map.get(addr, meta_only=meta_only, read_only=read_only)
+
+    def values(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[Function]:  # type: ignore
+        """
+        Iterate over the functions.
+
+        :param meta_only:   True to get read-only copies of the functions without their graphs.
+        :param read_only:   True to get read-only copies of the functions.
+        """
+        for addr in self._function_map:
+            yield self._function_map.get(addr, meta_only=meta_only, read_only=read_only)
 
     def iter_local_block_specs(self) -> Generator[tuple[K, list[tuple[int, int, bytes | None]]]]:
         """
@@ -1695,8 +1717,14 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         for addr in fmap:
             yield fmap.local_block_source(addr)
 
-    def get_by_addr(self, addr, meta_only: bool = False) -> Function:
-        return self._function_map.get(addr, meta_only=meta_only)
+    def get_by_addr(self, addr, meta_only: bool = False, read_only: bool = False) -> Function:
+        """
+        Get a function by its address.
+
+        :param meta_only:   True to get a read-only copy of the function without its graph.
+        :param read_only:   True to get a read-only copy of the function.
+        """
+        return self._function_map.get(addr, meta_only=meta_only, read_only=read_only)
 
     def _readopt_function(self, func: Function) -> None:
         """
@@ -1875,19 +1903,20 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             return None
         return func_addr
 
-    def function_containing(self, addr: int, meta_only: bool = False) -> Function | None:
+    def function_containing(self, addr: int, meta_only: bool = False, read_only: bool = False) -> Function | None:
         """
         Find the function that contains an address. See `function_addr_containing` for the definition of containment.
 
         :param addr:        The address to look up.
-        :param meta_only:   True to load the function without its graph when the function is not cached.
+        :param meta_only:   True to get a read-only copy of the function without its graph.
+        :param read_only:   True to get a read-only copy of the function.
         :return:            The function, or None if no function contains the address.
         """
 
         func_addr = self.function_addr_containing(addr)
         if func_addr is None:
             return None
-        return self._function_map.get(func_addr, meta_only=meta_only)
+        return self._function_map.get(func_addr, meta_only=meta_only, read_only=read_only)
 
     def _scan_function_addr_containing(self, addr: int) -> int | None:
         """

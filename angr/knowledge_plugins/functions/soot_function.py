@@ -671,6 +671,12 @@ class SootFunction(Function):
     def holes(self, min_size: int = 8) -> int:
         raise NotImplementedError("SootFunction does not support holes()")
 
+    def read_only_copy(self, meta_only: bool = False) -> SootFunction:  # pylint:disable=unused-argument
+        # A SootFunction does not have a meta-only form
+        func = self.copy()
+        func.read_only = True
+        return func
+
     def copy(self):
         func = SootFunction(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
         func._transition_graph = networkx.DiGraph(self.transition_graph)

@@ -301,6 +301,7 @@ class FunctionParser:
         if meta_only:
             # a meta-only function does not have a graph
             obj.meta_only = True
+            obj.read_only = True
             obj._dirty = False
             return obj
 

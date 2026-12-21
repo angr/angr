@@ -573,7 +573,7 @@ class RecoveryFunctionMap:
             raise TypeError(f"RecoveryFunctionMap only supports int as key type, not {type(addr)}")
         return self._manager._get_or_create(addr)
 
-    def get(self, addr, default=_missing, /, meta_only: bool = False):  # pylint:disable=unused-argument
+    def get(self, addr, default=_missing, /, meta_only: bool = False, read_only: bool = False):  # pylint:disable=unused-argument
         func = self._manager._view(addr)
         if func is not None:
             return func
@@ -924,14 +924,14 @@ class RecoveryFunctionManager(FunctionManager[int]):
     def __iter__(self):
         yield from self._store.addrs()
 
-    def items(self, /, meta_only: bool = False) -> Generator[tuple[int, Function]]:  # type: ignore
+    def items(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[tuple[int, Function]]:  # type: ignore
         return self._views_of_existing()
 
-    def values(self, /, meta_only: bool = False) -> Generator[Function]:  # type: ignore
+    def values(self, /, meta_only: bool = False, read_only: bool = False) -> Generator[Function]:  # type: ignore
         for _, func in self._views_of_existing():
             yield func
 
-    def get_by_addr(self, addr, meta_only: bool = False) -> Function:
+    def get_by_addr(self, addr, meta_only: bool = False, read_only: bool = False) -> Function:
         view = self._view(addr)
         if view is None:
             raise KeyError(addr)

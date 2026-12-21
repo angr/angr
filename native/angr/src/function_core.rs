@@ -65,6 +65,8 @@ pub struct FunctionCore {
     #[pyo3(get, set)]
     pub meta_only: bool,
     #[pyo3(get, set)]
+    pub read_only: bool,
+    #[pyo3(get, set)]
     pub evicted: bool,
     /// A meta-only function does not have a graph. Use `checked_graph` to read the graph for Python callers.
     pub graph: Option<Py<FunctionGraph>>,
@@ -91,6 +93,7 @@ impl Default for FunctionCore {
             retaddr_on_stack: false,
             dirty: true,
             meta_only: false,
+            read_only: false,
             evicted: false,
             graph: None,
         }
@@ -125,26 +128,29 @@ impl FunctionCore {
         self.graph = Some(rec.graph);
     }
 
-    /// Sets a field. A new value marks the function as modified.
+    /// Sets a field. A new value marks the function as modified. Raises AngrReadOnlyFunctionError when a
+    /// read-only function gets a new value.
     fn set_field<T: PartialEq>(
         slf: &Bound<'_, Self>,
         field: impl FnOnce(&mut Self) -> &mut T,
         v: T,
     ) -> PyResult<()> {
-        let changed = {
+        let read_only = {
             let mut core = slf.shared_mut()?;
+            let read_only = core.read_only;
             let slot = field(&mut core);
             if *slot == v {
-                false
-            } else {
-                *slot = v;
-                true
+                return Ok(());
             }
+            if !read_only {
+                *slot = v;
+            }
+            read_only
         };
-        if changed {
-            Self::mark_dirty(slf)?;
+        if read_only {
+            return Self::_check_writable(slf);
         }
-        Ok(())
+        Self::mark_dirty(slf)
     }
 
     /// Returns the graph. Raises AngrMetaOnlyFunctionError for a meta-only function.
@@ -345,6 +351,26 @@ impl FunctionCore {
 
     /// Puts this evicted function back into the cache of its function manager. `Function` overrides this method.
     fn _readopt(&self) {}
+
+    /// Raises AngrReadOnlyFunctionError if this function is read-only.
+    fn _check_writable(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let msg = {
+            let core = slf.shared()?;
+            if !core.read_only {
+                return Ok(());
+            }
+            format!(
+                "Function {} ({:#x}) is read-only. Get it with kb.functions.get_by_addr({:#x}) to modify it.",
+                core.name, core.addr, core.addr
+            )
+        };
+        // We create the exception after the borrow is released
+        let cls = py
+            .import(intern!(py, "angr.errors"))?
+            .getattr(intern!(py, "AngrReadOnlyFunctionError"))?;
+        Err(PyErr::from_value(cls.call1((msg,))?))
+    }
 
     #[getter]
     fn is_plt(&self) -> bool {

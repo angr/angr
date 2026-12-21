@@ -33,6 +33,7 @@ class FunctionCore:
     retaddr_on_stack: bool
     _dirty: bool
     meta_only: bool
+    read_only: bool
     evicted: bool
     _graph: FunctionGraph | None
     is_plt: bool
@@ -53,6 +54,10 @@ class FunctionCore:
     def dirty(self) -> bool: ...
     def mark_dirty(self) -> None: ...
     def _readopt(self) -> None: ...
+    def _check_writable(self) -> None:
+        """
+        Raise AngrReadOnlyFunctionError if this function is read-only.
+        """
     def _add_previous_name(self, name: str) -> None: ...
     def _core_state(self) -> dict[str, Any]: ...
     @classmethod
