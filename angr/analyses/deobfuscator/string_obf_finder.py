@@ -87,7 +87,12 @@ class StringObfuscationFinder(Analysis):
     An analysis that automatically finds string obfuscation routines.
     """
 
-    def __init__(self, functions: list[Function] | None = None, decompiler_kwargs: dict[str, Any] | None = None, fail_fast: bool = False):
+    def __init__(
+        self,
+        functions: list[Function] | None = None,
+        decompiler_kwargs: dict[str, Any] | None = None,
+        fail_fast: bool = False,
+    ):
         """
         :param functions:           Functions to analyze. By default, all functions are analyzed.
         :param decompiler_kwargs:   Additional keyword arguments for every Decompiler run this analysis performs,
