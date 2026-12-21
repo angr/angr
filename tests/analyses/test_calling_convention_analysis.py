@@ -73,6 +73,29 @@ def _reg_names(locs: list[SimFunctionArgument]) -> list[str]:
     return names
 
 
+def _callsite_arg_count(
+    binary: tuple[str, str], func_addr: int, block_addr: int, insn_addr: int, window: int, include_plt: bool = False
+) -> int:
+    proj, _ = load_project_with_scoped_cfg(
+        os.path.join(test_location, *binary),
+        func_addr,
+        window=window,
+        expand_call_tree=False,
+        include_plt=include_plt,
+        run_ccc=False,
+        project_kwargs={"auto_load_libs": False},
+    )
+    cca = proj.analyses.CallingConvention(
+        None,
+        analyze_callsites=True,
+        caller_func_addr=func_addr,
+        callsite_block_addr=block_addr,
+        callsite_insn_addr=insn_addr,
+    )
+    assert cca.prototype is not None
+    return len(cca.prototype.args)
+
+
 # pylint: disable=missing-class-docstring
 # pylint: disable=no-self-use
 class TestCallingConventionAnalysis(unittest.TestCase):
@@ -1139,6 +1162,16 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         proto = proj.kb.functions[func_addr].prototype
         assert proto is not None
         assert len(proto.args) == 1
+
+    def test_callsite_arguments_in_mips_delay_slots(self):
+        # addiu $a1, $zero, 0x30; jalr $t9; move $a0, $s1 calls strchr
+        assert _callsite_arg_count(("mips", "dir"), 0x4178E0, 0x4178E0, 0x4178E8, 0x100, include_plt=True) == 2
+        # move $a1, $s1; jalr $t9; move $a0, $s0
+        assert _callsite_arg_count(("mips", "busybox"), 0x44A68C, 0x44A708, 0x44A71C, 0x200) == 2
+        # bal 0x402690; daddiu $a0, $s1, 6
+        assert _callsite_arg_count(("mips64", "ld.so.1"), 0x402EA8, 0x405CB0, 0x405CB8, 0x3200) == 1
+        # the delay slot stores the fifth argument with sw $v0, 0x10($sp)
+        assert _callsite_arg_count(("mipsel", "busybox"), 0x462564, 0x4632E8, 0x46330C, 0x1000) == 5
 
 
 if __name__ == "__main__":
