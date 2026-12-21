@@ -3410,7 +3410,7 @@ mod si_set_op_tests {
         };
         for (bits, pairs) in [(8, 20_000), (16, 2_000)] {
             let modulus = 1u32 << bits;
-            let mut interval = |next: &mut dyn FnMut(u32) -> u32| {
+            let interval = |next: &mut dyn FnMut(u32) -> u32| {
                 let stride = 1 + next(24);
                 let lower = next(modulus);
                 let steps = next(32.min((modulus - 1) / stride + 1));
