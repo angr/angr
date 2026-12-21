@@ -32,11 +32,11 @@ pub struct FunctionCore {
     pub addr: u64,
     #[pyo3(get, set, name = "_name")]
     pub name: String,
-    #[pyo3(get, set)]
+    #[pyo3(get, set, name = "_is_default_name")]
     pub is_default_name: bool,
     /// A Python list so that in-place changes (`func.previous_names.append(...)`) stick; created on demand.
     pub previous_names: Option<Py<PyList>>,
-    #[pyo3(get, set)]
+    #[pyo3(get, set, name = "_binary_name")]
     pub binary_name: Option<String>,
     #[pyo3(get, set, name = "_from_signature")]
     pub from_signature: Option<String>,
@@ -52,9 +52,9 @@ pub struct FunctionCore {
     pub is_alignment: bool,
     #[pyo3(get, set, name = "_returning")]
     pub returning: Option<bool>,
-    #[pyo3(get, set)]
+    #[pyo3(get, set, name = "_normalized")]
     pub normalized: bool,
-    #[pyo3(get, set)]
+    #[pyo3(get, set, name = "_ran_cca")]
     pub ran_cca: bool,
     #[pyo3(get, set)]
     pub bp_on_stack: bool,
@@ -320,6 +320,58 @@ impl FunctionCore {
     fn set_is_plt(&mut self, v: bool) {
         if self.is_plt != v {
             self.is_plt = v;
+            self.dirty = true;
+        }
+    }
+
+    #[getter]
+    fn normalized(&self) -> bool {
+        self.normalized
+    }
+
+    #[setter]
+    fn set_normalized(&mut self, v: bool) {
+        if self.normalized != v {
+            self.normalized = v;
+            self.dirty = true;
+        }
+    }
+
+    #[getter]
+    fn is_default_name(&self) -> bool {
+        self.is_default_name
+    }
+
+    #[setter]
+    fn set_is_default_name(&mut self, v: bool) {
+        if self.is_default_name != v {
+            self.is_default_name = v;
+            self.dirty = true;
+        }
+    }
+
+    #[getter]
+    fn binary_name(&self) -> Option<&str> {
+        self.binary_name.as_deref()
+    }
+
+    #[setter]
+    fn set_binary_name(&mut self, v: Option<String>) {
+        if self.binary_name != v {
+            self.binary_name = v;
+            self.dirty = true;
+        }
+    }
+
+    #[getter]
+    fn ran_cca(&self) -> bool {
+        self.ran_cca
+    }
+
+    #[setter]
+    fn set_ran_cca(&mut self, v: bool) {
+        if self.ran_cca != v {
+            self.ran_cca = v;
             self.dirty = true;
         }
     }

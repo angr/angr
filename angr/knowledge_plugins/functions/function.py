@@ -248,6 +248,9 @@ _DEFAULT_PROTOTYPE_SOURCES: Mapping[str, PrototypeSource] = MappingProxyType(
 _NO_INFO: Mapping[str, Any] = MappingProxyType({})
 
 
+# FunctionCore fields that are pickled under their public names
+_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca")
+
 # FunctionCore flags; pickled states from before the core moved to Rust may hold None for them
 _CORE_BOOL_SLOTS = frozenset(
     {
@@ -1646,6 +1649,9 @@ class Function(FunctionCore, Serializable):
             # older pickles may carry None for flags (e.g., _is_alignment)
             if k in state and state[k] is None:
                 state[k] = False
+        for name in _PICKLED_AS_PUBLIC:
+            if name in state:
+                state[f"_{name}"] = state.pop(name)
         # pickled when the cyclomatic complexity was cached
         state.pop("_cyclomatic_complexity", None)
         if "tags" in state:

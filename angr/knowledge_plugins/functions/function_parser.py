@@ -263,7 +263,7 @@ class FunctionParser:
         obj._is_plt = cmsg.is_plt
         obj._name = cmsg.name
         obj._tags = tuple(cmsg.tags)
-        obj.binary_name = cmsg.binary_name or obj._get_initial_binary_name()
+        obj._binary_name = cmsg.binary_name or obj._get_initial_binary_name()
         if returning is not None:
             obj.returning = returning
         for flavored in cmsg.flavored_prototypes:
@@ -276,7 +276,7 @@ class FunctionParser:
             # a SimProcedure (or syscall) overrides the stored prototype and calling convention
             obj._init_prototype_and_calling_convention()
         obj._project = project
-        obj.normalized = cmsg.normalized
+        obj._normalized = cmsg.normalized
         if cmsg.info:
             info = _decode_info(cmsg.info)
             obj.info.data = info
@@ -284,8 +284,8 @@ class FunctionParser:
                 for key, value in info.items():
                     if key.startswith("is_") and value is True:
                         function_manager.add_key_func_addr(key[3:], cmsg.ea)
-        obj.is_default_name = cmsg.is_default_name
-        obj.ran_cca = cmsg.ran_cca
+        obj._is_default_name = cmsg.is_default_name
+        obj._ran_cca = cmsg.ran_cca
         obj.previous_names = list(cmsg.previous_names)
 
         # signature matched?

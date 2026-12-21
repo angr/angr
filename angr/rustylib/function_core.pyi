@@ -13,8 +13,10 @@ class FunctionCore:
 
     addr: int
     _name: str
+    _is_default_name: bool
     is_default_name: bool
     previous_names: list[str]
+    _binary_name: str | None
     binary_name: str | None
     _from_signature: str | None
     _prototype_libname: str | None
@@ -23,7 +25,9 @@ class FunctionCore:
     _is_plt: bool
     _is_alignment: bool
     _returning: bool | None
+    _normalized: bool
     normalized: bool
+    _ran_cca: bool
     ran_cca: bool
     bp_on_stack: bool
     retaddr_on_stack: bool
