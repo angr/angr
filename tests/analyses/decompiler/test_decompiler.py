@@ -1574,7 +1574,10 @@ class TestDecompiler(unittest.TestCase):
         cfg = p.analyses[CFGFast].prep()(data_references=True, normalize=True)
         func = cfg.functions["main"]
 
-        binop_operators = {OpDescriptor(0x400A1D, 0, 0x400A27, ailment.BinaryOpKind.CmpGT): ailment.BinaryOpKind.CmpLE}
+        binop_operators = {
+            OpDescriptor(0x400A1D, 0, 0x400A27, ailment.BinaryOpKind.CmpGT, signed): ailment.BinaryOpKind.CmpLE
+            for signed in (False, True)
+        }
         return p, cfg, func, binop_operators
 
     @for_all_structuring_algos

@@ -33,6 +33,7 @@ from angr.analyses.decompiler.optimization_passes import (
     ITERegionConverter,
     ReturnDeduplicator,
 )
+from angr.analyses.decompiler.optimization_passes.expr_op_swapper import OpDescriptor, OuterWalker
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
 from tests.common import bin_location
@@ -427,6 +428,31 @@ class TestBlocksAreSimplifiedAfterOptimizationPasses(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         assert _AddZeroToConstants.rewritten > 0
         assert not _RecordAdditions.additions
+
+
+class TestExprOpSwapper(unittest.TestCase):
+    @staticmethod
+    def _swap(desc_signed: bool, cond_signed: bool) -> BinaryOp:
+        cond = BinaryOp(
+            1, BinaryOpKind.CmpGT, [Register(2, 0, 32), Const(3, 5, 32)], cond_signed, bits=1, ins_addr=0x400010
+        )
+        node = ConditionNode(0x400000, None, cond, None)
+        desc = {OpDescriptor(0x400000, 0, 0x400010, BinaryOpKind.CmpGT, desc_signed): BinaryOpKind.CmpLT}
+        OuterWalker(desc).walk(node)
+        return node.condition
+
+    def test_swaps_an_operation_of_the_described_signedness(self):
+        for signed in (False, True):
+            cond = self._swap(signed, signed)
+            assert cond.op == BinaryOpKind.CmpLT
+            assert cond.signed is signed
+            assert isinstance(cond.operands[0], Const)
+
+    def test_keeps_an_operation_of_the_other_signedness(self):
+        for signed in (False, True):
+            cond = self._swap(signed, not signed)
+            assert cond.op == BinaryOpKind.CmpGT
+            assert isinstance(cond.operands[1], Const)
 
 
 if __name__ == "__main__":

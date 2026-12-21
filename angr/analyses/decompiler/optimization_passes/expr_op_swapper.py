@@ -36,6 +36,7 @@ class OuterWalker(SequenceWalker):
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_Condition(node, **kwargs)
@@ -47,6 +48,7 @@ class OuterWalker(SequenceWalker):
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_Loop(node, **kwargs)
@@ -58,6 +60,7 @@ class OuterWalker(SequenceWalker):
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_ConditionalBreak(node, **kwargs)
@@ -91,17 +94,18 @@ class ExpressionReplacer(AILBlockRewriter):
 
 class OpDescriptor:
     """
-    Describes a specific operator. Serializes to JSON, where the operator is spelled by its name.
+    Describes a specific operator and its signedness. Serializes to JSON, where the operator is spelled by its name.
     """
 
-    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: BinaryOpKind):
+    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: BinaryOpKind, signed: bool = False):
         self.block_addr = block_addr
         self.stmt_idx = stmt_idx
         self.ins_addr = ins_addr
         self.op = op
+        self.signed = signed
 
     def __hash__(self):
-        return hash((OpDescriptor, self.block_addr, self.stmt_idx, self.ins_addr, self.op))
+        return hash((OpDescriptor, self.block_addr, self.stmt_idx, self.ins_addr, self.op, self.signed))
 
     def __eq__(self, other):
         return (
@@ -110,6 +114,7 @@ class OpDescriptor:
             and self.stmt_idx == other.stmt_idx
             and self.ins_addr == other.ins_addr
             and self.op == other.op
+            and self.signed == other.signed
         )
 
     #
@@ -122,6 +127,7 @@ class OpDescriptor:
             "stmt_idx": self.stmt_idx,
             "ins_addr": self.ins_addr,
             "op": self.op.name,
+            "signed": self.signed,
         }
 
     def to_json(self) -> str:
@@ -129,7 +135,9 @@ class OpDescriptor:
 
     @classmethod
     def from_jsonable(cls, d: dict[str, Any]) -> OpDescriptor:
-        return cls(d["block_addr"], d["stmt_idx"], d["ins_addr"], BinaryOpKind.from_name(d["op"]))
+        return cls(
+            d["block_addr"], d["stmt_idx"], d["ins_addr"], BinaryOpKind.from_name(d["op"]), d.get("signed", False)
+        )
 
     @classmethod
     def from_json(cls, s: str) -> OpDescriptor:

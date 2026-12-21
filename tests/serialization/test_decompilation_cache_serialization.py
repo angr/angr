@@ -103,6 +103,12 @@ class TestSubObjectSerialization(unittest.TestCase):
         assert back == op
         assert hash(back) == hash(op)
 
+        signed_op = OpDescriptor(block_addr=0x400500, stmt_idx=3, ins_addr=0x400502, op=BinaryOpKind.CmpGT, signed=True)
+        back = OpDescriptor.from_json(signed_op.to_json())
+        assert back == signed_op
+        assert back.signed is True
+        assert back != OpDescriptor(block_addr=0x400500, stmt_idx=3, ins_addr=0x400502, op=BinaryOpKind.CmpGT)
+
 
 class TestAilSerializationHelpers(unittest.TestCase):
     def test_display_option_attrs_derived_from_proto(self):
