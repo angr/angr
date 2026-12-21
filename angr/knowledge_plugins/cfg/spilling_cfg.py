@@ -1233,6 +1233,10 @@ class SpillingCFG:
     def has_node(self, node: CFGNode) -> bool:
         return self._keys.id_of(get_block_key(node)) is not None
 
+    def has_node_key(self, block_key: K) -> bool:
+        """Whether a node with this block key is in the graph, i.e., whether get_node_by_key() would succeed."""
+        return self._keys.id_of(block_key) is not None
+
     def nodes_by_addr(self, addr: int) -> Iterator[CFGNode]:
         for block_key in self._keys.keys_at(addr):
             yield self.get_node_by_key(block_key)
