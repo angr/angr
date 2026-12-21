@@ -73,6 +73,31 @@ class TestResolvedTailJumps(unittest.TestCase):
         assert "sub_4b160c(a0" not in text
         assert re.search(r"sub_4b160c\(\w+->field_c, 0\);", text) is not None
 
+    def test_tail_calls_do_not_take_the_arguments_of_the_preceding_call(self):
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(test_location, "busybox"),
+            0x44A68C,
+            extra_func_addrs=(0x44A268, 0x44A204, 0x403AD0, 0x403CA0),
+            window=0x200,
+            expand_call_tree=False,
+            run_ccc=False,
+        )
+        # move $a1, $s1; jalr $t9; move $a0, $s0 is the call before the tail jump
+        cc = proj.analyses.CallingConvention(
+            None,
+            analyze_callsites=True,
+            caller_func_addr=0x44A68C,
+            callsite_block_addr=0x44A724,
+            callsite_insn_addr=0x44A748,
+        )
+        assert cc.prototype is not None
+        assert len(cc.prototype.args) == 0
+
+        dec = proj.analyses.Decompiler(cfg.functions[0x44A68C], cfg=cfg, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        # The double argument in $f12 is not recovered yet
+        assert "sub_44a268();" in dec.codegen.text
+
 
 if __name__ == "__main__":
     unittest.main()
