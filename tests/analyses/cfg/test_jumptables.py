@@ -3611,5 +3611,62 @@ class TestJumpTableResolverBitCounts(unittest.TestCase):
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 
 
+class TestJumpTableResolverConstantsFarFromJump(unittest.TestCase):
+    def test_index_that_is_overwritten_far_from_the_function_start(self):
+        # `config_parse` has `xor ebx, ebx` at 0x414103 and `mov bl, [rbp]` at 0x4141bc.
+        # 0x414216: cmp bl, 8; jle 0x41483b
+        # 0x41421f: lea eax, [rbx - 9]; cmp al, 0x23; ja 0x41483b
+        # 0x41422a: lea rdi, [rip + 0x35b73]; movzx eax, al; movsxd rax, [rdi + rax*4]; add rax, rdi; jmp rax
+        proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "lighttpd"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x414072, 0x414C01)])
+
+        # rbx must not be 0 at the bounds check
+        jump = cfg.indirect_jumps[0x41422A]
+        assert jump.jumptable_addr == 0x449DA4
+        assert len(jump.jumptable_entries) == 36
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+    def test_table_base_that_is_loaded_far_from_the_function_start(self):
+        # `main` has `lea r14, [rip - 0x2303]` at 0x4094c8.
+        # 0x4095fa: cmp eax, 0x87; ja 0x409e88
+        # 0x409605: mov eax, eax; movsxd rax, [r14 + rax*4]; add rax, r14; jmp rax
+        proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "sort.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x409240, 0x40A57D)])
+
+        jump = cfg.indirect_jumps[0x409605]
+        assert jump.jumptable_addr == 0x4071CC
+        assert len(jump.jumptable_entries) == 136
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
+class TestJumpTableResolverTableBaseFarFromJump(unittest.TestCase):
+    """
+    Each function of `table_base_far_from_jump` loads the base of a 4-entry jump table into rbx, runs six conditional
+    blocks, the code under test and six more conditional blocks, and then jumps through the table.
+    """
+
+    def _targets(self, func_name: str) -> set[int]:
+        proj = angr.Project(os.path.join(test_location, "x86_64", "table_base_far_from_jump"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        func = proj.kb.functions[func_name]
+        (jump,) = (ij for ij in cfg.indirect_jumps.values() if ij.func_addr == func.addr)
+        return set(jump.resolved_targets)
+
+    def test_table_base_that_is_exchanged_with_another_register(self):
+        # xchg rbx, rdx
+        assert not self._targets("base_exchanged")
+
+    def test_table_base_that_is_overwritten_on_one_path(self):
+        # test edx, edx; je skip; lea rbx, [rip + base_kept_table]; skip:
+        assert not self._targets("base_overwritten_on_one_path")
+
+    def test_table_base_that_is_not_overwritten(self):
+        assert len(self._targets("base_kept")) == 4
+        # test edx, edx; je skip; lea rbx, [rip + base_reloaded_on_one_path_table]; skip:
+        assert len(self._targets("base_reloaded_on_one_path")) == 4
+        # call helper, which does not change rbx
+        assert len(self._targets("base_kept_across_call")) == 4
+
+
 if __name__ == "__main__":
     unittest.main()
