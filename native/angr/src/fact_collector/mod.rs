@@ -184,7 +184,9 @@ struct RetvalFacts {
 /// Collect facts of one function. `FactCollector` wraps this class.
 #[pyclass(module = "angr.rustylib.fact_collector")]
 pub struct FactCollectorCore {
-    graph: Py<FunctionGraph>,
+    /// A copy of the graph of the function. We analyze the copy so that we do not keep the graph borrowed while we
+    /// call into Python.
+    graph: Arc<FunctionGraph>,
     config: Py<FactCollectorConfig>,
     callee_query: Py<PyAny>,
     get_backer: Py<PyAny>,
@@ -566,8 +568,7 @@ impl FactCollectorCore {
     }
 
     fn analyze_startpoint(&mut self, py: Python<'_>) -> PyResult<()> {
-        let graph = self.graph.clone_ref(py);
-        let graph = graph.borrow(py);
+        let graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
         let Some(startpoint) = graph.get_startpoint() else {
@@ -932,8 +933,7 @@ impl FactCollectorCore {
     }
 
     fn analyze_endpoints_for_retval_size(&mut self, py: Python<'_>) -> PyResult<()> {
-        let graph = self.graph.clone_ref(py);
-        let graph = graph.borrow(py);
+        let graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
         let Some(retreg_offset) = config.retreg_offset else {
@@ -1178,8 +1178,7 @@ impl FactCollectorCore {
     }
 
     fn analyze_endpoints_for_restored_regs(&mut self, py: Python<'_>) -> PyResult<()> {
-        let graph = self.graph.clone_ref(py);
-        let graph = graph.borrow(py);
+        let graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
 
@@ -1290,7 +1289,7 @@ fn endpoint_nodes(graph: &FunctionGraph) -> IndexSet<u32> {
 
 #[pymethods]
 impl FactCollectorCore {
-    /// :param graph:           The graph of the function.
+    /// :param graph:           The graph of the function. We analyze a copy of this graph.
     /// :param callee_query:    A callable that takes a function address and a query ID.
     /// :param get_backer:      A callable that returns the start address and the buffer of the memory backer at an
     ///                         address.
@@ -1303,7 +1302,7 @@ impl FactCollectorCore {
     ))]
     #[expect(clippy::too_many_arguments)]
     fn new(
-        graph: Py<FunctionGraph>,
+        graph: PyRef<'_, FunctionGraph>,
         config: Py<FactCollectorConfig>,
         callee_query: Py<PyAny>,
         get_backer: Py<PyAny>,
@@ -1315,7 +1314,7 @@ impl FactCollectorCore {
         direct_lift: bool,
     ) -> Self {
         Self {
-            graph,
+            graph: Arc::new(graph.clone()),
             config,
             callee_query,
             get_backer,
@@ -1506,8 +1505,7 @@ impl FactCollectorCore {
 
     /// Whether every path from the entry to every return site fully writes the register.
     fn reg_defined_at_all_rets(&mut self, py: Python<'_>, reg_offset: i64) -> PyResult<bool> {
-        let graph = self.graph.clone_ref(py);
-        let graph = graph.borrow(py);
+        let graph = Arc::clone(&self.graph);
         let config = self.config.clone_ref(py);
         let config = config.get();
         let is_block = |idx: u32| -> PyResult<bool> { Ok(graph.node(idx)?.0 == NodeKind::Block) };
@@ -1597,13 +1595,23 @@ impl FactCollectorCore {
 
     /// Returns the numbers of bytes that the ret instructions of a function pop after the return address, and the
     /// (address, size) of the ret instructions that we cannot analyze.
-    fn ret_pops(&mut self, py: Python<'_>, graph: PyRef<'_, FunctionGraph>) -> PyResult<RetPops> {
+    fn ret_pops(&mut self, py: Python<'_>, graph: &Bound<'_, FunctionGraph>) -> PyResult<RetPops> {
+        // We read the return sites before lifting blocks so that we do not keep the graph borrowed while we call
+        // into Python
+        let endpoints: Vec<(u64, u32)> = {
+            let graph = graph.borrow();
+            let mut endpoints = Vec::new();
+            for endpoint in graph.endpoints(EndpointKind::Return) {
+                let (_, addr, size, _) = graph.node(endpoint)?;
+                endpoints.push((addr, size));
+            }
+            endpoints
+        };
         let config = self.config.clone_ref(py);
         let config = config.get();
         let mut pops = IndexSet::new();
         let mut unresolved = Vec::new();
-        for endpoint in graph.endpoints(EndpointKind::Return) {
-            let (_, addr, size, _) = graph.node(endpoint)?;
+        for (addr, size) in endpoints {
             if size == 0 {
                 continue;
             }
