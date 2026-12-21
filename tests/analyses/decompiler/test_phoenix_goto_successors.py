@@ -435,6 +435,38 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         dead = _statements_after_if_else_that_always_jumps(lines)
         assert not dead, [lines[i - 3 : i + 1] for i in dead]
 
+    def test_tar_build_wcs_upper_buffer_first_loop_returns(self):
+        # gnulib's build_wcs_upper_buffer has two loops. Both ways out of the first one (its test at 0x44ffdf, and the
+        # break when mbrtowc returns -2) reach 0x44ffe8, which stores the byte index in valid_len and valid_raw_len
+        # and returns. The only way from the first loop into the second, whose head is 0x44fd52, is a goto into the
+        # second loop's body (`goto offsets_needed`, 0x44fda9). Once that goto was made, the region overlay still
+        # connected the first loop to the second loop's head, and last-resort refinement turned that edge into a goto
+        # to the head at the end of the first loop, which sent both exits into the second loop.
+        bin_path = os.path.join(test_location, "x86_64", "decbench_tar_O2_noinline_stripped")
+        lines = self._decompile_with_calling_conventions(bin_path, 0x44FD00).splitlines()
+        goto = next(i for i, line in enumerate(lines) if line.strip() == "goto LABEL_44fda9;")
+        # the first loop is the do-while whose body holds that goto
+        end = next(
+            i
+            for i in range(goto, len(lines))
+            if lines[i].lstrip().startswith("} while (") and _brace_block_open(lines, i) < goto
+        )
+        after = [line.strip() for line in lines[end + 1 :] if line.strip() != "}"][:3]
+        m = re.fullmatch(r"(\w+)->field_30 = (\w+);", after[0])
+        assert m is not None, after
+        assert after[1:] == [f"{m.group(1)}->field_38 = {m.group(2)};", "return 0;"], after
+
+    def test_cat_main_keeps_the_code_after_option_parsing(self):
+        # in cat's main, the region at 0x4014ff reaches the loop after it (head 0x4015a0, the loop over the input
+        # files) only through three edges into the loop's body, to 0x401586, 0x4016ab and 0x4016c2, and all three
+        # become gotos. Nothing else in the enclosing region enters that loop, so the region overlay must still connect
+        # the region to it: without that edge the loop has no predecessor, main fails to structure, and the code after
+        # option parsing is lost.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "cat.o")
+        text = self._decompile_with_calling_conventions(bin_path, 0x401320)
+        assert "simple_cat(" in text
+        assert "copy_cat()" in text
+
 
 if __name__ == "__main__":
     unittest.main()
