@@ -36,6 +36,7 @@ from angr.analyses.decompiler.utils import (
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
     is_empty_or_label_only_node,
+    is_statement_terminating,
     last_node,
     remove_last_statement,
     remove_last_statements,
@@ -4300,8 +4301,10 @@ class PhoenixStructurer(StructurerBase):
                 new_src = SequenceNode(
                     block.addr, nodes=[self._copy_without_last_statement(block), cond_node, goto1_node]
                 )
-        elif isinstance(last_stmt, Jump) and (
-            not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr
+        elif (
+            isinstance(last_stmt, Jump)
+            and (not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr)
+            and not (detach and target_addr == dst.addr and self._falls_through_only_to(block, src, dst))
         ):
             # the jump already goes to dst
             pass
@@ -4347,6 +4350,26 @@ class PhoenixStructurer(StructurerBase):
                 self._graph_helper.replace_node(cast("Block | BaseNode", block), new_src)
         final_src = src if owner is not None else (new_src if new_src is not None else block)
         return not self._region.view_with_successors().has_edge(final_src, dst)
+
+    def _falls_through_only_to(self, block, src, dst) -> bool:
+        """
+        Whether a path through block ends without a jump while every edge out of block goes to dst, so that path
+        reaches dst through the edge alone. get_last_statement() returns the jump that ends one arm of a condition;
+        the arm without a jump needs a goto of its own once the edge is gone. An arm that ends in a call to a function
+        that does not return does not reach dst, so it needs no goto.
+        """
+        try:
+            last_stmts = self.cond_proc.get_last_statements(block)
+        except EmptyBlockNotice:
+            return False
+        if all(
+            isinstance(stmt, (Jump, BreakNode, ContinueNode))
+            or (isinstance(stmt, Statement) and is_statement_terminating(stmt, self.kb.functions))
+            for stmt in last_stmts
+        ):
+            return False
+        targets = {v for u, v in self._region.underlying_edge_pairs(src, dst) if u is block}
+        return bool(targets) and set(self._region.manager.graph.successors(block)) <= targets
 
     def _all_paths_transfer_control(self, node) -> bool:
         """Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue."""

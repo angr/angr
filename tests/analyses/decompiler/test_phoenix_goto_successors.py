@@ -170,6 +170,101 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         # the goto into the jump-threaded state-2 branch plus at most two into the shared return block
         assert text.count("goto ") <= 3
 
+    def test_binutils_ld_one_armed_if_and_fall_through_to_the_same_block(self):
+        # The reloc loop at 0x6622cc divides each reloc's size by two entry sizes. When the size divides by both,
+        # 0x662302 (test r13, r13; je 0x6622c0) goes on to the next reloc. Structuring turned 0x662302 into a
+        # one-armed if whose arm ends in a goto to 0x6622c0 while the path around the arm reached 0x6622c0 through
+        # an edge. Last-resort refinement removed that edge without a goto, because the jump it found was the one in
+        # the arm, so the path ran into the "more than one size" check below it, and the output merged the two
+        # tests into `if (!(size % field_4) && v25)`.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "binutils_ld_bfd_O2")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x661D60, expand_call_tree=False, run_ccc=False)
+        func = cfg.functions[0x661D60]
+
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+
+        text = dec.codegen.text
+        lines = text.splitlines()
+        # both reloc loops test `size % entry_size == 0` on its own, and when it holds the path must not run into the
+        # code after the if: the if has an else, or its arm ends in a jump
+        size_tests = [i for i, line in enumerate(lines) if re.match(r"^\s*if \(!\(\S+ % \S+\)\)$", line)]
+        assert len(size_tests) >= 2
+        assert not re.search(r"if \(!\(\S+ % \S+\) && ", text)
+        for i in size_tests:
+            indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+            assert lines[i + 1] == indent + "{"
+            end = lines.index(indent + "}", i + 2)
+            jumps = tuple(indent + "    " + kw for kw in ("goto ", "continue;", "break;", "return"))
+            assert lines[end + 1].strip().startswith("else") or lines[end - 1].startswith(jumps)
+
+    def test_bash_rl_unbind_function_in_map_moves_to_the_next_entry(self):
+        # rl_unbind_function_in_map walks a keymap. For an entry of type 0 (a function) it clears the entry when the
+        # function matches; either way it moves to the next entry (0x4d705b: je 0x4d70a0, falling through to
+        # 0x4d705d: add rbx, 0x10). Structuring made the match test a one-armed if whose arm ends in a goto to
+        # 0x4d705d, and removed the fall-through edge to the same block without a goto, so a function that does not
+        # match went back to the loop head without moving on: an infinite loop the machine code does not have.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "decbench_bash_O2_noinline")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x4D7030, expand_call_tree=False, run_ccc=False)
+        func = cfg.functions[0x4D7030]
+        assert func.name == "rl_unbind_function_in_map"
+
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+
+        lines = dec.codegen.text.splitlines()
+        # the branch for entries of type 0 must move on to the next entry on every path: it advances the cursor itself
+        # or ends in a jump
+        type0_test = re.compile(r"^\s*if \(!\*\(\(char \*\)(\w+) - 8\)\)$")
+        type0 = [i for i, line in enumerate(lines) if type0_test.match(line)]
+        assert len(type0) == 1
+        i = type0[0]
+        m = type0_test.match(lines[i])
+        assert m is not None
+        cursor = m.group(1)
+        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+        assert lines[i + 1] == indent + "{"
+        end = lines.index(indent + "}", i + 2)
+        body = lines[i + 2 : end]
+        jumps = tuple(indent + "    " + kw for kw in ("goto ", "continue;", "break;", "return"))
+        assert indent + f"    {cursor} += 2;" in body or body[-1].startswith(jumps)
+
+    def test_tr_get_spec_stats_char_class_adds_to_the_length(self):
+        # get_spec_stats adds the length of each list item to the set's total, then checks it for overflow. For a
+        # character class it counts the members and goes on to that sum on both paths: 0x4011c6 je 0x401153 for upper
+        # and lower case, and 0x4011d1 jmp 0x401153 after setting has_restricted_char_class for the others.
+        # Structuring made the second path a one-armed if ending in a goto to the sum and removed the first path's
+        # edge without a goto, so `break;` skipped the sum. For a range, one arm ends in __assert_fail, which does not
+        # return, and must not get a goto of its own.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "tr.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        func = proj.kb.functions["get_spec_stats"]
+
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.structuring_failures
+
+        lines = dec.codegen.text.splitlines()
+        calls = [i for i, line in enumerate(lines) if "is_char_class_member(" in line]
+        assert len(calls) == 1
+        start = max(i for i in range(calls[0]) if re.match(r"^\s*case \d+:$", lines[i]))
+        indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
+        next_case = (indent + "case ", indent + "default:")
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(next_case))
+        jumps = tuple(indent + "    " + kw for kw in ("goto ", "continue;", "return"))
+        assert lines[end - 1].startswith(jumps)
+
+        # no goto right after the same goto
+        repeated = [i for i, line in enumerate(lines) if line.strip().startswith("goto ") and line == lines[i - 1]]
+        assert not repeated
+
 
 if __name__ == "__main__":
     unittest.main()
