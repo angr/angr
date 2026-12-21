@@ -5,7 +5,6 @@ import math
 import struct
 
 from angr.ailment.expression import (
-    FLOAT_OPS,
     BinaryOp,
     BinaryOpKind,
     Call,
@@ -305,10 +304,9 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
             narrowed = self._low_arithmetic(operand_expr, expr.to_bits)
             if narrowed is not None:
                 return narrowed
-        if isinstance(operand_expr, BinaryOp) and not (
-            operand_expr.op in FLOAT_OPS and expr.from_type == Convert.TYPE_INT
-        ):
-            # (an integer truncation of an FP result extracts bits; none of the integer identities below apply)
+        # Only integer conversions can cancel across integer arithmetic. FP conversions can round
+        # the inputs and the result even when the outer conversion restores the original width.
+        if isinstance(operand_expr, BinaryOp) and expr.from_type == expr.to_type == Convert.TYPE_INT:
             if operand_expr.op in {
                 BinaryOpKind.Mul,
                 BinaryOpKind.Shl,
@@ -317,10 +315,6 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 BinaryOpKind.Mod,
                 BinaryOpKind.Add,
                 BinaryOpKind.Sub,
-                BinaryOpKind.MulF,
-                BinaryOpKind.DivF,
-                BinaryOpKind.AddF,
-                BinaryOpKind.SubF,
             }:
                 op0, op1 = operand_expr.operands
                 if (
@@ -333,7 +327,6 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits
                     and expr.to_bits == op1.from_bits
-                    # an int->float operand beside a float->float one: the fold would be an integer operation
                     and op0.from_type == op1.from_type == expr.to_type
                     and op0.to_type == op1.to_type == expr.from_type
                     and (
@@ -384,11 +377,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                         **expr.tags,
                     )
 
-            if (
-                expr.to_bits < expr.from_bits
-                and expr.from_type == Convert.TYPE_INT
-                and expr.to_type == Convert.TYPE_INT
-            ):
+            if expr.to_bits < expr.from_bits:
                 if operand_expr.op in {
                     BinaryOpKind.Add,
                     BinaryOpKind.And,

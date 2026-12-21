@@ -988,6 +988,28 @@ class TestPointerStepInCommaExpression(unittest.TestCase):
 
 
 class TestWideningKeepsCast(unittest.TestCase):
+    def test_widening_single_precision_product(self):
+        # Two cvtsd2ss instructions and mulss round before cvtss2sd widens the result for the store.
+        path = os.path.join(test_location, "decompiler_fp", "narrow_product_amd64.o")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        dec = proj.analyses.Decompiler(cfg.functions["narrow_product"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert re.search(r"\*\(double \*\)\w+ = \(float\)\w+ \* \(float\)\w+;", dec.codegen.text)
+
+    def test_sign_extension_of_product_before_unsigned_division(self):
+        # catgets computes the dividend with mul w6, w1, w2 followed by sxtw x6, w6 and udiv.
+        path = os.path.join(test_location, "aarch64", "libc.so.6")
+        proj, cfg = load_project_with_scoped_cfg(
+            path, 0x4323B8, window=0x100, expand_call_tree=False, project_kwargs={"auto_load_libs": False}
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[0x4323B8], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert re.search(r"\(unsigned long long\)\(int\)\(\(unsigned int\)\w+ \* \w+\) / \w+", dec.codegen.text)
+
     def test_sign_extension_before_square(self):
         # fmt_paragraph twice sign-extends r14d before squaring r14 and shifting right by one.
         path = os.path.join(test_location, "x86_64", "decompiler", "fmt")
