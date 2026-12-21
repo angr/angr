@@ -1103,8 +1103,8 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
             bits=1,
         )
         out = opt.optimize(flags)
-        assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.CmpLEF
-        assert out.operands[0].likes(x) and out.operands[1].likes(y)
+        assert isinstance(out, UnaryOp) and out.op == UnaryOpKind.Not
+        assert out.operand.likes(fp_cmp(BinaryOpKind.CmpGTF, x, y))
 
         # the operands may be widened to double and the constant spelled as float bits (255.0f)
         x64 = Convert(manager.next_atom(), 32, 64, False, x, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
@@ -1129,7 +1129,7 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
         out = opt.optimize(lt_or_eq)
         assert isinstance(out, BinaryOp) and out.op == BinaryOpKind.CmpLEF
 
-        # an explicit NaN test cannot be folded into an ordered comparison
+        # An unordered or less test is the negation of >=.
         nan_or_lt = BinaryOp(
             manager.next_atom(),
             BinaryOpKind.LogicalOr,
@@ -1137,7 +1137,18 @@ class TestPeepholeBlockContextFixpoint(unittest.TestCase):
             False,
             bits=1,
         )
-        assert opt.optimize(nan_or_lt) is None
+        out = opt.optimize(nan_or_lt)
+        assert isinstance(out, UnaryOp) and out.op == UnaryOpKind.Not
+        assert out.operand.likes(fp_cmp(BinaryOpKind.CmpGEF, x, y))
+
+        eq_or_unordered = BinaryOp(
+            manager.next_atom(),
+            BinaryOpKind.LogicalOr,
+            [fp_cmp(BinaryOpKind.CmpEQF, x, y), fp_cmp(BinaryOpKind.CmpUN, x, y)],
+            False,
+            bits=1,
+        )
+        assert opt.optimize(eq_or_unordered) is None
 
     def test_arm_cmpf_flag_tests_cross_block(self):
         # vcmp in one block, vmrs + bls in a successor: the FPSCR definition is in another block and uses Tmps of it

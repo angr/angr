@@ -490,6 +490,14 @@ class TestSSEBitwiseSelect(unittest.TestCase):
         select = BinaryOp(8, BinaryOpKind.Or, [arm_a, arm_b], False, bits=64)
         return Block(0x400000, 8, statements=[Assignment(9, mask, mask_def), Assignment(10, dst, select)])
 
+    def test_negated_compare_swaps_select_arms(self):
+        # cmpnlesd also selects the masked value when the operands are unordered.
+        cmp = BinaryOp(None, BinaryOpKind.CmpLEFV, [Tmp(None, 1, 64), Const(None, 1.0, 64)], False, bits=64)
+        block = self._select_block(BinaryOp(None, BinaryOpKind.Xor, [cmp, Const(None, 2**64 - 1, 64)], False))
+        ite = _make_peephole(SSEBitwiseSelect).optimize(block.statements[1].src, block=block)
+        assert isinstance(ite, ITE) and ite.cond.op == BinaryOpKind.CmpLEF
+        assert (ite.iftrue.value, ite.iffalse.value) == (10, 20)
+
     def test_mask_definition_comes_from_the_walked_block(self):
         """
         SSEBitwiseSelect resolves the mask using the vvar definitions of the block that is being walked. The two
@@ -897,7 +905,10 @@ class TestX87StatusWord(unittest.TestCase):
         self.ftop = Tmp(None, 3, 16)
         self.eflags = Tmp(None, 4, 32)
 
-    def _assert_cmp(self, result, op, a=None, b=None):
+    def _assert_cmp(self, result, op, a=None, b=None, negated=False):
+        if negated:
+            assert isinstance(result, UnaryOp) and result.op == UnaryOpKind.Not, result
+            result = result.operand
         assert isinstance(result, BinaryOp) and result.op == op, result
         assert result.operands[0].likes(a or self.a) and result.operands[1].likes(b or self.b)
 
@@ -906,16 +917,21 @@ class TestX87StatusWord(unittest.TestCase):
         expr = _cmp_const(BinaryOpKind.CmpEQ, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41), 0)
         self._assert_cmp(self.opt.optimize(expr), BinaryOpKind.CmpGTF)
 
-    def test_test_ah_0x45_jne_is_le(self):
-        expr = _cmp_const(BinaryOpKind.CmpNE, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x45), 0)
-        self._assert_cmp(self.opt.optimize(expr), BinaryOpKind.CmpLEF)
+    def test_zf_does_not_duplicate_call(self):
+        cmpf = _cmpf(Call(None, "f", args=[], bits=64), self.b)
+        expr = _cmp_const(BinaryOpKind.CmpNE, _test_ah(cmpf, self.ftop, 0x40), 0)
+        assert self.opt.optimize(expr) is None
 
-    def test_test_ah_1_bit_is_lt(self):
+    def test_test_ah_0x45_jne_is_not_gt(self):
+        expr = _cmp_const(BinaryOpKind.CmpNE, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x45), 0)
+        self._assert_cmp(self.opt.optimize(expr), BinaryOpKind.CmpGTF, negated=True)
+
+    def test_test_ah_1_bit_is_not_ge(self):
         # (fsw >> 8) & 1 used as a value: C0 set -> a < b (or unordered)
         fsw = _fsw_ah(_cmpf(self.a, self.b), self.ftop)
         result = self.opt.optimize(_bit(Convert(None, 8, 32, False, fsw), 0))
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 32
-        self._assert_cmp(result.operand, BinaryOpKind.CmpLTF)
+        self._assert_cmp(result.operand, BinaryOpKind.CmpGEF, negated=True)
 
     def test_and_cmp_0x40_is_eq(self):
         # and ah, 0x45; cmp ah, 0x40; setne  ->  a != b
@@ -925,12 +941,15 @@ class TestX87StatusWord(unittest.TestCase):
         self._assert_cmp(self.opt.optimize(_cmp_const(BinaryOpKind.CmpNE, masked, 0x40)), BinaryOpKind.CmpNEF)
         self._assert_cmp(self.opt.optimize(_cmp_const(BinaryOpKind.CmpEQ, masked, 0x40)), BinaryOpKind.CmpEQF)
 
-    def test_sahf_zf_is_eq(self):
+    def test_sahf_zf_is_eq_or_unordered(self):
         # sahf; je: bit 6 of the copied flags, OF from the previous eflags stays unknown and is masked away
         eflags = _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)
-        self._assert_cmp(self.opt.optimize(_cmp_const(BinaryOpKind.CmpEQ, _bit(eflags, 6), 1)), BinaryOpKind.CmpEQF)
+        result = self.opt.optimize(_cmp_const(BinaryOpKind.CmpEQ, _bit(eflags, 6), 1))
+        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.LogicalOr
+        self._assert_cmp(result.operands[0], BinaryOpKind.CmpEQF)
+        self._assert_cmp(result.operands[1], BinaryOpKind.CmpUN)
 
-    def test_sahf_cf_or_zf_is_le(self):
+    def test_sahf_cf_or_zf_is_not_gt(self):
         # sahf; jbe: (flags | flags >> 6) & 1
         eflags = _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)
         cf_or_zf = BinaryOp(
@@ -949,7 +968,9 @@ class TestX87StatusWord(unittest.TestCase):
             False,
             bits=32,
         )
-        self._assert_cmp(self.opt.optimize(_cmp_const(BinaryOpKind.CmpEQ, cf_or_zf, 1)), BinaryOpKind.CmpLEF)
+        self._assert_cmp(
+            self.opt.optimize(_cmp_const(BinaryOpKind.CmpEQ, cf_or_zf, 1)), BinaryOpKind.CmpGTF, negated=True
+        )
 
     def test_fcomi_pf_is_isnan(self):
         # fucomi/ucomisd; jp: (CmpF & 0x45) >> 2 & 1
@@ -1023,7 +1044,7 @@ class TestX87StatusWord(unittest.TestCase):
     def test_unordered_guards(self):
         nan_a = UnaryOp(None, UnaryOpKind.IsNaN, self.a, bits=1)
         un = self._fp(BinaryOpKind.CmpUN, self.a, self.b)
-        # a NaN test of one operand folds away even when the other operand may be NaN (IDA-like)
+        # a < b implies !isnan(a), but isnan(a) does not cover a NaN in b.
         expr = BinaryOp(
             None,
             BinaryOpKind.LogicalAnd,
@@ -1038,12 +1059,12 @@ class TestX87StatusWord(unittest.TestCase):
                 None, BinaryOpKind.LogicalOr, [nan_a, self._fp(BinaryOpKind.CmpLTF, self.a, self.b)], False, bits=1
             )
         )
-        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.CmpLTF, result
-        # the unordered outcome of a comparison of the same operands is folded away (IDA-like, source-like)
+        assert result is None
+        # Equality alone does not include unordered.
         result = self.opt.optimize(
             BinaryOp(None, BinaryOpKind.LogicalOr, [self._fp(BinaryOpKind.CmpEQF, self.a, self.b), un], False, bits=1)
         )
-        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.CmpEQF, result
+        assert result is None
         not_lt = UnaryOp(None, UnaryOpKind.Not, self._fp(BinaryOpKind.CmpLTF, self.a, self.b), bits=1)
         result = self.opt.optimize(
             BinaryOp(None, BinaryOpKind.LogicalAnd, [not_lt, UnaryOp(None, UnaryOpKind.Not, un, bits=1)], False, bits=1)
@@ -1064,7 +1085,7 @@ class TestX87StatusWord(unittest.TestCase):
 
 
 class TestFPLogicFold(unittest.TestCase):
-    """Combinations of a float comparison and the NaN test of the same operands fold into the ordered comparison."""
+    """Folding float comparisons and NaN tests preserves the unordered outcome."""
 
     def setUp(self):
         self.opt = _StatusWordRules()
@@ -1077,9 +1098,11 @@ class TestFPLogicFold(unittest.TestCase):
     def _cmp(self, op, a=None, b=None):
         return BinaryOp(None, op, [a or self.a, b or self.b], False, bits=1)
 
-    def _assert_cmp(self, result, op, b=None):
-        assert isinstance(result, BinaryOp) and result.op == op, result
-        assert result.operands[0].likes(self.a) and result.operands[1].likes(b or self.b), result
+    def _assert_cmp(self, result, op, b=None, negated=False):
+        expected = self._cmp(op, b=b)
+        if negated:
+            expected = UnaryOp(None, UnaryOpKind.Not, expected, bits=1)
+        assert result is not None and result.likes(expected), result
 
     def test_ite_ne_or_unordered(self):
         # setne; setp; or: a != b ? 1 : isunordered(a, b)
@@ -1097,11 +1120,14 @@ class TestFPLogicFold(unittest.TestCase):
     def test_ite_isnan_guard_then_compare(self):
         # isnan(a) ? 1 : a == 0.0
         expr = ITE(None, self.nan_a, Const(None, 1, 1), self._cmp(BinaryOpKind.CmpEQF, b=self.zero))
-        self._assert_cmp(self.opt.optimize(expr), BinaryOpKind.CmpEQF, b=self.zero)
+        result = self.opt.optimize(expr)
+        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.LogicalOr
+        self._assert_cmp(result.operands[0], BinaryOpKind.CmpEQF, b=self.zero)
+        assert result.operands[1].likes(self.nan_a)
 
     def test_logical_or_and_chains(self):
         lt_or_un = BinaryOp(None, BinaryOpKind.LogicalOr, [self._cmp(BinaryOpKind.CmpLTF), self.un], False, bits=1)
-        self._assert_cmp(self.opt.optimize(lt_or_un), BinaryOpKind.CmpLTF)
+        self._assert_cmp(self.opt.optimize(lt_or_un), BinaryOpKind.CmpGEF, negated=True)
         ordered = UnaryOp(None, UnaryOpKind.Not, self.un, bits=1)
         eq_and_ordered = BinaryOp(
             None, BinaryOpKind.LogicalAnd, [self._cmp(BinaryOpKind.CmpEQF), ordered], False, bits=1
@@ -1112,15 +1138,12 @@ class TestFPLogicFold(unittest.TestCase):
         nan_or_lt = BinaryOp(
             None, BinaryOpKind.LogicalOr, [self.nan_a, self._cmp(BinaryOpKind.CmpLTF, b=c)], False, bits=1
         )
-        self._assert_cmp(self.opt.optimize(nan_or_lt), BinaryOpKind.CmpLTF, b=c)
+        self._assert_cmp(self.opt.optimize(nan_or_lt), BinaryOpKind.CmpGEF, b=c, negated=True)
 
     def test_negated_chain(self):
         lt_or_un = BinaryOp(None, BinaryOpKind.LogicalOr, [self._cmp(BinaryOpKind.CmpLTF), self.un], False, bits=1)
         self._assert_cmp(self.opt.optimize(UnaryOp(None, UnaryOpKind.Not, lt_or_un, bits=1)), BinaryOpKind.CmpGEF)
-        self._assert_cmp(
-            self.opt.optimize(UnaryOp(None, UnaryOpKind.Not, self._cmp(BinaryOpKind.CmpLTF), bits=1)),
-            BinaryOpKind.CmpGEF,
-        )
+        assert self.opt.optimize(UnaryOp(None, UnaryOpKind.Not, self._cmp(BinaryOpKind.CmpLTF), bits=1)) is None
 
     def test_widened_bitwise_chain(self):
         # (char)isnan(a) | (char)(a >= 0.0) & (char)(a != 0.0)
@@ -1132,7 +1155,7 @@ class TestFPLogicFold(unittest.TestCase):
         )
         result = self.opt.optimize(expr)
         assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 8, result
-        self._assert_cmp(result.operand, BinaryOpKind.CmpGTF, b=self.zero)
+        self._assert_cmp(result.operand, BinaryOpKind.CmpLEF, b=self.zero, negated=True)
 
     def test_nan_tests_are_kept(self):
         # a NaN test by itself stays: !isunordered(a, b), a == b ? 0 : isunordered(a, b)
@@ -1451,27 +1474,31 @@ class TestX86FPConditionCCall(unittest.TestCase):
         )
         return X86CCallRewriter(ccall, self.proj, self.mgr).result
 
-    def _assert_cmp(self, result, op):
-        assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == 32, result
+    def _assert_cmp(self, result, op, negated=False, bits=32):
+        assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == bits, result
         pred = result.operand
+        if negated:
+            assert isinstance(pred, UnaryOp) and pred.op == UnaryOpKind.Not, pred
+            pred = pred.operand
         assert isinstance(pred, BinaryOp) and pred.op == op, pred
         assert pred.operands[0].likes(self.a) and pred.operands[1].likes(self.b)
 
-    def test_test_ah_5_jp_is_ge(self):
-        # MSVC `if (a < b)`: test ah, 5; jp skip  ->  skip when a >= b
-        self._assert_cmp(self._rewrite(10, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 5)), BinaryOpKind.CmpGEF)
+    def test_test_ah_5_jp_is_not_lt(self):
+        # MSVC `if (a < b)`: test ah, 5; jp skip also skips unordered operands.
+        result = self._rewrite(10, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 5))
+        self._assert_cmp(result, BinaryOpKind.CmpLTF, negated=True)
 
     def test_test_ah_0x44_jnp_is_eq(self):
         self._assert_cmp(self._rewrite(11, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x44)), BinaryOpKind.CmpEQF)
 
-    def test_test_ah_0x41_jne_is_le(self):
-        self._assert_cmp(self._rewrite(5, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41)), BinaryOpKind.CmpLEF)
+    def test_test_ah_0x41_jne_is_not_gt(self):
+        result = self._rewrite(5, 13, _test_ah(_cmpf(self.a, self.b), self.ftop, 0x41))
+        self._assert_cmp(result, BinaryOpKind.CmpGTF, negated=True)
 
-    def test_sahf_jbe_is_le(self):
+    def test_sahf_jbe_is_not_gt(self):
         # CondBE over copied flags (sahf)
-        self._assert_cmp(
-            self._rewrite(6, 0, _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags)), BinaryOpKind.CmpLEF
-        )
+        result = self._rewrite(6, 0, _sahf_eflags(_cmpf(self.a, self.b), self.ftop, self.eflags))
+        self._assert_cmp(result, BinaryOpKind.CmpGTF, negated=True)
 
     def test_fcomi_ja_is_gt(self):
         # fcomi: cc_dep1 = CmpF & 0x45; CondNBE
@@ -1526,8 +1553,8 @@ class TestX86FPConditionCCall(unittest.TestCase):
         ndep = BinaryOp(None, BinaryOpKind.And, [_cmpf(self.a, self.b), Const(None, 1, 32)], False, bits=32)
         assert self._rewrite(10, 18, dep1, 0, ndep) is None
 
-    def test_stored_carry_flag_is_lt(self):
-        # ucomisd a, b; sbb eax, eax: eflags_c over the stored flags (CmpF & 0x45) is CF, i.e. a < b
+    def test_stored_carry_flag_is_not_ge(self):
+        # ucomisd a, b; sbb eax, eax: CF is set when a < b or unordered.
         for arch, callee, bits in (("x86", "x86g_calculate_eflags_c", 32), ("AMD64", "amd64g_calculate_rflags_c", 64)):
             proj = angr.load_shellcode(b"\xc3", arch)
             flags = BinaryOp(None, BinaryOpKind.And, [_cmpf(self.a, self.b), Const(None, 0x45, 32)], False, bits=32)
@@ -1539,10 +1566,7 @@ class TestX86FPConditionCCall(unittest.TestCase):
             carry = CCALL_REWRITERS[proj.arch.name](ccall, proj, mgr).result
             assert isinstance(carry, BinaryOp) and carry.op == BinaryOpKind.And and carry.bits == bits, carry
             result = simplify_status_word_test(carry, mgr, {})
-            assert isinstance(result, Convert) and result.from_bits == 1 and result.to_bits == bits, result
-            pred = result.operand
-            assert isinstance(pred, BinaryOp) and pred.op == BinaryOpKind.CmpLTF, pred
-            assert pred.operands[0].likes(self.a) and pred.operands[1].likes(self.b)
+            self._assert_cmp(result, BinaryOpKind.CmpGEF, negated=True, bits=bits)
 
 
 class TestRemoveIntFPIntRoundTrip(unittest.TestCase):

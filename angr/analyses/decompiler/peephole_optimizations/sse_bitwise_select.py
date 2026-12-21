@@ -130,11 +130,13 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
             if resolved_mask.varid in vvar_defs:
                 resolved_mask = vvar_defs[resolved_mask.varid]
 
-        cond = SSEBitwiseSelect._extract_cond(resolved_mask)
-        if cond is None:
+        result = SSEBitwiseSelect._extract_cond(resolved_mask)
+        if result is None:
             return None
 
-        return cond, val_b, val_a
+        # Swapping the arms also preserves the unordered case: !(a <= b) is not a > b.
+        cond, negated = result
+        return (cond, val_a, val_b) if negated else (cond, val_b, val_a)
 
     @staticmethod
     def _match_negated_and(expr) -> tuple[Expression | None, Expression | None]:
@@ -175,7 +177,7 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
 
     @staticmethod
     def _extract_cond(mask_expr):
-        """Extract a boolean condition from a CmpF-derived mask.
+        """Extract a boolean condition and its polarity from a CmpF-derived mask.
 
         The mask is typically: CmpLTV(0, x) ^ 0xFFFF... or similar.
         We look for a CmpF/CmpLTV/CmpLEV at the root.
@@ -205,21 +207,6 @@ class SSEBitwiseSelect(PeepholeOptimizationExprBase):
             BinaryOpKind.CmpEQFV: BinaryOpKind.CmpEQF,
             BinaryOpKind.CmpNEFV: BinaryOpKind.CmpNEF,
         }
-        cmp_ops = set(vector_to_scalar.keys())
-        if isinstance(expr, BinaryOp) and expr.op in cmp_ops:
-            op = expr.op
-            if negated:
-                negate_map = {
-                    BinaryOpKind.CmpLTFV: BinaryOpKind.CmpGEFV,
-                    BinaryOpKind.CmpGEFV: BinaryOpKind.CmpLTFV,
-                    BinaryOpKind.CmpLEFV: BinaryOpKind.CmpGTFV,
-                    BinaryOpKind.CmpGTFV: BinaryOpKind.CmpLEFV,
-                    BinaryOpKind.CmpEQFV: BinaryOpKind.CmpNEFV,
-                    BinaryOpKind.CmpNEFV: BinaryOpKind.CmpEQFV,
-                }
-                op = negate_map.get(op, op)
-            # Lower to scalar
-            scalar_op = vector_to_scalar.get(op, op)
-            return BinaryOp(expr.idx, scalar_op, list(expr.operands), False, **expr.tags)
-
-        return None
+        if not isinstance(expr, BinaryOp) or expr.op not in vector_to_scalar:
+            return None
+        return BinaryOp(expr.idx, vector_to_scalar[expr.op], list(expr.operands), False, **expr.tags), negated

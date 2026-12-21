@@ -123,7 +123,9 @@ class TestX87StatusWordSimplifier(unittest.TestCase):
         }
         out = self._run(blocks, [(A, B)])
         assert out is not None
-        self._assert_cmp(out[B].statements[0].condition, BinaryOpKind.CmpLEF)
+        cond = out[B].statements[0].condition
+        assert isinstance(cond, UnaryOp) and cond.op == UnaryOpKind.Not
+        self._assert_cmp(cond.operand, BinaryOpKind.CmpGTF)
 
     def test_fxam_in_another_block(self):
         # and ah, 0x45; cmp ah, 1 on the status word of fxam: isnan(a)
@@ -237,8 +239,7 @@ class TestX87FpLogicFold(unittest.TestCase):
 
     def test_folds_the_expression_only(self):
         lt = _binop(BinaryOpKind.CmpLTF, self.a, self.b, bits=1)
-        result = self.opt.optimize(UnaryOp(None, UnaryOpKind.Not, lt))
-        assert isinstance(result, BinaryOp) and result.op == BinaryOpKind.CmpGEF, result
+        assert self.opt.optimize(UnaryOp(None, UnaryOpKind.Not, lt)) is None
         # definitions are not followed, and status word tests are left to X87StatusWordSimplifier
         stmts = [Assignment(None, _vv(1, 1), lt)]
         block = Block(A, 4, statements=stmts)

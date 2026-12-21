@@ -36,7 +36,6 @@ from angr.analyses.decompiler.x87_fsw import (
     evaluate_over_fsw,
     fsw_predicate,
     ordered_eq,
-    resolve_vvar,
     simplify_fp_logic,
     store_forwarder,
 )
@@ -55,15 +54,14 @@ _STATUS_WORD_TEST_OPS = frozenset(
 )
 
 
-def _match_masked_cmpf(expr: Expression, mask: int, vvar_defs: Mapping[int, Expression]) -> Sequence[Expression] | None:
+def _match_masked_cmpf(expr: Expression, mask: int) -> Sequence[Expression] | None:
     """
     Match `CmpF(a, b) & mask`, which may be widened to 64 bits or truncated to 8 bits on AMD64.
 
     :return: The operands of the CmpF, or None.
     """
-    expr = resolve_vvar(expr, vvar_defs)
     if isinstance(expr, Convert):
-        expr = resolve_vvar(expr.operand, vvar_defs)
+        expr = expr.operand
     if not (
         isinstance(expr, BinaryOp)
         and expr.op == BinaryOpKind.And
@@ -71,65 +69,10 @@ def _match_masked_cmpf(expr: Expression, mask: int, vvar_defs: Mapping[int, Expr
         and expr.operands[1].value == mask
     ):
         return None
-    cmpf = resolve_vvar(expr.operands[0], vvar_defs)
+    cmpf = expr.operands[0]
     if isinstance(cmpf, BinaryOp) and cmpf.op == BinaryOpKind.CmpF:
         return cmpf.operands
     return None
-
-
-def _match_masked_and_shifted(
-    masked: Expression, shifted: Expression, vvar_defs: Mapping[int, Expression]
-) -> tuple[Sequence[Expression], Sequence[Expression]] | None:
-    """
-    Match `CmpF & 0x45` as `masked` and `(CmpF & 0x45) >> 6` as `shifted`, which may be truncated on AMD64.
-
-    :return: The operands of the two CmpFs, or None.
-    """
-    cmpf_ops_masked = _match_masked_cmpf(masked, 0x45, vvar_defs)
-    if cmpf_ops_masked is None:
-        return None
-    if isinstance(shifted, Convert):
-        shifted = resolve_vvar(shifted.operand, vvar_defs)
-    if not (
-        isinstance(shifted, BinaryOp)
-        and shifted.op == BinaryOpKind.Shr
-        and isinstance(shifted.operands[1], Const)
-        and shifted.operands[1].value == 6
-    ):
-        return None
-    cmpf_ops_shifted = _match_masked_cmpf(shifted.operands[0], 0x45, vvar_defs)
-    if cmpf_ops_shifted is None:
-        return None
-    return cmpf_ops_masked, cmpf_ops_shifted
-
-
-def _match_not_gt_pattern(expr: Expression, vvar_defs: Mapping[int, Expression]) -> Sequence[Expression] | None:
-    """
-    Match `(CmpF(a, b) & 0x45 | (CmpF(a, b) & 0x45) >> 6) & 1`.
-
-    :return: The operands of the CmpF, or None.
-    """
-    if not (
-        isinstance(expr, BinaryOp)
-        and expr.op == BinaryOpKind.And
-        and isinstance(expr.operands[1], Const)
-        and expr.operands[1].value == 1
-    ):
-        return None
-    or_expr = resolve_vvar(expr.operands[0], vvar_defs)
-    if not (isinstance(or_expr, BinaryOp) and or_expr.op == BinaryOpKind.Or):
-        return None
-    masked = resolve_vvar(or_expr.operands[0], vvar_defs)
-    shifted = resolve_vvar(or_expr.operands[1], vvar_defs)
-    result = _match_masked_and_shifted(masked, shifted, vvar_defs)
-    if result is None:
-        result = _match_masked_and_shifted(shifted, masked, vvar_defs)
-    if result is None:
-        return None
-    cmpf_ops_left, cmpf_ops_right = result
-    if not (cmpf_ops_left[0].likes(cmpf_ops_right[0]) and cmpf_ops_left[1].likes(cmpf_ops_right[1])):
-        return None
-    return cmpf_ops_left
 
 
 def _match_bit_extraction(expr: Expression, mask: int, shift: int) -> Sequence[Expression] | None:
@@ -153,7 +96,7 @@ def _match_bit_extraction(expr: Expression, mask: int, shift: int) -> Sequence[E
         and shifted.operands[1].value == shift
     ):
         return None
-    return _match_masked_cmpf(shifted.operands[0], mask, {})
+    return _match_masked_cmpf(shifted.operands[0], mask)
 
 
 def _match_double_masked_cmpf(expr: Expression, outer_mask: int, inner_mask: int) -> Sequence[Expression] | None:
@@ -169,7 +112,7 @@ def _match_double_masked_cmpf(expr: Expression, outer_mask: int, inner_mask: int
         and expr.operands[1].value == outer_mask
     ):
         return None
-    return _match_masked_cmpf(expr.operands[0], inner_mask, {})
+    return _match_masked_cmpf(expr.operands[0], inner_mask)
 
 
 def _ieee_eq_of_status_bits(expr: ITE, manager: Manager) -> Expression | None:
@@ -222,28 +165,6 @@ def _ieee_eq_of_status_bits(expr: ITE, manager: Manager) -> Expression | None:
     return ordered_eq(expr, bit6_cmpf[0], bit6_cmpf[1], manager)
 
 
-def _compare_status_word_to_const(
-    expr: BinaryOp, const_val: float, vvar_defs: Mapping[int, Expression]
-) -> Expression | None:
-    """Rewrite the comparisons of `CmpF(a, b) & 0x45` to a constant that GCC emits most often."""
-    is_eq = expr.op == BinaryOpKind.CmpEQ
-    if const_val in (0, 1):
-        # ((CmpF & 0x45 | (CmpF & 0x45) >> 6) & 1) is 1 unless a > b
-        operands = _match_not_gt_pattern(expr.operands[0], vvar_defs)
-        if operands is not None and all(o.bits for o in operands):
-            op = BinaryOpKind.CmpLEF if is_eq == (const_val == 1) else BinaryOpKind.CmpGTF
-            return BinaryOp(expr.idx, op, list(operands), False, **expr.tags)
-    if const_val in (0, 0x40):
-        operands = _match_masked_cmpf(expr.operands[0], 0x45, vvar_defs)
-        if operands is not None:
-            if const_val == 0:
-                op = BinaryOpKind.CmpGTF if is_eq else BinaryOpKind.CmpLEF
-            else:
-                op = BinaryOpKind.CmpEQF if is_eq else BinaryOpKind.CmpNEF
-            return BinaryOp(expr.idx, op, list(operands), False, **expr.tags)
-    return None
-
-
 def _status_word_predicate(
     expr: Expression,
     manager: Manager,
@@ -271,8 +192,6 @@ def _status_word_predicate(
         if not isinstance(const, Const):
             return None
         const_val = const.value
-        if (r := _compare_status_word_to_const(expr, const_val, vvar_defs)) is not None:
-            return r
         if not isinstance(const_val, int):
             return None
         # We evaluate the tested value for each outcome of the source, which sees through fnstsw and sahf

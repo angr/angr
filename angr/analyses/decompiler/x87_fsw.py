@@ -47,6 +47,7 @@ from angr.ailment.expression import (
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, Label, NoOp, Statement, Store
 from angr.ailment.utils import is_lsb_extract, is_lsb_overwrite
+from angr.utils.ail import has_call
 
 from .block_walkers import HasCallExprWalker, HasCallNotification
 
@@ -112,15 +113,8 @@ _FP_CMP_MIRROR = {
     BinaryOpKind.CmpGEF: BinaryOpKind.CmpLEF,
 }
 
-_ORDERED_PREDICATES: dict[frozenset[int], BinaryOpKind] = {
-    frozenset({CMPF_LT}): BinaryOpKind.CmpLTF,
-    frozenset({CMPF_GT}): BinaryOpKind.CmpGTF,
-    frozenset({CMPF_EQ}): BinaryOpKind.CmpEQF,
-    frozenset({CMPF_LT, CMPF_EQ}): BinaryOpKind.CmpLEF,
-    frozenset({CMPF_GT, CMPF_EQ}): BinaryOpKind.CmpGEF,
-    frozenset({CMPF_LT, CMPF_GT}): BinaryOpKind.CmpNEF,
-}
-_FP_COMPARISONS = frozenset(_ORDERED_PREDICATES.values())
+_FP_PREDICATES = {outcomes: op for op, outcomes in _FP_CMP_TRUTH.items() if op != BinaryOpKind.CmpUN}
+_FP_COMPARISONS = frozenset(_FP_PREDICATES.values())
 # The operators that combine float comparisons and NaN tests
 LOGIC_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
 
@@ -232,10 +226,13 @@ class _KnownBitsEvaluator:
             return _UNKNOWN
         src_a, src_b = self.source_operands
         x = self._resolve_copy(expr.operand)
-        # a NaN test of either operand is the unordered outcome of the comparison, even when the other operand may be
-        # NaN too: the printed comparison is the source-level ordered predicate (IDA folds the test the same way)
-        if any(fp_operands_match(x, operand) for operand in (src_a, src_b)):
-            return mask, int(self.outcome == CMPF_UN) & mask
+        # An unordered result does not tell us which of two variables is NaN.
+        for operand, other in ((src_a, src_b), (src_b, src_a)):
+            if fp_operands_match(x, operand):
+                if self.outcome != CMPF_UN:
+                    return mask, 0
+                if _is_ordered_const(other) or fp_operands_match(x, other):
+                    return mask, 1
         return _UNKNOWN
 
     @staticmethod
@@ -661,13 +658,11 @@ def fp_predicate_from_outcomes(
     ail_manager: Manager,
     bits: int,
     tags: TagsView | dict[str, Any],
-) -> Expression:
+) -> Expression | None:
     """
     Build the comparison for the CmpF outcomes in ``true_set``.
 
-    Printed FP comparisons are ordered source-level predicates, as IDA prints them: the unordered outcome is folded
-    into the comparison (``{LT, UN}`` is ``a < b``, ``{GT, EQ, UN}`` is ``a >= b``) since it only reflects the parity
-    check the compiler emits next to the comparison. ``{UN}`` and its complement are NaN tests and stay exact.
+    A relational comparison is false when unordered, so express e.g. ``{LT, UN}`` as ``!(a >= b)``.
     """
     a, b = operands
     if a.likes(b):
@@ -690,7 +685,25 @@ def fp_predicate_from_outcomes(
             return unordered
         return UnaryOp(idx, UnaryOpKind.Not, unordered, bits=bits, **tags)
 
-    return BinaryOp(idx, _ORDERED_PREDICATES[ordered], [a, b], False, bits=bits, **tags)
+    if (op := _FP_PREDICATES.get(true_set)) is not None:
+        return BinaryOp(idx, op, [a, b], False, bits=bits, **tags)
+    if (op := _FP_PREDICATES.get(frozenset(CMPF_OUTCOMES) - true_set)) is not None:
+        cmp = BinaryOp(ail_manager.next_atom(), op, [a, b], False, bits=bits, **tags)
+        return UnaryOp(idx, UnaryOpKind.Not, cmp, bits=bits, **tags)
+
+    # Equal or unordered, or its complement (ordered and unequal).
+    if has_call(a) or has_call(b):
+        return None  # The compound predicate would evaluate a call twice.
+    equal = CMPF_EQ in true_set
+    op = BinaryOpKind.CmpEQF if equal else BinaryOpKind.CmpNEF
+    unordered = _unordered(a, b, ail_manager.next_atom(), bits, tags)
+    cmp = BinaryOp(idx if unordered is None else ail_manager.next_atom(), op, [a, b], False, bits=bits, **tags)
+    if unordered is None:
+        return cmp
+    if not equal:
+        unordered = UnaryOp(ail_manager.next_atom(), UnaryOpKind.Not, unordered, bits=bits, **tags)
+    logic = BinaryOpKind.LogicalOr if equal else BinaryOpKind.LogicalAnd
+    return BinaryOp(idx, logic, [cmp, unordered], False, bits=bits, **tags)
 
 
 def fold_fp_logic(
@@ -701,8 +714,8 @@ def fold_fp_logic(
 ) -> Expression | None:
     """
     Rebuild a boolean combination of comparisons and NaN tests of one operand pair, e.g. ``a != b ? 1 :
-    isunordered(a, b)``, ``a == b && !isunordered(a, b)`` or ``!(a < b || isunordered(a, b))``, as the single ordered
-    comparison (see fp_predicate_from_outcomes).
+    isunordered(a, b)``, ``a == b && !isunordered(a, b)`` or ``!(a < b || isunordered(a, b))``, as a single
+    predicate (see fp_predicate_from_outcomes).
 
     :return:    The comparison, or None if expr is not such a combination or is a NaN test by itself.
     """
@@ -713,12 +726,13 @@ def fold_fp_logic(
     ordered = true_set - {CMPF_UN}
     if not ordered or len(ordered) == 3:
         return None
-    a, b = table.operands
+    idx = expr.idx if expr.bits == 1 else ail_manager.next_atom()
     tags = expr.tags.copy()
-    if expr.bits == 1:
-        return fp_predicate_from_outcomes(true_set, (a, b), expr.idx, ail_manager, 1, tags)
-    pred = fp_predicate_from_outcomes(true_set, (a, b), ail_manager.next_atom(), ail_manager, 1, tags)
-    return Convert(expr.idx, 1, expr.bits, False, pred, **tags)
+    a, b = table.operands
+    pred = fp_predicate_from_outcomes(true_set, (a, b), idx, ail_manager, 1, tags)
+    if pred is None or pred.likes(expr):
+        return None
+    return pred if expr.bits == 1 else Convert(expr.idx, 1, expr.bits, False, pred, **tags)
 
 
 def resolve_vvar(expr: Expression, vvar_defs: Mapping[int, Expression], depth: int = 3) -> Expression:
@@ -826,13 +840,8 @@ def _drop_redundant_unordered_guards(expr: BinaryOp, ail_manager: Manager) -> Ex
         for i, x, y in guards:
             if y is not None and ((x.likes(a) and y.likes(b)) or (x.likes(b) and y.likes(a))):
                 dropped.add(i)
-        # isnan(a) alone covers the pair when b cannot be NaN, else together with isnan(b)
-        nan_a = [i for i, x, y in guards if y is None and x.likes(a)]
-        nan_b = [i for i, x, y in guards if y is None and x.likes(b)]
-        if nan_a and (nan_b or _is_ordered_const(b)):
-            dropped.update(nan_a + nan_b)
-        elif nan_b and _is_ordered_const(a):
-            dropped.update(nan_b)
+            if y is None and (x.likes(a) or x.likes(b)):
+                dropped.add(i)
     if not dropped:
         return None
     kept = [term for i, term in enumerate(terms) if i not in dropped]
@@ -850,7 +859,7 @@ def simplify_fp_logic(
 ) -> Expression | None:
     """
     Simplify a NaN test or a boolean combination of float comparisons and NaN tests, e.g., `a < b || isunordered(a,
-    b)` into `a < b`, `a == b && !isnan(a)` into `a == b`, and `isunordered(a, 1.0)` into `isnan(a)`.
+    b)` into `!(a >= b)`, `a == b && !isnan(a)` into `a == b`, and `isunordered(a, 1.0)` into `isnan(a)`.
 
     :return:    The simplified expression of the same width, or None.
     """
