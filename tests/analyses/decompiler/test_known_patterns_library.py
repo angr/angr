@@ -9,7 +9,7 @@ from unittest import TestCase
 import networkx
 
 import angr
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.clinic import ClinicStage
 from angr.analyses.decompiler.decompiler import Decompiler
 from angr.analyses.decompiler.known_patterns import (
@@ -36,7 +36,7 @@ from angr.analyses.decompiler.known_patterns import (
     patterns_for,
 )
 from angr.analyses.decompiler.known_patterns.context import MSVC, detect_cxx_runtime
-from angr.analyses.decompiler.known_patterns.dsl import PStmtSeq
+from angr.analyses.decompiler.known_patterns.dsl import MatchCtx, MatchState, PatternExpr, PStmtSeq
 from angr.analyses.decompiler.optimization_passes import FpNegation, KnownPatternOutliner
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from tests.common import bin_location, load_project_with_scoped_cfg
@@ -78,11 +78,6 @@ def _graph(dec: Decompiler) -> networkx.DiGraph:
     """The final AIL graph of a finished decompilation."""
     assert dec.ail_graph is not None
     return dec.ail_graph
-
-
-def _cmp(signed: bool) -> Expression:
-    """A comparison expression with the given signedness, for exercising a pattern's ``where`` predicate."""
-    return BinaryOp(None, BinaryOpKind.CmpGT, (Const(None, 0, 32), Const(None, 1, 32)), signed=signed)
 
 
 def _decompile(bin_path: str, func_name: str | None = None, addr: int | None = None):
@@ -466,12 +461,19 @@ class TestWaitStatusMacros(TestCase):
         # the (signed char) cast is the whole idiom: an unsigned compare against the
         # same constants is an unrelated test, so the pattern must reject it.
 
-        proj = angr.Project(GLIBC_BIN, auto_load_libs=False)
-        ctx = PatternContext.from_project(proj)
+        ctx = PatternContext("AMD64", 64, 8, "linux", None, False)
+        var = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
         pat = next(p for p in patterns_for(ctx, ALL_POSIX_MACRO_TEMPLATES) if p.name == "wifsignaled")
-        assert pat.where is not None
-        assert pat.where({"cmp": _cmp(signed=False)}) is False
-        assert pat.where({"cmp": _cmp(signed=True)}) is True
+        byte = BinaryOp(
+            None,
+            BinaryOpKind.Add,
+            (BinaryOp(None, BinaryOpKind.And, (var, Const(None, 0x7F, 64))), Const(None, 1, 64)),
+        )
+        signed = BinaryOp(None, BinaryOpKind.CmpGT, (byte, Const(None, 1, 64)), signed=True)
+        unsigned = BinaryOp(None, BinaryOpKind.CmpGT, (byte, Const(None, 1, 64)))
+        assert isinstance(pat.pattern, PatternExpr)
+        assert pat.pattern.match(signed, MatchState(), MatchCtx()) is not None
+        assert pat.pattern.match(unsigned, MatchState(), MatchCtx()) is None
 
     def test_opt_in_macros_are_not_default_on(self):
         # WIFSTOPPED / WTERMSIG must not fire in a plain full-preset decompile
@@ -634,12 +636,16 @@ class TestKernelErrPatterns(TestCase):
         assert [m.pattern.name for m in finder.matches] == ["is_err_or_null"]
 
     def test_is_err_requires_an_unsigned_compare(self):
-        proj = angr.Project(KERNEL_BIN, auto_load_libs=False)
-        ctx = PatternContext.from_project(proj)
+        ctx = PatternContext("AMD64", 64, 8, "linux", None, False)
+        var = VirtualVariable(None, 7, 64, VirtualVariableCategory.PARAMETER)
         pat = next(p for p in patterns_for(ctx, ALL_KERNEL_ERR_TEMPLATES) if p.name == "is_err")
-        assert pat.where is not None
-        assert pat.where({"err_cmp": _cmp(signed=True)}) is False
-        assert pat.where({"err_cmp": _cmp(signed=False)}) is True
+        operands = (var, Const(None, (1 << 64) - 4095, 64))
+        assert isinstance(pat.pattern, PatternExpr)
+        assert pat.pattern.match(BinaryOp(None, BinaryOpKind.CmpGE, operands), MatchState(), MatchCtx()) is not None
+        assert (
+            pat.pattern.match(BinaryOp(None, BinaryOpKind.CmpGE, operands, signed=True), MatchState(), MatchCtx())
+            is None
+        )
 
     def test_ptr_err_leaves_no_residue(self):
         # PTR_ERR/ERR_PTR are pure casts: nothing to match, and nothing must be
