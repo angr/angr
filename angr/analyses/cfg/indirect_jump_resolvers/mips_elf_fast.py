@@ -131,19 +131,30 @@ class MipsElfFastResolver(IndirectJumpResolver):
         # Case 1. t9 is set in the current block, and jalr $t9 at the end of the same block.
         # Case 2. t9 is set in both predecessor blocks, and jalr $t9 at the end of the current block.
 
+        # The PIC calling convention puts the address of a function in t9 when the function starts.
+        # A block that derives the call target from its incoming t9 gets the value from its predecessor, unless the
+        # block is the first block of the function.
         block_addrs = {block_addr for block_addr, _ in b.slice}
+        t9_from_predecessor = addr != func_addr and self._t9_from_incoming_t9(addr, block.size)
+        t9_value = None if t9_from_predecessor else func_addr
         if len(block_addrs) == 2 and addr in block_addrs:
             first_block_addr = next(iter(block_addrs - {addr}))
-            r, target = self._resolve_case_2(first_block_addr, block, func_addr, gp_value, cfg)
+            if first_block_addr != func_addr and self._t9_from_incoming_t9(first_block_addr):
+                first_t9_value = None
+            else:
+                first_t9_value = func_addr
+            r, target = self._resolve_case_2(first_block_addr, block, first_t9_value, gp_value, cfg)
             if r == Case2Result.SUCCESS:
                 if PROFILING:
                     HITS_CASE_2 += 1
                 return True, [target]
             if r == Case2Result.FAILURE:
                 return False, []
-            # otherwise, we need to resume the analysis
+            # The current block sets t9 from its incoming t9, so we use the value that the first block leaves in t9
+            if t9_from_predecessor:
+                t9_value = target
 
-        target = self._resolve_case_1(addr, block, func_addr, gp_value, cfg)
+        target = self._resolve_case_1(addr, block, t9_value, gp_value, cfg)
         if target is not None:
             if PROFILING:
                 HITS_CASE_1 += 1
@@ -152,13 +163,20 @@ class MipsElfFastResolver(IndirectJumpResolver):
         # no luck
         return False, []
 
-    def _resolve_case_1(self, addr: int, block: pyvex.IRSB, func_addr: int, gp_value: int, cfg) -> int | None:
-        # lift the block again with the correct setting
-
-        inital_regs = [(self.project.arch.registers["t9"][0], self.project.arch.registers["t9"][1], func_addr)]
+    def _initial_regs(self, t9_value: int | None, gp_value: int | None) -> list[tuple[int, int, int]]:
+        regs = []
+        if t9_value is not None:
+            t9_offset, t9_size = self.project.arch.registers["t9"]
+            regs.append((t9_offset, t9_size, t9_value))
         if gp_value is not None:
-            inital_regs.append((self.project.arch.registers["gp"][0], self.project.arch.registers["gp"][1], gp_value))
+            gp_offset, gp_size = self.project.arch.registers["gp"]
+            regs.append((gp_offset, gp_size, gp_value))
+        return regs
 
+    def _resolve_case_1(
+        self, addr: int, block: pyvex.IRSB, t9_value: int | None, gp_value: int | None, cfg
+    ) -> int | None:
+        # lift the block again with the correct setting
         first_irsb = self.project.factory.block(
             addr,
             size=block.size,
@@ -166,7 +184,7 @@ class MipsElfFastResolver(IndirectJumpResolver):
             const_prop=True,
             cross_insn_opt=False,
             load_from_ro_regions=True,
-            initial_regs=inital_regs,
+            initial_regs=self._initial_regs(t9_value, gp_value),
         ).vex_nostmt
 
         if not isinstance(first_irsb.next, pyvex.IRExpr.RdTmp):
@@ -186,19 +204,19 @@ class MipsElfFastResolver(IndirectJumpResolver):
         return None
 
     def _resolve_case_2(
-        self, first_block_addr: int, second_block: pyvex.IRSB, func_addr: int, gp_value: int, cfg
+        self, first_block_addr: int, second_block: pyvex.IRSB, t9_value: int | None, gp_value: int | None, cfg
     ) -> tuple[Case2Result, int | None]:
+        """
+        :return: SUCCESS and the call target. RESUME and the value of t9 at the end of the first block if the second
+                 block sets t9 itself. The value is None if we do not know it. FAILURE otherwise.
+        """
         jump_target_reg = self._get_jump_target_reg(second_block)
         if jump_target_reg is None:
             return Case2Result.FAILURE, None
-        last_reg_setting_tmp = self._get_last_reg_setting_tmp(second_block, jump_target_reg)
-        if last_reg_setting_tmp is not None:
-            # the register (t9) is set in this block - we can resolve the jump target using only the current block
+        resume = self._get_last_reg_setting_tmp(second_block, jump_target_reg) is not None
+        if resume and jump_target_reg != self.project.arch.registers["t9"][0]:
             return Case2Result.RESUME, None
-
-        inital_regs = [(self.project.arch.registers["t9"][0], self.project.arch.registers["t9"][1], func_addr)]
-        if gp_value is not None:
-            inital_regs.append((self.project.arch.registers["gp"][0], self.project.arch.registers["gp"][1], gp_value))
+        failure = (Case2Result.RESUME if resume else Case2Result.FAILURE), None
 
         # lift the first block again with the correct setting
         first_irsb = self.project.factory.block(
@@ -207,24 +225,30 @@ class MipsElfFastResolver(IndirectJumpResolver):
             collect_data_refs=False,
             const_prop=True,
             load_from_ro_regions=True,
-            initial_regs=inital_regs,
+            initial_regs=self._initial_regs(t9_value, gp_value),
         ).vex_nostmt
+
+        if first_irsb.jumpkind == "Ijk_Call":
+            # t9 does not survive the call at the end of the first block
+            return failure
 
         last_reg_setting_tmp = self._get_last_reg_setting_tmp(first_irsb, jump_target_reg)
         if last_reg_setting_tmp is None:
-            return Case2Result.FAILURE, None
+            return failure
 
         # find the value of the next tmp
         if first_irsb.const_vals is None:
-            return Case2Result.FAILURE, None
+            return failure
         for cv in first_irsb.const_vals:
             if cv.tmp == last_reg_setting_tmp:
                 target = cv.value
+                if resume:
+                    return Case2Result.RESUME, target
                 if self._is_target_valid(cfg, target):
                     return Case2Result.SUCCESS, target
                 break
 
-        return Case2Result.FAILURE, None
+        return failure
 
     @staticmethod
     def _get_jump_target_reg(block: pyvex.IRSB) -> int | None:
@@ -259,6 +283,32 @@ class MipsElfFastResolver(IndirectJumpResolver):
                 return None
 
         return None
+
+    def _t9_from_incoming_t9(self, addr: int, size: int | None = None) -> bool:
+        """
+        Test if the value of t9 at the end of a block is derived from the value of t9 at the start of the block.
+        We do not follow gp, so a PIC prologue that derives gp from t9 does not count.
+
+        :return: True if the value of t9 at the end of the block is derived from its value at the start of the
+                 block. False otherwise.
+        """
+        t9_offset = self.project.arch.registers["t9"][0]
+        irsb = self.project.factory.block(addr, size=size, cross_insn_opt=False).vex
+        derived_tmps: set[int] = set()
+        t9_derived = True
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.IRStmt.WrTmp):
+                data = stmt.data
+                if isinstance(data, pyvex.IRExpr.Get):
+                    if data.offset == t9_offset and t9_derived:
+                        derived_tmps.add(stmt.tmp)
+                elif any(
+                    isinstance(e, pyvex.IRExpr.RdTmp) and e.tmp in derived_tmps for e in (data, *data.child_expressions)
+                ):
+                    derived_tmps.add(stmt.tmp)
+            elif isinstance(stmt, pyvex.IRStmt.Put) and stmt.offset == t9_offset:
+                t9_derived = isinstance(stmt.data, pyvex.IRExpr.RdTmp) and stmt.data.tmp in derived_tmps
+        return t9_derived
 
     @staticmethod
     def _is_gp_used_on_slice(project, b: Blade) -> bool:

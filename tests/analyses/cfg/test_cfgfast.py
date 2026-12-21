@@ -243,6 +243,66 @@ class TestCfgfast(unittest.TestCase):
         mips_elf_fast.disable_profiling()
         assert mips_elf_fast.HITS_CASE_1 >= 10
 
+    @staticmethod
+    def _call_targets(cfg, block_addr: int) -> set[int]:
+        node = cfg.model.get_any_node(block_addr)
+        assert node is not None
+        return {dst.addr for _, dst, data in cfg.graph.out_edges(node, data=True) if data["jumpkind"] == "Ijk_Call"}
+
+    def test_mips_elf_fast_t9_loaded_in_predecessor_block(self):
+        # 0x43ba08: lw $t9, -0x7fcc($gp)     the delay slot of the branch that ends the previous block
+        # 0x43ba0c: addiu $t9, $t9, -0x4d9c
+        # 0x43ba10: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mipsel", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x43B1A0, 0x43BAA0), (0x436380, 0x436560)],
+            function_starts=[0x43B2E8],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert self._call_targets(cfg, 0x43BA0C) == {0x43B264}
+        # The address of the calling function plus the two addiu operands are not functions
+        assert 0x43654C not in cfg.kb.functions
+        assert 0x436488 not in cfg.kb.functions
+
+    def test_mips_elf_fast_t9_does_not_survive_a_call(self):
+        # 0x4fbb50: jalr $t9    a call to __assert_fail at 0x44b490
+        # 0x4fbb58: jalr $t9    other blocks branch to this call and load t9 in their delay slots
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x4FAF98, 0x4FBB60), (0x44B490, 0x44B4A0)],
+            function_starts=[0x4FAF98],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert 0x44B490 not in self._call_targets(cfg, 0x4FBB58)
+
+    def test_mips_elf_fast_gp_setup_after_first_block(self):
+        # 0x50a328: beqz $a0, 0x50a368
+        # 0x50a338: lui $gp, 0xb; daddu $gp, $gp, $t9; daddiu $gp, $gp, -0x2b18
+        # 0x50a344: ld $t9, -0x7da0($gp)
+        # 0x50a34c: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x50A328, 0x50A370)],
+            function_starts=[0x50A328],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),
