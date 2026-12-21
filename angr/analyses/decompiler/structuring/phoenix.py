@@ -1305,10 +1305,17 @@ class PhoenixStructurer(StructurerBase):
                 _, _, cont_block = self._find_node_going_to_dst(src, continue_node, enter_loops=False)
                 if cont_block is None:
                     src_succs = list(fullgraph.successors(src))
-                    if src.addr not in self.jump_tables and len(src_succs) == 1 and src_succs[0] is continue_node:
+                    if (
+                        src.addr not in self.jump_tables
+                        and len(src_succs) == 1
+                        and src_succs[0] is continue_node
+                        and self._may_fall_off_end(src)
+                    ):
                         # src has no jump left to rewrite because it falls off its end into continue_node, its only
                         # successor. removing the edge alone would let that path run into whatever follows src in the
-                        # loop body (such as the next case of a switch), so end src with an explicit continue.
+                        # loop body (such as the next case of a switch), so end src with an explicit continue. when
+                        # every path through src already ends in a jump, a return, a break or a continue, nothing
+                        # falls off its end and the continue could never run.
                         self._region.detach_edge(src, continue_node)
                         new_src = SequenceNode(src.addr, nodes=[src, ContinueNode(src.addr, continue_node.addr)])
                         replacements[src] = new_src
@@ -4420,6 +4427,27 @@ class PhoenixStructurer(StructurerBase):
             or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
             for stmt in last_stmts
         )
+
+    def _may_fall_off_end(self, node) -> bool:
+        """
+        Whether some path through node reaches its end without a jump, a return, a break or a continue, so that control
+        falls through to whatever follows node. Unlike get_last_statements(), this does not look inside a loop: a loop
+        whose body ends in a jump still falls through when it exits. A node type that is not handled here counts as
+        falling through.
+        """
+        if isinstance(node, (SequenceNode, MultiNode)):
+            nodes = [nn for nn in node.nodes if not (isinstance(nn, Block) and not nn.statements)]
+            return not nodes or self._may_fall_off_end(nodes[-1])
+        if isinstance(node, Block):
+            if not node.statements:
+                return True
+            last_stmt = node.statements[-1]
+            return not (isinstance(last_stmt, Jump) or is_statement_terminating(last_stmt, self.kb.functions))
+        if isinstance(node, ConditionNode):
+            if node.true_node is None or node.false_node is None:
+                return True
+            return self._may_fall_off_end(node.true_node) or self._may_fall_off_end(node.false_node)
+        return not isinstance(node, (BreakNode, ContinueNode))
 
     def _should_use_multistmtexprs(self, node: Block | BaseNode) -> bool:
         """

@@ -48,6 +48,40 @@ def _brace_block_after(lines: list[str], i: int) -> list[str]:
     raise AssertionError(f"no closing brace for line {i}")
 
 
+_JUMP_STATEMENT = re.compile(r"^(continue;|break;|goto \w+;|return\b.*;)$")
+
+
+def _brace_block_open(lines: list[str], close: int) -> int:
+    # the line of the brace that the brace on lines[close] closes
+    depth = 0
+    for j in range(close, -1, -1):
+        stripped = lines[j].strip()
+        if stripped.startswith("}"):
+            depth += 1
+        elif stripped == "{":
+            depth -= 1
+            if depth == 0:
+                return j
+    raise AssertionError(f"no opening brace for line {close}")
+
+
+def _statements_after_if_else_that_always_jumps(lines: list[str]) -> list[int]:
+    # lines that directly follow an if/else whose two arms both end in a jump, a return, a break or a continue; no
+    # path reaches them from that if/else
+    found = []
+    for i in range(3, len(lines)):
+        stripped = lines[i].strip()
+        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+        if not stripped or stripped.startswith("}") or lines[i - 1] != indent + "}":
+            continue
+        else_open = _brace_block_open(lines, i - 1)
+        if lines[else_open - 1] != indent + "else" or lines[else_open - 2] != indent + "}":
+            continue
+        if _JUMP_STATEMENT.match(lines[i - 2].strip()) and _JUMP_STATEMENT.match(lines[else_open - 3].strip()):
+            found.append(i)
+    return found
+
+
 class TestPhoenixGotoSuccessors(unittest.TestCase):
     """
     bzip2's BZ2_decompress is a resumable state machine: a switch whose cases jump into loops that other cases
@@ -314,14 +348,17 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
             end = next(i for i in range(close, len(lines)) if lines[i].lstrip().startswith("} while ("))
             assert lines[end - 1].strip() == "}"
 
-    def _decompile_with_calling_conventions(self, bin_path: str, func: int | str) -> str:
+    def _decompile_with_calling_conventions(
+        self, bin_path: str, func: int | str, structures_completely: bool = True
+    ) -> str:
         proj = angr.Project(bin_path, auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
         proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
         dec = proj.analyses.Decompiler(proj.kb.functions[func], cfg=cfg.model)
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
-        assert not dec.structuring_failures
+        if structures_completely:
+            assert not dec.structuring_failures
         return dec.codegen.text
 
     def _decompile_zlib_minigzip(self, func_addr: int) -> str:
@@ -386,6 +423,17 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
             var = m.group(1)
             body = _brace_block_after(lines, i)
             assert any(re.search(rf"(^\s*|\(){var} = ", line) for line in body), (var, body)
+
+    def test_fmt_continue_only_where_a_path_reaches_it(self):
+        # In fmt's main loop, the case that ends at 0x403a60 is an if/else whose arms leave through a goto and a
+        # break. Cyclic refinement ended that case with an explicit continue for its edge to the loop head, which no
+        # path could reach once both arms had jumped away.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "fmt")
+        # one region of this function fails to structure, on master as well
+        lines = self._decompile_with_calling_conventions(bin_path, 0x403790, structures_completely=False).splitlines()
+        assert any(line.strip() == "LABEL_403a60:" for line in lines)
+        dead = _statements_after_if_else_that_always_jumps(lines)
+        assert not dead, [lines[i - 3 : i + 1] for i in dead]
 
 
 if __name__ == "__main__":
