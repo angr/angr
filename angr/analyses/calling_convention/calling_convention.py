@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import archinfo
 import capstone
 import networkx
+from pyvex import IRSB
 from pyvex.expr import Binop, Get, IRExpr, Load, Qop, RdTmp, Triop, Unop
 from pyvex.expr import Const as VexConst
 from pyvex.stmt import IMark, Put, PutI, Store, WrTmp
@@ -36,7 +37,7 @@ from angr.codenode import BlockNode
 from angr.errors import SimTranslationError
 from angr.knowledge_plugins.functions import Function, PrototypeSource
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
-from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
+from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE, ObservationPoint
 from angr.knowledge_plugins.key_definitions.rd_model import ReachingDefinitionsModel
 from angr.knowledge_plugins.key_definitions.tag import ReturnValueTag
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
@@ -757,10 +758,11 @@ class CallingConventionAnalysis(Analysis):
             # failed to generate a subgraph when the caller block cannot be found in the function graph
             return None
 
-        observation_points: list = [("insn", call_insn_addr, OP_BEFORE), ("node", caller_block_addr, OP_AFTER)]
+        caller_block = next(iter(bb for bb in subgraph if bb.addr == caller_block_addr))
+        args_observation_point = self._callsite_args_observation_point(caller_block, call_insn_addr)
+        observation_points: list = [args_observation_point, ("node", caller_block_addr, OP_AFTER)]
 
         # find the return site
-        caller_block = next(iter(bb for bb in subgraph if bb.addr == caller_block_addr))
         return_site_block = next(iter(subgraph.successors(caller_block)), None)
         if return_site_block is not None:
             observation_points.append(("node", return_site_block.addr, OP_AFTER))
@@ -772,7 +774,22 @@ class CallingConventionAnalysis(Analysis):
             flavor=self._flavor,
         )
         # rda_model: Optional[ReachingDefinitionsModel] = self.kb.defs.get_model(caller.addr)
-        return self._collect_callsite_fact(caller_block, call_insn_addr, rda.model)
+        return self._collect_callsite_fact(caller_block, args_observation_point, rda.model)
+
+    def _callsite_args_observation_point(
+        self, caller_block: BlockNode | ailment.Block, call_insn_addr: int
+    ) -> ObservationPoint:
+        """
+        Get the observation point at which the arguments of the call at the end of a block are set.
+        """
+        if self.project.arch.branch_delay_slot and isinstance(caller_block, BlockNode):
+            vex_block = self.project.factory.block(
+                caller_block.addr, caller_block.size, opt_level=1, cross_insn_opt=False
+            ).vex
+            if isinstance(vex_block, IRSB) and vex_block.statements:
+                # A VEX block has the statements of the delay slot after the IMark of the call instruction
+                return "stmt", (caller_block.addr, None, len(vex_block.statements) - 1), OP_AFTER
+        return "insn", call_insn_addr, OP_BEFORE
 
     def _extract_and_analyze_callsites(
         self,
@@ -903,7 +920,7 @@ class CallingConventionAnalysis(Analysis):
     def _collect_callsite_fact(
         self,
         caller_block,
-        call_insn_addr: int,
+        args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
     ) -> CallSiteFact:
         fact = CallSiteFact(
@@ -914,7 +931,7 @@ class CallingConventionAnalysis(Analysis):
         if default_cc_cls is not None:
             cc: SimCC = default_cc_cls(self.project.arch)
             self._analyze_callsite_return_value_uses(cc, caller_block.addr, rda, fact)
-            self._analyze_callsite_arguments(cc, caller_block, call_insn_addr, rda, fact)
+            self._analyze_callsite_arguments(cc, caller_block, args_observation_point, rda, fact)
 
         return fact
 
@@ -982,13 +999,12 @@ class CallingConventionAnalysis(Analysis):
         self,
         cc: SimCC,
         caller_block,
-        call_insn_addr: int,
+        args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
         fact: CallSiteFact,
     ) -> None:
         # determine if potential register and stack arguments are set
-        observation_key = "insn", call_insn_addr, OP_BEFORE
-        state = rda.observed_results.get(observation_key)
+        state = rda.observed_results.get(args_observation_point)
         if state is None:
             # the observation state is not found. it can happen if call_insn_addr is incorrect, which may happen (but
             # rarely) on incorrect CFGs.
