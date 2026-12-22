@@ -5,8 +5,10 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import unittest
+from collections import OrderedDict
 
 from angr import ailment, claripy
+from angr.ailment.expression import Const
 from angr.analyses.decompiler.empty_node_remover import EmptyNodeRemover
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
@@ -19,8 +21,10 @@ from angr.analyses.decompiler.structurer_nodes import (
     LoopNode,
     MultiNode,
     SequenceNode,
+    SwitchCaseNode,
 )
 from angr.analyses.decompiler.utils import insert_node
+from angr.rust.structuring.structurer_nodes import PatternMatchNode
 from angr.utils.hashing import stable_hash
 
 
@@ -123,16 +127,23 @@ class TestMultiNodeHashing(unittest.TestCase):
 
 class TestMultiNodeHoldsBlocksOnly(unittest.TestCase):
     @staticmethod
-    def _insert_after(target, new_node):
+    def _insert_after(target, new_node, **walker_kwargs):
         def _handle_Block(block, parent=None, index: int = 0, label=None):
             if block is target:
                 insert_node(parent, "after", new_node, index, label=label)
 
-        return SequenceWalker(handlers={ailment.Block: _handle_Block})
+        return SequenceWalker(handlers={ailment.Block: _handle_Block}, **walker_kwargs)
 
     @staticmethod
-    def _insert_continue_after(target):
-        return TestMultiNodeHoldsBlocksOnly._insert_after(target, ContinueNode(0x400000, 0x400000))
+    def _insert_continue_after(target, **walker_kwargs):
+        return TestMultiNodeHoldsBlocksOnly._insert_after(target, ContinueNode(0x400000, 0x400000), **walker_kwargs)
+
+    @staticmethod
+    def _assert_blocks_then_continue(node, *blocks):
+        assert isinstance(node, SequenceNode)
+        assert len(node.nodes) == len(blocks) + 1
+        assert all(a is b for a, b in zip(node.nodes, blocks))
+        assert isinstance(node.nodes[-1], ContinueNode)
 
     def test_insertion_next_to_a_block_replaces_the_multinode_with_a_sequence(self):
         b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
@@ -204,6 +215,108 @@ class TestMultiNodeHoldsBlocksOnly(unittest.TestCase):
         self._insert_continue_after(None).walk(root)
 
         assert root.nodes[0] is multinode
+
+    def test_insertion_under_a_cascading_condition_else_node(self):
+        b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
+        other = ailment.Block(0x400010, 4)
+        cascading = CascadingConditionNode(
+            0x400000,
+            [(claripy.true(), other)],
+            else_node=MultiNode([b0, b1]),  # pyright: ignore[reportArgumentType]
+        )
+        root = SequenceNode(0x400000, nodes=[cascading])
+
+        self._insert_continue_after(b1).walk(root)
+
+        assert cascading.condition_and_nodes[0][1] is other
+        self._assert_blocks_then_continue(cascading.else_node, b0, b1)
+
+    def test_insertion_in_a_loop_body(self):
+        b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
+        loop = LoopNode("while", None, MultiNode([b0, b1]))  # pyright: ignore[reportArgumentType]
+
+        self._insert_continue_after(b1).walk(loop)
+
+        self._assert_blocks_then_continue(loop.sequence_node, b0, b1)
+
+    def test_insertion_in_switch_cases_and_default(self):
+        b0, b1, b2, b3 = (ailment.Block(0x400000 + i * 4, 4) for i in range(4))
+        other = ailment.Block(0x400010, 4)
+        switch = SwitchCaseNode(
+            Const(0, 0, 32),
+            OrderedDict([(0, other), (1, MultiNode([b0, b1]))]),  # pyright: ignore[reportArgumentType]
+            MultiNode([b2, b3]),
+            addr=0x400000,
+        )
+
+        def _handle_Block(block, parent=None, index: int = 0, label=None):
+            if block in (b1, b3):
+                insert_node(parent, "after", ContinueNode(0x400000, 0x400000), index, label=label)
+
+        SequenceWalker(handlers={ailment.Block: _handle_Block}).walk(switch)
+
+        assert switch.cases[0] is other
+        self._assert_blocks_then_continue(switch.cases[1], b0, b1)
+        self._assert_blocks_then_continue(switch.default_node, b2, b3)
+
+    def test_insertion_under_a_parent_that_is_only_rebuilt(self):
+        # a Rust match node is not updated in place: the new sequence reaches the tree through the match node that
+        # _handle_PatternMatch() returns
+        b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
+        multinode = MultiNode([b0, b1])
+        match = PatternMatchNode(None, OrderedDict(), multinode, addr=0x400000)
+        root = SequenceNode(0x400000, nodes=[match])
+
+        self._insert_continue_after(b1).walk(root)
+
+        assert match.default_node is multinode
+        assert isinstance(root.nodes[0], PatternMatchNode) and root.nodes[0] is not match
+        self._assert_blocks_then_continue(root.nodes[0].default_node, b0, b1)
+
+    def test_insertion_when_the_multinode_is_the_root(self):
+        b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
+        multinode = MultiNode([b0, b1])
+
+        result = self._insert_continue_after(b1).walk(multinode)
+
+        self._assert_blocks_then_continue(result, b0, b1)
+        assert len(multinode.nodes) == 2
+
+    def test_insertion_without_updating_in_place(self):
+        b0, b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4)
+        multinode = MultiNode([b0, b1])
+        root = SequenceNode(0x400000, nodes=[multinode])
+
+        result = self._insert_continue_after(b1, update_seqnode_in_place=False).walk(root)
+
+        assert root.nodes == [multinode]
+        assert isinstance(result, SequenceNode) and result is not root
+        self._assert_blocks_then_continue(result.nodes[0], b0, b1)
+
+    def test_replace_child_only_replaces_the_given_child(self):
+        body = SequenceNode(0x400000, nodes=[])
+        loop = LoopNode("while", None, body)
+
+        SequenceWalker._replace_child(loop, MultiNode([ailment.Block(0x400000, 4)]), SequenceNode(0x400000, nodes=[]))
+
+        assert loop.sequence_node is body
+
+    def test_replacing_a_block_without_updating_in_place(self):
+        b0, b1, new_b1 = ailment.Block(0x400000, 4), ailment.Block(0x400004, 4), ailment.Block(0x400004, 8)
+        multinode = MultiNode([b0, b1], idx=1)
+        root = SequenceNode(0x400000, nodes=[multinode])
+
+        def _handle_Block(block, **kwargs):
+            return new_b1 if block is b1 else None
+
+        result = SequenceWalker(handlers={ailment.Block: _handle_Block}, update_seqnode_in_place=False).walk(root)
+
+        assert isinstance(result, SequenceNode)
+        new_multinode = result.nodes[0]
+        assert isinstance(new_multinode, MultiNode) and new_multinode is not multinode
+        assert new_multinode.nodes[0] is b0 and new_multinode.nodes[1] is new_b1
+        assert (new_multinode.addr, new_multinode.idx) == (0x400000, 1)
+        assert multinode.nodes[1] is b1
 
 
 if __name__ == "__main__":
