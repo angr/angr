@@ -48,7 +48,7 @@ pub enum Shape {
     Reg,
     MultiLoad,
     Table,
-    /// `[[x] + c]`: a word load from a loaded base.
+    /// A word load from a loaded base, such as `[[x] + c]`. The value of `[x]` is unknown.
     FieldOfLoad,
     /// `[reg + c]`.
     Field,
@@ -1909,7 +1909,16 @@ impl JumpTableResolver {
             )),
             // `add pc, pc, r` computed jumps on ARM look like `reg`
             Try::Shape(Shape::Reg) if !self.is_arm => Verdict::Skip { class: "reg" },
-            Try::Shape(Shape::Field) => Verdict::Skip { class: "field" },
+            // The target is read through a pointer whose value is unknown on every path. For example, __overflow in
+            // x86_64/static jumps to `[[rdi + 0xd8] + 0x18]` at 0x414c7f, which calls a function in the vtable of the
+            // FILE object that the caller provides. We leave such a jump unresolved and do not ask the Python
+            // JumpTableResolver.
+            // A jump through a pointer with an initial value does not reach this arm. For example,
+            // handleWhitespaceEnd in x86_64/dwdiff calls `[[0x410550] + 0x28]` at 0x40ada2. The pointer at 0x410550 is
+            // in .data and points to `SCDispatch`, so the target is the constant 0x40a874.
+            Try::Shape(s @ (Shape::Field | Shape::FieldOfLoad)) => {
+                Verdict::Skip { class: s.name() }
+            }
             Try::Shape(s) => Verdict::Decline(format!("shape:{}", s.name())),
         })
     }

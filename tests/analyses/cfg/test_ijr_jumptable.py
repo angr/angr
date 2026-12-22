@@ -8,6 +8,7 @@ import io
 import os
 import struct
 import unittest
+from unittest import mock
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
@@ -91,6 +92,15 @@ class TestRustJumpTableResolver(unittest.TestCase):
         node = cfg.model.get_any_node(0x40AD98)
         assert node is not None
         assert [succ.addr for succ in node.successors] == [0x40A874]
+
+    def test_jump_through_unknown_pointer_skips_the_python_resolver(self):
+        # __overflow jumps to `[[rdi + 0xd8] + 0x18]`, which is a function in the vtable of its FILE argument
+        with mock.patch.object(JumpTableResolver, "resolve", side_effect=AssertionError) as resolve:
+            cfg = _cfg(
+                "x86_64/static", regions=[(0x414C60, 0x414C81)], function_starts=[0x414C60], start_at_entry=False
+            )
+        resolve.assert_not_called()
+        assert not cfg.indirect_jumps[0x414C74].resolved_targets
 
     def test_arm_unsigned_condition_after_logic_op(self):
         # movs r1, r0, lsr #3; bhi default. C is bit 2 of r0, so HI does not mean r1 != 0 and r0 is not below 8
