@@ -370,6 +370,54 @@ class TestCfgfast(unittest.TestCase):
 
         assert 0x40B064 in self._call_targets(cfg, 0x40AD20)
 
+    @staticmethod
+    def _successors(cfg, addr: int) -> set[tuple[int, str]]:
+        node = cfg.model.get_any_node(addr)
+        assert node is not None
+        return {(dst.addr, data["jumpkind"]) for _, dst, data in cfg.graph.out_edges(node, data=True)}
+
+    def test_calls_and_jumps_to_arm_kernel_user_helpers(self):
+        # 0x415b10: mvn r0, #0xf000; sub pc, r0, #0x1f                  __aeabi_read_tp jumps to 0xffff0fe0
+        # 0x415b20: push {lr}; ...; bl 0x415b10                         __errno_location
+        # 0x474adc: mov r0, r4; mvn r3, #0xf000; mov lr, pc; sub pc, r3, #0x3f
+        proj = angr.Project(os.path.join(test_location, "armel", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x415B10, 0x415B40), (0x474ADC, 0x474AF0)],
+            function_starts=[0x415B20, 0x474ADC],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+        )
+
+        assert self._successors(cfg, 0x415B10) == {(0xFFFF0FE0, "Ijk_Boring")}
+        assert self._successors(cfg, 0x415B20) == {(0x415B10, "Ijk_Call"), (0x415B2C, "Ijk_FakeRet")}
+        assert self._successors(cfg, 0x474ADC) == {(0xFFFF0FC0, "Ijk_Call"), (0x474AEC, "Ijk_FakeRet")}
+        functions = cfg.kb.functions
+        assert functions[0x415B10].returning is True
+        assert functions[0x415B20].returning is True
+        assert functions[0xFFFF0FC0].name == "_kuser_cmpxchg"
+        assert functions.callgraph.has_edge(0x474ADC, 0xFFFF0FC0)
+
+    def test_go_jumps_to_arm_kernel_user_helpers(self):
+        # 0x12270: ldr pc, [pc]
+        # 0x72594: ldr r0, [pc, #4]; add pc, r0, #0
+        path = os.path.join(test_location, "armel", "langdetect_go_go1.15.15")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x12270, 0x1227C), (0x72594, 0x725A4)],
+            function_starts=[0x12270, 0x72594],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+        )
+
+        assert self._successors(cfg, 0x12270) == {(0xFFFF0FC0, "Ijk_Boring")}
+        assert self._successors(cfg, 0x72594) == {(0xFFFF0FE0, "Ijk_Boring")}
+        assert cfg.kb.functions[0x12270].returning is True
+        assert cfg.kb.functions[0x72594].returning is True
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),
