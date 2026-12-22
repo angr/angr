@@ -2143,6 +2143,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             obj = self.project.loader.find_object_containing(job.addr)
             if obj is not None and isinstance(obj, self._cle_pseudo_objects):
                 pass
+            elif obj is None and self.project.is_hooked(job.addr):
+                # The kernel user helpers of ARM Linux are hooked, but they are not in any loaded object
+                pass
             else:
                 # it's outside permitted regions. skip.
                 if job.jumpkind == "Ijk_Call":
