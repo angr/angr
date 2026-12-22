@@ -13,6 +13,7 @@ import unittest
 import archinfo
 
 import angr
+from angr.analyses.cfg.cfg_fast import CFGJob, PendingJobs
 from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
@@ -417,6 +418,66 @@ class TestCfgfast(unittest.TestCase):
         assert self._successors(cfg, 0x72594) == {(0xFFFF0FE0, "Ijk_Boring")}
         assert cfg.kb.functions[0x12270].returning is True
         assert cfg.kb.functions[0x72594].returning is True
+
+    def test_function_calling_nonreturning_function_is_nonreturning(self):
+        # 0x44b59c: bal 0x44b490    __assert calls __assert_fail
+        # 0x44b5a4: nop; nop; nop   the padding falls into isalnum, which returns
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x44B2C0, 0x44B620)])
+
+        functions = cfg.kb.functions
+        assert functions["__assert_fail"].returning is False
+        assert functions["__assert"].returning is False
+        assert functions["__assert"].block_addrs_set == {0x44B580}
+        assert functions["isalnum"].returning is True
+
+    def test_function_disabling_interrupts_is_returning(self):
+        # 0x4599f8: cpsid i     set_extent_buffer_dirty disables interrupts in the middle of the function
+        # 0x42bf98: bl 0x4599e8 btrfs_mark_buffer_dirty checks the result of the call and returns
+        proj = angr.Project(os.path.join(test_location, "armel", "btrfs.ko"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x4599E8, 0x459AB8), (0x42BF04, 0x42BFA8)])
+
+        assert cfg.kb.functions["set_extent_buffer_dirty"].returning is True
+        assert cfg.kb.functions["btrfs_mark_buffer_dirty"].returning is True
+
+    def test_jump_to_own_start_does_not_make_function_returning(self):
+        # log.Fatalf ends with a call to os.Exit. Its other path grows the stack and jumps back to the function start.
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64"),
+            auto_load_libs=False,
+        )
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x4AABA0, 0x4AAC20), (0x4BECA0, 0x4BED2A)],
+            function_starts=[0x4BECA0],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert cfg.kb.functions["os.Exit"].returning is False
+        assert (0x4BED25, 0x4BECA0) in {(src.addr, dst.addr) for src, dst in cfg.graph.edges()}
+        assert cfg.kb.functions["log.Fatalf"].returning is False
+
+    def test_pending_jobs_of_returning_functions_are_popped_first(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        pending_jobs = PendingJobs(proj.kb, lambda func_addr, job: None)
+        for addr, callee in ((0x1, 0x100), (0x2, 0x200), (0x3, 0x300), (0x4, 0x200)):
+            pending_jobs.add_job(CFGJob(addr, 0x1000, "Ijk_FakeRet", returning_source=callee))
+        pending_jobs.add_returning_function(0x200)
+        pending_jobs.add_returning_function(0x100)
+
+        def pop(returning: bool) -> int | None:
+            job = pending_jobs.pop_job(returning=returning)
+            return None if job is None else job.addr
+
+        assert [pop(True) for _ in range(4)] == [0x4, 0x2, 0x1, None]
+        # A returning function may get new pending jobs after all of its pending jobs were popped
+        pending_jobs.add_job(CFGJob(0x5, 0x1000, "Ijk_FakeRet", returning_source=0x200))
+        assert pop(True) == 0x5
+        assert pop(False) == 0x3
+        assert not pending_jobs
 
     def test_cfg_loop_unrolling(self):
         edges = {

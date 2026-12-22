@@ -55,6 +55,7 @@ from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
 from .indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
 
 if TYPE_CHECKING:
+    from angr.codenode import CodeNode
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
     from angr.knowledge_plugins.cfg.types import K
     from angr.sim_state import SimState
@@ -1154,11 +1155,21 @@ class CFGBase(Analysis):
 
         bail_out = False
 
+        goout_sites = [(site, "jumpout") for site in func.jumpout_sites] + [
+            (site, "retout") for site in func.retout_sites
+        ]
+        reached, undecided = self._nodes_reached_by_startpoint(func) if goout_sites else (set(), set())
+
         # if this function has jump-out sites or ret-out sites, it returns as long as any of the target function
         # returns
-        for goout_site, type_ in [(site, "jumpout") for site in func.jumpout_sites] + [
-            (site, "retout") for site in func.retout_sites
-        ]:
+        for goout_site, type_ in goout_sites:
+            if goout_site not in reached:
+                # This site is behind a call that is not known to return, so it does not prove that this function
+                # returns. We only ignore the site when all functions are completed and the call does not return.
+                if not all_funcs_completed or goout_site in undecided:
+                    bail_out = True
+                continue
+
             # determine where it jumps/returns to
             goout_site_successors = goout_site.successors()
             # Filter out UnresolvableJumpTarget because those don't mean that we actually know where it jumps to
@@ -1193,6 +1204,9 @@ class CFGBase(Analysis):
             if goout_target is None:
                 # there is no jumpout site, which is weird, but what can we do...
                 continue
+            if goout_target.addr == func.addr:
+                # A jump to the start of this function does not tell whether this function returns
+                continue
             if not self.kb.functions.contains_addr(goout_target.addr):
                 # wait it does not jump to a function?
                 bail_out = True
@@ -1211,6 +1225,53 @@ class CFGBase(Analysis):
 
         # well this function does not return then
         return False
+
+    def _nodes_reached_by_startpoint(self, func: Function) -> tuple[set[CodeNode], set[CodeNode]]:
+        """
+        Find the nodes of a function that its start point reaches. A call site only leads to its return site when one
+        of the callees returns.
+
+        :param func:    The function to work on.
+        :return:        A tuple of two sets of nodes. The first set has the nodes that the start point reaches. The
+                        second set has the nodes that the start point only reaches if callees with unknown returning
+                        status return.
+        """
+
+        if func.startpoint is None:
+            return set(func.jumpout_sites) | set(func.retout_sites), set()
+
+        functions = self.kb.functions
+        reached: set[CodeNode] = set()
+        undecided: set[CodeNode] = set()
+        undecided_return_sites: list[CodeNode] = []
+
+        for nodes, queue in ((reached, [func.startpoint]), (undecided, undecided_return_sites)):
+            while queue:
+                node = queue.pop()
+                if node in reached or node in undecided:
+                    continue
+                nodes.add(node)
+                if isinstance(node, FuncNode):
+                    continue
+
+                out_edges = func.transition_out_edges(node)
+                callees = [dst.addr for dst, data in out_edges if data.get("type") == "call"]
+                all_nonreturning = bool(callees) and all(functions.is_func_nonreturning(callee) for callee in callees)
+                any_returning = not callees or any(
+                    functions.contains_addr(callee)
+                    and not functions.is_func_nonreturning(callee)
+                    and not functions.is_func_returning_unknown(callee)
+                    for callee in callees
+                )
+                for dst, data in out_edges:
+                    if data.get("type") == "call":
+                        continue
+                    if data.get("type") != "fake_return" or any_returning:
+                        queue.append(dst)
+                    elif not all_nonreturning:
+                        undecided_return_sites.append(dst)
+
+        return reached, undecided
 
     def _analyze_function_features(self, all_funcs_completed=False):
         """

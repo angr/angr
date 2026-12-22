@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bisect
+import heapq
 import itertools
 import logging
 import math
@@ -191,6 +192,10 @@ class PendingJobs:
 
     def __init__(self, kb, deregister_job_callback):
         self._jobs = OrderedDict()  # A mapping between function addresses and lists of pending jobs
+        self._job_order: dict = {}  # The order in which the function addresses were added to `self._jobs`
+        # A heap of returning functions with pending jobs. The function that was added last comes first.
+        self._returning_function_queue: list[tuple] = []
+        self._next_order = 0
         self._kb = kb
         self._deregister_job_callback = deregister_job_callback
 
@@ -223,8 +228,15 @@ class PendingJobs:
         func_addr = job.returning_source
         if func_addr not in self._jobs:
             self._jobs[func_addr] = []
+            self._job_order[func_addr] = self._next_order
+            self._next_order += 1
+            if func_addr in self._returning_functions:
+                self._enqueue_returning_function(func_addr)
         self._jobs[func_addr].append(job)
         self._job_count += 1
+
+    def _enqueue_returning_function(self, func_addr):
+        heapq.heappush(self._returning_function_queue, (-self._job_order[func_addr], func_addr))
 
     def all_jobs(self):
         """
@@ -239,8 +251,8 @@ class PendingJobs:
         """
         Pop a job from the pending jobs list.
 
-        When returning == True, we prioritize the jobs whose functions are known to be returning (function.returning is
-        True). As an optimization, we are sorting the pending jobs list according to job.function.returning.
+        When returning == True, we only pop the jobs whose functions are known to be returning (function.returning is
+        True).
 
         :param bool returning: Only pop a pending job if the corresponding function returns.
         :return: A pending job if we can find one, or None if we cannot find any that satisfies the requirement.
@@ -257,11 +269,12 @@ class PendingJobs:
                 return self._pop_job(None)
             return self._pop_job(next(reversed(self._jobs.keys())))
 
-        # Prioritize returning functions
-        for func_addr in reversed(self._jobs):
-            if func_addr not in self._returning_functions:
-                continue
-            return self._pop_job(func_addr)
+        while self._returning_function_queue:
+            order, func_addr = self._returning_function_queue[0]
+            if func_addr in self._jobs and self._job_order[func_addr] == -order:
+                return self._pop_job(func_addr)
+            # All pending jobs of this function have been popped or removed
+            heapq.heappop(self._returning_function_queue)
 
         return None
 
@@ -320,7 +333,10 @@ class PendingJobs:
         :return:              None
         """
 
-        self._returning_functions.add(func_addr)
+        if func_addr not in self._returning_functions:
+            self._returning_functions.add(func_addr)
+            if func_addr in self._jobs:
+                self._enqueue_returning_function(func_addr)
         self._updated_functions.add(func_addr)
 
     def add_nonreturning_function(self, func_addr):
@@ -722,7 +738,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         nodecode_threshold=0.6,
         nodecode_step=16483,
         repeating_byte_run_threshold=64,
-        check_funcret_max_job=500,
         indirect_calls_always_return: bool | None = None,
         jumptable_resolver_resolves_calls: bool | None = None,
         retedges: bool = False,
@@ -796,12 +811,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                                         0x91 is `xchg ecx, eax` on x86), so linear disassembly would otherwise walk
                                         through them forever. Runs of the architecture's nop byte are exempt because
                                         execution really does flow through them. Set it to 0 to disable the check.
-        :param check_funcret_max_job:   When popping return-site jobs out of the job queue, angr will prioritize jobs
-                                        for which the callee is known to return. This check may be slow when there are
-                                        a large amount of jobs in different caller functions, and this situation often
-                                        occurs in obfuscated binaries where many functions never return. This parameter
-                                        acts as a threshold to disable this check when the number of jobs in the queue
-                                        exceeds this threshold.
         :param int start:               (Deprecated) The beginning address of CFG recovery.
         :param int end:                 (Deprecated) The end address of CFG recovery.
         :param CFGArchOptions arch_options: Architecture-specific options.
@@ -958,7 +967,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._ibt_marker: bytes | None = {"AMD64": b"\xf3\x0f\x1e\xfa", "X86": b"\xf3\x0f\x1e\xfb"}.get(
             self.project.arch.name
         )
-        self._check_funcret_max_job = check_funcret_max_job
         self._retedges = retedges
 
         self._nodecode_window_size = nodecode_window_size
@@ -3907,8 +3915,16 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # determined to be returning, we update the newly created function's returning status here.
         # this is still a hack. the complete solution is to record this situation and account for it when CFGBase
         # analyzes the returning status of each function. we will cross that bridge when we encounter such cases.
+        #
+        # We do not copy the status when we follow a return site whose callee is not known to return.
+        behind_undecided_call = cfg_job.jumpkind == "Ijk_FakeRet" and (
+            cfg_job.returning_source is None
+            or not self.functions.contains_addr(cfg_job.returning_source)
+            or self.functions.get_by_addr(cfg_job.returning_source, meta_only=True).returning is not True
+        )
         if (
             current_func_addr != function_addr
+            and not behind_undecided_call
             and self.kb.functions[function_addr].returning is not None
             and self.kb.functions.contains_addr(current_func_addr)
         ):
@@ -5831,9 +5847,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
     def _pop_pending_job(self, returning=True) -> CFGJob | None:
         while self._pending_jobs:
-            job = self._pending_jobs.pop_job(
-                returning=returning if len(self._pending_jobs) < self._check_funcret_max_job else False
-            )
+            job = self._pending_jobs.pop_job(returning=returning)
             if job is not None and job.job_type == CFGJobType.DATAREF_HINTS and self._seg_list.is_occupied(job.addr):
                 # ignore this hint from data refs because the target address has already been analyzed
                 continue
