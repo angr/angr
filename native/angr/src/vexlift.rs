@@ -88,13 +88,28 @@ pub struct VEXLiftResult {
     pub const_vals: [CConstVal; MAX_CONST_VALS],
 }
 
-const _: () = assert!(std::mem::size_of::<VEXLiftResult>() == 91264);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, uses_x87_stack) == 13);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, exit_count) == 16);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, exits) == 24);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, inst_addrs) == 9648);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, data_refs) == 11256);
-const _: () = assert!(std::mem::offset_of!(VEXLiftResult, const_vals) == 75264);
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<VEXLiftResult>() == 91264);
+    assert!(std::mem::offset_of!(VEXLiftResult, uses_x87_stack) == 13);
+    assert!(std::mem::offset_of!(VEXLiftResult, exit_count) == 16);
+    assert!(std::mem::offset_of!(VEXLiftResult, exits) == 24);
+    assert!(std::mem::offset_of!(VEXLiftResult, inst_addrs) == 9648);
+    assert!(std::mem::offset_of!(VEXLiftResult, data_refs) == 11256);
+    assert!(std::mem::offset_of!(VEXLiftResult, const_vals) == 75264);
+};
+
+// We checked the layout on 32-bit targets against pyvex.h with the Emscripten compiler
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(std::mem::size_of::<VEXLiftResult>() == 91256);
+    assert!(std::mem::offset_of!(VEXLiftResult, uses_x87_stack) == 9);
+    assert!(std::mem::offset_of!(VEXLiftResult, exit_count) == 12);
+    assert!(std::mem::offset_of!(VEXLiftResult, exits) == 16);
+    assert!(std::mem::offset_of!(VEXLiftResult, inst_addrs) == 9640);
+    assert!(std::mem::offset_of!(VEXLiftResult, data_refs) == 11248);
+    assert!(std::mem::offset_of!(VEXLiftResult, const_vals) == 75256);
+};
 
 // ---------------------------------------------------------------------------
 // Enum tables
