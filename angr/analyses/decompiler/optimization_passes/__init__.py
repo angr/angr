@@ -21,6 +21,7 @@ from .div_simplifier import DivSimplifier
 from .duplication_reverter import DuplicationReverter
 from .eager_std_string_concatenation import EagerStdStringConcatenationPass
 from .eager_std_string_eval import EagerStdStringEvalPass
+from .exclusive_access_loop import ExclusiveAccessLoopSimplifier
 from .expr_op_swapper import ExprOpSwapper
 from .flip_boolean_cmp import FlipBooleanCmp
 from .float128_pair_coalescer import Float128PairCoalescer
@@ -116,6 +117,7 @@ ALL_OPTIMIZATION_PASSES = [
     InlinedStrlenSimplifier,
     X87FpremLoopSimplifier,
     X87StatusWordSimplifier,
+    ExclusiveAccessLoopSimplifier,
     FpNegation,
     Float128PairCoalescer,
     KnownPatternOutliner,
@@ -180,6 +182,7 @@ __all__ = (
     "DivSimplifier",
     "DuplicationReverter",
     "EagerStdStringConcatenationPass",
+    "ExclusiveAccessLoopSimplifier",
     "ExprOpSwapper",
     "FlipBooleanCmp",
     "Float128PairCoalescer",

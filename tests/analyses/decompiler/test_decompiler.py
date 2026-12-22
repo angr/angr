@@ -7428,15 +7428,21 @@ class TestDecompiler(unittest.TestCase):
         assert "sub_8003b7d()" in text
         assert "sub_8003219()" in text
         assert "field_20c" in text
+        # the basepri restore after the second loop used to be removed as a dead assignment
+        assert text.count("__set_BASEPRI(") == 6
 
         # with the raw libVEX lift, a dirty statement lands in a loop-condition comma expression; it must render
-        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression
+        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression, and the
+        # rewrite of system registers, whose calls would stay in the loop body
         orig_convert_vex = Clinic._convert_vex  # pylint: disable=protected-access
 
         def _raw_convert_vex(self, block):
             return self._convert_vex_fast(block) or orig_convert_vex(self, block)
 
-        with mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex):
+        with (
+            mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex),
+            mock.patch("angr.analyses.decompiler.clinic.rewrite_system_register_accesses"),
+        ):
             text = _decompile(disable_opts=[LoopConditionMSERewriter])
         assert "__unsupported_jumpkind_Ijk_NoDecode(), " in text
         assert "__unsupported_jumpkind_Ijk_NoDecode();\n," not in text

@@ -231,6 +231,13 @@ enum StmtKind<E> {
         tmp: Option<u32>,
         tmp_bits: u32,
     },
+    /// A load-linked statement, or a store-conditional statement when `storedata` is set.
+    Llsc {
+        result: u32,
+        result_bits: u32,
+        addr: E,
+        storedata: Option<E>,
+    },
     /// Unknown statement -> DirtyStatement(DirtyExpression(str(stmt))).
     Other {
         label: String,
@@ -1972,6 +1979,52 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 }
                 Ok(false)
             }
+            StmtKind::Llsc {
+                result,
+                result_bits,
+                addr,
+                storedata,
+            } => {
+                // We convert each exclusive access into a dirty helper with a memory effect so that it stays in place.
+                // `__store_exclusive` returns 1 when the store succeeds, which is the VEX semantics.
+                let a = self.convert_expr(&addr)?;
+                let (callee, mfx, operands, msize) = match storedata {
+                    None => (
+                        "__load_exclusive",
+                        "Ifx_Read",
+                        vec![a.clone()],
+                        result_bits / 8,
+                    ),
+                    Some(d) => {
+                        let dt = self.convert_expr(&d)?;
+                        let size = dt.header.bits / 8;
+                        ("__store_exclusive", "Ifx_Write", vec![a.clone(), dt], size)
+                    }
+                };
+                let didx = self.next_atom();
+                let dirty_expr = AilExpression {
+                    header: ExprHeader::new(didx, 1, result_bits, self.tags()),
+                    inner: ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                        callee: callee.to_string(),
+                        operands,
+                        guard: None,
+                        mfx: Some(mfx.to_string()),
+                        maddr: Some(Arc::new(a)),
+                        msize: Some(msize as i64),
+                    })),
+                };
+                let tmp_var = self.make_tmp(result as i64, result_bits)?;
+                let idx = self.next_atom();
+                out.push(new_stmt(
+                    idx,
+                    self.tags(),
+                    StmtInner::Assignment {
+                        dst: Arc::new(tmp_var),
+                        src: Arc::new(dirty_expr),
+                    },
+                ));
+                Ok(false)
+            }
             StmtKind::Other { label } => {
                 let didx = self.next_atom();
                 let dirty_expr = new_dirty_expr(didx, label, 0, self.tags());
@@ -2660,6 +2713,19 @@ impl IrReader for CReader {
                         tmp_bits,
                     }
                 }
+                IST_LLSC => {
+                    let d = &ist.llsc;
+                    StmtKind::Llsc {
+                        result: d.result,
+                        result_bits: type_size_bits(self.tyenv_lookup(d.result)),
+                        addr: d.addr,
+                        storedata: if d.storedata.is_null() {
+                            None
+                        } else {
+                            Some(d.storedata)
+                        },
+                    }
+                }
                 IST_PUTI => {
                     let d = &*ist.puti.details;
                     let descr = &*d.descr;
@@ -3128,6 +3194,15 @@ impl<'py> IrReader for PyReader<'py> {
                     size_bytes,
                     endness: stmt.getattr("endness")?.extract()?,
                     guard: stmt.getattr("guard")?.unbind(),
+                }
+            }
+            "LLSC" => {
+                let result: u32 = stmt.getattr("result")?.extract()?;
+                StmtKind::Llsc {
+                    result,
+                    result_bits: self.tyenv.call_method1("sizeof", (result,))?.extract()?,
+                    addr: stmt.getattr("addr")?.unbind(),
+                    storedata: stmt.getattr("storedata")?.extract()?,
                 }
             }
             "CAS" => {
