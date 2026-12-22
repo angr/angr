@@ -1075,6 +1075,7 @@ class Decompiler(Analysis):
                 stackvar_max_sizes=tv_max_sizes,
                 tv_manager=tv_manager,
             )
+            tp.update_generated_structs(self.func.addr)
             tp.update_variable_types(
                 self.func.addr,
                 {v: t for v, t in var_to_typevar.items() if isinstance(v, (SimRegisterVariable, SimStackVariable))},

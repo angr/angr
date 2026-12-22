@@ -162,6 +162,17 @@ class Typehoon(Analysis):
                     manager.types.get_own(name).type = the_type
             manager.set_variable_type(var, the_type, name=name)
 
+    def update_generated_structs(self, func_addr: int) -> None:
+        """
+        Update the generated structs that an earlier type inference on the same function stored in the variable manager.
+        The numbers in struct names start from 0 in each type inference, so the name of a stored struct may now belong
+        to a struct with other fields.
+        """
+        manager = self._variable_manager_for(func_addr, None)
+        for tc, struct in (self.structs or {}).items():
+            if tc.name is None and isinstance(struct, SimStruct):
+                manager.update_struct_type(struct)
+
     def _global_object_sizes(self) -> dict[TypeVariable, int]:
         """
         For global variables with symbols, returns a dict of global variable typevars -> the sizes of the gloval variables.

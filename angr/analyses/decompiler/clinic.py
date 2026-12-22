@@ -3931,6 +3931,7 @@ class Clinic(Analysis, Serializable):
                     type_translator=vr.type_lifter,
                     tv_manager=vr.tv_manager,
                 )
+                tp.update_generated_structs(self.function.addr)
                 tp.update_variable_types(
                     self.function.addr,
                     {
