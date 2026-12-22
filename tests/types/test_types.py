@@ -21,6 +21,7 @@ from angr.sim_type import (
     SimTypeChar,
     SimTypeCppFunction,
     SimTypeDouble,
+    SimTypeEnum,
     SimTypeFixedSizeArray,
     SimTypeFloat,
     SimTypeFunction,
@@ -235,8 +236,12 @@ class TestTypes(unittest.TestCase):
         # u and l suffixes and octal used to give an array size of 0 and wrong enum values
         for text, value in [("16u", 16), ("0x10UL", 16), ("020", 16), ("16LL", 16), ("1u << 4", 16), ("00", 0)]:
             struct = angr.types.parse_type(f"struct s {{ char name[{text}]; }}")
-            assert struct.fields["name"].length == value, text
+            assert isinstance(struct, SimStruct)
+            array = struct.fields["name"]
+            assert isinstance(array, SimTypeFixedSizeArray)
+            assert array.length == value, text
             enum = angr.types.parse_type(f"enum {{ A = {text} }}")
+            assert isinstance(enum, SimTypeEnum)
             assert enum.members == {"A": value}, text
 
     def test_parse_file_with_predefined_types(self):
