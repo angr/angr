@@ -1466,6 +1466,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         ins_addr: int,
         current_function_addr: int,
         jumpkind: str,
+        predecessor_dependent: bool,
     ) -> list[CFGJob]:
         """
         What _create_jobs does for an indirect exit that the timeless resolvers left unresolved, for the Rust block
@@ -1491,6 +1492,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._indirect_jumps_to_resolve[ij] = None
         self._register_analysis_job(current_function_addr, ij)
         if jumpkind == "Ijk_Call":
+            if predecessor_dependent:
+                self._predecessor_dependent_calls[addr] = set()
             return self._create_job_call(
                 addr, irsb, cfg_node, stmt_idx, ins_addr, current_function_addr, None, jumpkind
             )

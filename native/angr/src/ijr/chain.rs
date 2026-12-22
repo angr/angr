@@ -4,15 +4,19 @@
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
+use rustc_hash::FxHashSet;
 
+use super::cx::ArchConsts;
 use super::{
     Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver, make_resolver,
 };
+use crate::ailment::vex_ffi::JumpKind;
 use crate::cfg_jobs::{
     FuncEdge, JobRec, ScanState, SrcNode, cpython_set_order, jk_intern, py_hash_u64,
 };
 use crate::cfg_scan::LoaderSnapshot;
 use crate::shared_borrow::SharedBorrow;
+use crate::vexir::{Expr, Stmt, VexIrsb};
 use crate::vexlift::{NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name};
 
 enum Entry {
@@ -255,7 +259,7 @@ impl ResolverChain {
         func_addr: u64,
         jumpkind: u32,
         size: u32,
-        ins_addrs: &[u64],
+        ins_addrs: Option<&[u64]>,
     ) -> PyResult<TimelessScan> {
         if !self.rust_precheck || self.timeless.iter().any(|e| matches!(e, Entry::Py(_))) {
             return Ok(TimelessScan::Escape("python_entry"));
@@ -271,13 +275,21 @@ impl ResolverChain {
             Ok(ir) => ir,
             Err(_) => return Ok(TimelessScan::Escape("lift")),
         };
-        if ir.size != size || ir.jumpkind != jumpkind || ir.instruction_addresses != ins_addrs {
+        if ir.size != size
+            || ir.jumpkind != jumpkind
+            || ins_addrs.is_some_and(|a| ir.instruction_addresses != a)
+        {
             return Ok(TimelessScan::Escape("ir_differs"));
         }
+        let predecessor_dependent = self::jumpkind(jumpkind) == JumpKind::Call
+            && call_target_depends_on_predecessors(&ir, &self.cx.arch);
         match self.rust_precheck(py, ir.addr, ir.size as i64)? {
             Ok(Some(t)) => {
                 self.cx.count("precheck:rust");
-                return Ok(TimelessScan::Resolved(vec![t]));
+                return Ok(TimelessScan::Resolved {
+                    targets: vec![t],
+                    predecessor_dependent,
+                });
             }
             Ok(None) => self.cx.count("precheck:rust"),
             Err(_) => return Ok(TimelessScan::Escape("precheck")),
@@ -308,23 +320,77 @@ impl ResolverChain {
                     if let Outcome::Resolved(t) = o {
                         cx.count(&format!("{kind}:resolved"));
                         fx.apply(cfg)?;
-                        return Ok(TimelessScan::Resolved(t));
+                        return Ok(TimelessScan::Resolved {
+                            targets: t,
+                            predecessor_dependent,
+                        });
                     }
                     fx.apply(cfg)?;
                 }
             }
         }
-        Ok(TimelessScan::Unresolved)
+        Ok(TimelessScan::Unresolved {
+            predecessor_dependent,
+        })
     }
 }
 
-/// The outcome of [`ResolverChain::scan_timeless`].
+/// `CFGFast._call_target_depends_on_predecessors`
+fn call_target_depends_on_predecessors(ir: &VexIrsb, arch: &ArchConsts) -> bool {
+    let Some(next_tmp) = ir.next_tmp() else {
+        return false;
+    };
+    let gp_offset = arch
+        .is_mips
+        .then(|| arch.registers.get("gp").map(|r| r.0))
+        .flatten();
+    let ignored = |offset: i32| offset == arch.sp_offset || Some(offset) == gp_offset;
+    let mut written_regs: FxHashSet<i32> = FxHashSet::default();
+    let mut derived_regs: FxHashSet<i32> = FxHashSet::default();
+    let mut derived_tmps: FxHashSet<u32> = FxHashSet::default();
+    for s in &ir.stmts {
+        match s {
+            Stmt::Put { offset, data } => {
+                written_regs.insert(*offset);
+                if matches!(ir.expr(*data), Some(Expr::RdTmp(t)) if derived_tmps.contains(t))
+                    && !ignored(*offset)
+                {
+                    derived_regs.insert(*offset);
+                } else {
+                    derived_regs.remove(offset);
+                }
+            }
+            Stmt::WrTmp { tmp, data } => {
+                let derived = match ir.expr(*data) {
+                    Some(Expr::Get { offset, .. }) => {
+                        derived_regs.contains(offset)
+                            || (!written_regs.contains(offset) && !ignored(*offset))
+                    }
+                    _ => ir.reads_tmp(*data, &|t| derived_tmps.contains(&t)),
+                };
+                if derived {
+                    derived_tmps.insert(*tmp);
+                }
+            }
+            _ => {}
+        }
+    }
+    derived_tmps.contains(&next_tmp)
+}
+
+/// The outcome of [`ResolverChain::scan_timeless`]. `predecessor_dependent` is what
+/// `_call_target_depends_on_predecessors` returns for the block of an indirect call.
 pub enum TimelessScan {
     /// Hand the jump to Python (`_create_jobs`).
     Escape(&'static str),
-    /// Targets in the resolver's return order.
-    Resolved(Vec<u64>),
-    Unresolved,
+    Resolved {
+        /// Targets in the resolver's return order.
+        targets: Vec<u64>,
+        predecessor_dependent: bool,
+    },
+    Unresolved {
+        predecessor_dependent: bool,
+    },
 }
 
 #[pymethods]

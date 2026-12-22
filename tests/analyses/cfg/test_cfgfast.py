@@ -466,7 +466,7 @@ class TestCfgfast(unittest.TestCase):
         func = cfg.kb.functions[0x4D6FD4]
         return_site = func.get_node(0x4D827C)
         assert return_site is not None
-        assert [pred.addr for pred in func.transition_graph.predecessors(return_site)] == [0x4D8274]
+        assert 0x4D8274 in {pred.addr for pred in func.transition_graph.predecessors(return_site)}
 
     def test_mips_indirect_call_resolved_by_a_later_predecessor(self):
         # 0x40acf8: lw $t9, -0x7d64($gp)

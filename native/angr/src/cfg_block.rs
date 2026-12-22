@@ -138,6 +138,7 @@ struct Ctx<'py> {
     sim_procedures: Bound<'py, PyDict>,
     node_addrs: Option<Bound<'py, PyAny>>,
     updated_nonreturning: Option<Bound<'py, PySet>>,
+    predecessor_dependent_calls: Bound<'py, PyDict>,
     function_exits: Bound<'py, PyAny>,
     block_addrs_with_return: Bound<'py, PySet>,
     func_addrs_from_symbols: Bound<'py, PyAny>,
@@ -591,6 +592,9 @@ impl BlockScanner {
             } else {
                 Some(updated.cast_into::<PySet>()?)
             },
+            predecessor_dependent_calls: cfg
+                .getattr(intern!(py, "_predecessor_dependent_calls"))?
+                .cast_into::<PyDict>()?,
             function_exits: cfg.getattr(intern!(py, "_function_exits"))?,
             block_addrs_with_return: model
                 .getattr(intern!(py, "_block_addrs_with_return"))?
@@ -1305,8 +1309,7 @@ impl BlockScanner {
             }
             Plan::Existing { cur, id, func } => {
                 let func = self.cxx_frame_handler3(ctx, rec.addr, id, func)?;
-                self.scan_tail(ctx, rec, cur, id, func, None)?;
-                Ok(Vec::new())
+                self.scan_tail(ctx, rec, cur, id, func, None)
             }
             Plan::Extern { cur, id } => {
                 // _scan_procedure up to its traced check: CFG edge, function node, then the function edges
@@ -1422,12 +1425,12 @@ impl BlockScanner {
         // traced
         let is_arm = self.conf.arch == ArchKind::Arm;
         let real_addr = if is_arm { addr & !1 } else { addr };
-        {
-            let mut s = scan.borrow_mut();
-            if s.traced.contains(&real_addr) {
-                return Ok(Vec::new());
+        let traced = !scan.borrow_mut().traced.insert(real_addr);
+        if traced {
+            if rec.jumpkind == JK_BORING {
+                return self.resolve_call_again(ctx, addr, id, function_addr);
             }
-            s.traced.insert(real_addr);
+            return Ok(Vec::new());
         }
         let Some(mut summary) = summary else {
             return Ok(Vec::new());
@@ -2148,6 +2151,70 @@ impl BlockScanner {
         self.leave_python(ctx)
     }
 
+    /// `CFGFast._predecessor_dependent_call_resolve_again` for a call block that has a new predecessor. Python
+    /// creates the jobs of new call targets.
+    fn resolve_call_again(
+        &mut self,
+        ctx: &Ctx<'_>,
+        addr: u64,
+        id: u64,
+        function_addr: u64,
+    ) -> PyResult<Vec<JobRec>> {
+        let py = ctx.cfg.py();
+        let calls = &ctx.predecessor_dependent_calls;
+        if calls.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(known_targets) = calls.get_item(addr)? else {
+            return Ok(Vec::new());
+        };
+        self.count("ijr:call_again");
+        if let Some(h) = &self.ijr {
+            let chain = h.chain.clone_ref(py);
+            let (_, size, _, _) = self.graph.bind(py).get().node_spec_fields(id)?;
+            let r = self.call_py(ctx, |_| {
+                chain.bind(py).borrow_mut().scan_timeless(
+                    py,
+                    &ctx.cfg,
+                    addr,
+                    function_addr,
+                    jumpkind_from_name(jk_name(JK_CALL)).unwrap(),
+                    size as u32,
+                    None,
+                )
+            })?;
+            let has_new_target = match r {
+                TimelessScan::Unresolved { .. } => false,
+                TimelessScan::Resolved { targets, .. } => {
+                    let mut new = false;
+                    for t in targets {
+                        new |= !known_targets.contains(t)?;
+                    }
+                    new
+                }
+                TimelessScan::Escape(_) => true,
+            };
+            if !has_new_target {
+                return Ok(Vec::new());
+            }
+        }
+        self.count("callback:call_again");
+        self.enter_python(ctx, true)?;
+        let cfg_node = self.resolver.bind(py).call1((id,))?;
+        let jobs = ctx.cfg.call_method1(
+            intern!(py, "_predecessor_dependent_call_resolve_again"),
+            (cfg_node, function_addr),
+        )?;
+        let mut out = Vec::new();
+        let scan = self.scan.bind(py);
+        for j in jobs.try_iter()? {
+            let rec = scan.borrow_mut().ingest(py, &j?)?;
+            out.push(rec);
+        }
+        self.leave_python(ctx)?;
+        Ok(out)
+    }
+
     /// The indirect branch of `_create_jobs` (`_indirect_jump_encountered` and what follows) without the statement
     /// re-lift and the Python resolver loop, through the Rust resolver chain. Returns false when the successor must
     /// go to `_create_jobs` instead (nothing has happened yet then).
@@ -2205,14 +2272,21 @@ impl BlockScanner {
                 b.func,
                 vex_jk,
                 b.size as u32,
-                &b.summary.instruction_addresses,
+                Some(&b.summary.instruction_addresses),
             )
         })?;
         let s = succs[i];
         match r {
             TimelessScan::Escape(reason) => escape(self, reason),
-            TimelessScan::Resolved(targets) => {
+            TimelessScan::Resolved {
+                targets,
+                predecessor_dependent,
+            } => {
                 self.count("ijr:resolved");
+                if predecessor_dependent {
+                    ctx.predecessor_dependent_calls
+                        .set_item(b.addr, PySet::new(py, &targets)?)?;
+                }
                 // for resolved_target in set(resolved_targets)
                 let mut uniq: Vec<u64> = Vec::with_capacity(targets.len());
                 for t in targets {
@@ -2253,7 +2327,9 @@ impl BlockScanner {
                 }
                 Ok(true)
             }
-            TimelessScan::Unresolved => {
+            TimelessScan::Unresolved {
+                predecessor_dependent,
+            } => {
                 self.count("ijr:unresolved");
                 self.enter_python(ctx, true)?;
                 let irsb = Py::new(py, b.summary.clone())?;
@@ -2268,6 +2344,7 @@ impl BlockScanner {
                         s.ins_addr,
                         b.func,
                         jk_name(jk),
+                        predecessor_dependent,
                     ),
                 )?;
                 let scan = self.scan.bind(py);

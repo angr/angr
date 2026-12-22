@@ -194,6 +194,7 @@ def _arch_ctx(cfg: CFGFast) -> dict[str, Any]:
         "call_pushes_ret": arch.call_pushes_ret,
         "ftop": registers.get("ftop") if arch.name in ("X86", "AMD64") else None,
         "initial_sp": arch.initial_sp,
+        "is_mips": arch.name in {"MIPS32", "MIPS64"},
         "memory_be": arch.memory_endness == Endness.BE,
         "base_reg": {k: v for k, v in arch.subregister_map.items() if isinstance(k, int)},
         "registers": registers,

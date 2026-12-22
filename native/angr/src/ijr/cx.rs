@@ -73,6 +73,7 @@ pub struct ArchConsts {
     /// `registers["ftop"]` on X86/AMD64 (FCP's initial state writes it).
     pub ftop: Option<(i32, u32)>,
     pub initial_sp: u64,
+    pub is_mips: bool,
     /// `memory_endness` is big-endian.
     pub memory_be: bool,
     /// `subregister_map` restricted to offset keys: offset -> (base register offset, base register size).
@@ -102,6 +103,7 @@ impl ArchConsts {
             call_pushes_ret: get("call_pushes_ret")?.extract()?,
             ftop: get("ftop")?.extract()?,
             initial_sp: get("initial_sp")?.extract()?,
+            is_mips: get("is_mips")?.extract()?,
             memory_be: get("memory_be")?.extract()?,
             base_reg: get("base_reg")?.extract()?,
             registers: get("registers")?.extract()?,
