@@ -1204,6 +1204,9 @@ class CFGBase(Analysis):
             if goout_target is None:
                 # there is no jumpout site, which is weird, but what can we do...
                 continue
+            if goout_target.addr == func.addr:
+                # A jump to the start of this function does not tell whether this function returns
+                continue
             if not self.kb.functions.contains_addr(goout_target.addr):
                 # wait it does not jump to a function?
                 bail_out = True

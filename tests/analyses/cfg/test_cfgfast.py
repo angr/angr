@@ -431,6 +431,26 @@ class TestCfgfast(unittest.TestCase):
         assert functions["__assert"].block_addrs_set == {0x44B580}
         assert functions["isalnum"].returning is True
 
+    def test_jump_to_own_start_does_not_make_function_returning(self):
+        # log.Fatalf ends with a call to os.Exit. Its other path grows the stack and jumps back to the function start.
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64"),
+            auto_load_libs=False,
+        )
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x4AABA0, 0x4AAC20), (0x4BECA0, 0x4BED2A)],
+            function_starts=[0x4BECA0],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert cfg.kb.functions["os.Exit"].returning is False
+        assert (0x4BED25, 0x4BECA0) in {(src.addr, dst.addr) for src, dst in cfg.graph.edges()}
+        assert cfg.kb.functions["log.Fatalf"].returning is False
+
     def test_pending_jobs_of_returning_functions_are_popped_first(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
         pending_jobs = PendingJobs(proj.kb, lambda func_addr, job: None)
