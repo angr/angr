@@ -250,6 +250,12 @@ class TestCfgfast(unittest.TestCase):
         assert node is not None
         return {dst.addr for _, dst, data in cfg.graph.out_edges(node, data=True) if data["jumpkind"] == "Ijk_Call"}
 
+    @staticmethod
+    def _successor_nodes(cfg, block_addr: int) -> list[CFGNode]:
+        node = cfg.model.get_any_node(block_addr)
+        assert node is not None
+        return node.successors
+
     def test_mips_elf_fast_t9_loaded_in_predecessor_block(self):
         # 0x43ba08: lw $t9, -0x7fcc($gp)     the delay slot of the branch that ends the previous block
         # 0x43ba0c: addiu $t9, $t9, -0x4d9c
@@ -439,6 +445,16 @@ class TestCfgfast(unittest.TestCase):
 
         assert cfg.kb.functions["set_extent_buffer_dirty"].returning is True
         assert cfg.kb.functions["btrfs_mark_buffer_dirty"].returning is True
+
+    def test_unresolvable_call_does_not_make_function_nonreturning(self):
+        # 0x49cb3e: blx r3    pthread_exit ends with a call to a function pointer
+        proj = angr.Project(os.path.join(test_location, "armhf", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x49CB1C, 0x49CB40)], function_starts=[0x49CB1D], start_at_entry=False
+        )
+
+        assert [n.name for n in self._successor_nodes(cfg, 0x49CB31)] == ["UnresolvableCallTarget"]
+        assert cfg.kb.functions["pthread_exit"].returning is True
 
     def test_jump_to_own_start_does_not_make_function_returning(self):
         # log.Fatalf ends with a call to os.Exit. Its other path grows the stack and jumps back to the function start.

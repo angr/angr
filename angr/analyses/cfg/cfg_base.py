@@ -47,7 +47,6 @@ from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.procedures.procedure_dict import SIM_PROCEDURES
-from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
@@ -1172,12 +1171,10 @@ class CFGBase(Analysis):
 
             # determine where it jumps/returns to
             goout_site_successors = goout_site.successors()
-            # Filter out UnresolvableJumpTarget because those don't mean that we actually know where it jumps to
-            known_successors = [
-                n
-                for n in goout_site_successors
-                if not (isinstance(n, HookNode) and n.sim_procedure.__class__ == UnresolvableJumpTarget)
-            ]
+            known_successors = [n for n in goout_site_successors if n.addr != self._unresolvable_jump_target_addr]
+            if len(known_successors) != len(goout_site_successors):
+                # An unresolvable jump may lead to code that returns, so it never makes this function non-returning
+                bail_out = True
 
             if not known_successors:
                 # not sure where it jumps to. bail out
@@ -1187,7 +1184,7 @@ class CFGBase(Analysis):
             # for ret-out sites, determine what function it calls
             if type_ == "retout":
                 # see whether the function being called returns or not
-                func_successors = [succ for succ in goout_site_successors if isinstance(succ, FuncNode)]
+                func_successors = [succ for succ in known_successors if isinstance(succ, FuncNode)]
                 if func_successors and all(
                     self.functions.is_func_nonreturning(succ.addr)
                     or self.functions.is_func_returning_unknown(succ.addr)
@@ -1198,9 +1195,9 @@ class CFGBase(Analysis):
                     continue
 
             if type_ == "retout":
-                goout_target = next((succ for succ in goout_site_successors if not isinstance(succ, FuncNode)), None)
+                goout_target = next((succ for succ in known_successors if not isinstance(succ, FuncNode)), None)
             else:
-                goout_target = next((succ for succ in goout_site_successors), None)
+                goout_target = known_successors[0]
             if goout_target is None:
                 # there is no jumpout site, which is weird, but what can we do...
                 continue
@@ -1219,12 +1216,41 @@ class CFGBase(Analysis):
                 # the returning status of at least one of the target functions is not decided yet.
                 bail_out = True
 
+        if not bail_out and self._ends_with_unresolvable_call(func, all_funcs_completed):
+            # The callee may return, so the call never makes this function non-returning
+            return None
+
         if bail_out:
             # We cannot determine at this point. bail out
             return None
 
         # well this function does not return then
         return False
+
+    def _ends_with_unresolvable_call(self, func: Function, all_funcs_completed: bool) -> bool:
+        """
+        Test if a function has an unresolvable call without a return site. For example, pthread_exit in
+        armhf/libc.so.6 calls a function pointer in the block at 0x49cb31.
+
+        :param func:                The function to work on.
+        :param all_funcs_completed: Whether we treat all functions as completed functions or not.
+        :return:                    True if the function has such a call that its start point may reach. False otherwise.
+        """
+
+        graph = func.transition_graph
+        sites = [
+            src
+            for src, dst, data in graph.edges(data=True)
+            if data.get("type") == "call"
+            and dst.addr == self._unresolvable_call_target_addr
+            and all(d.get("type") != "fake_return" for _, _, d in graph.out_edges(src, data=True))
+        ]
+        if not sites:
+            return False
+        if func.startpoint is None or not all_funcs_completed:
+            return True
+        reached, undecided = self._nodes_reached_by_startpoint(func)
+        return any(site in reached or site in undecided for site in sites)
 
     def _nodes_reached_by_startpoint(self, func: Function) -> tuple[set[CodeNode], set[CodeNode]]:
         """
