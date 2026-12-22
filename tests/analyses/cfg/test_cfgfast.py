@@ -15,7 +15,7 @@ import archinfo
 import angr
 from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
 from angr.codenode import FuncNode
-from angr.knowledge_plugins.cfg import CFGModel, CFGNode
+from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
 from tests.common import bin_location, broken
 
 l = logging.getLogger("angr.tests.test_cfgfast")
@@ -1583,6 +1583,64 @@ class TestCfgfast(unittest.TestCase):
         arm = [(addr, addr + size) for addr, size in cfg.graph.node_keys if not addr & 1]
         thumb = [(addr - 1, addr - 1 + size) for addr, size in cfg.graph.node_keys if addr & 1]
         assert not any(a_start < t_end and t_start < a_end for a_start, a_end in arm for t_start, t_end in thumb)
+
+    def _check_jump_table_of_block_with_padding_in_front(self, normalize: bool):
+        # 0x49cdeb is a nop after a jmp, and the nop falls into the block at 0x49cdf0. Nothing jumps to the nop, and
+        # only the block that starts at the nop was resolved.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=normalize, regions=[(0x49CB00, 0x49E850)])
+        node = cfg.model.get_any_node(0x49CDF0)
+        assert node is not None
+        successors = {
+            succ.addr for succ, jumpkind in cfg.model.get_successors_and_jumpkind(node) if jumpkind == "Ijk_Boring"
+        }
+        jump = cfg.indirect_jumps[0x49CDF0]
+        # The node takes the targets that it jumps to, and the jump is resolved
+        assert successors and successors == set(jump.resolved_targets)
+        assert 0x49CDF0 not in proj.kb.unresolved_indirect_jumps
+        assert cfg.model.jump_tables[0x49CDF0] is jump
+        assert 0x49CDEB not in cfg.indirect_jumps
+        assert 0x49CDEB not in cfg.model.jump_tables
+
+    def test_jump_table_of_block_with_padding_in_front(self):
+        self._check_jump_table_of_block_with_padding_in_front(True)
+
+    def test_jump_table_of_block_with_padding_in_front_without_normalization(self):
+        self._check_jump_table_of_block_with_padding_in_front(False)
+
+    def test_jump_tables_of_overlapping_blocks_are_merged(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        # Three blocks end at the same jump. Two blocks have different jump tables, and the third block is not resolved.
+        short = IndirectJump(
+            0x1010, 0x1020, 0x1000, "Ijk_Boring", 0, [0x2000, 0x2010], True, 0x3000, 16, 8, [0x2000, 0x2010]
+        )
+        long = IndirectJump(
+            0x1000, 0x1020, 0x1000, "Ijk_Boring", 0, [0x2010, 0x2020], True, 0x3100, 16, 8, [0x2010, 0x2020]
+        )
+        unresolved = IndirectJump(0x1008, 0x1020, 0x1000, "Ijk_Boring", 0)
+        for jump in (short, long, unresolved):
+            cfg.indirect_jumps[jump.addr] = jump
+        cfg.model.jump_tables[0x1010] = short
+        cfg.model.jump_tables[0x1000] = long
+        cfg._normalize_jump_tables(0x1010, [0x1000, 0x1008])
+        assert cfg.indirect_jumps[0x1010] is short and cfg.model.jump_tables[0x1010] is short
+        assert set(short.resolved_targets) == {0x2000, 0x2010, 0x2020}
+        assert [table.addr for table in short.jumptables] == [0x3000, 0x3100]
+        assert not {0x1000, 0x1008} & (set(cfg.indirect_jumps) | set(cfg.model.jump_tables))
+        # One block was not resolved, so the jump stays unresolved
+        assert 0x1010 in proj.kb.unresolved_indirect_jumps
+
+    def test_indirect_calls_of_overlapping_blocks_are_not_merged(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        short = IndirectJump(0x1010, 0x1020, 0x1000, "Ijk_Call", 0)
+        long = IndirectJump(0x1000, 0x1020, 0x1000, "Ijk_Call", 0, [0x2000])
+        for jump in (short, long):
+            cfg.indirect_jumps[jump.addr] = jump
+        cfg._normalize_jump_tables(0x1010, [0x1000])
+        assert cfg.indirect_jumps[0x1010] is short and not short.resolved_targets
+        assert 0x1000 not in cfg.indirect_jumps
 
 
 if __name__ == "__main__":
