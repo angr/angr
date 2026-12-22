@@ -52,7 +52,12 @@ from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.rustylib.cfg_funcs import FunctionsBuilder
 from angr.rustylib.cfg_post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
-from angr.rustylib.function_graph import FunctionGraph, NodeKind, SiteKind  # pylint:disable=import-error,no-name-in-module
+from angr.rustylib.function_graph import (  # pylint:disable=import-error,no-name-in-module
+    EdgeKind,
+    FunctionGraph,
+    NodeKind,
+    SiteKind,
+)
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch, block_is_single_instruction
@@ -1142,17 +1147,19 @@ class CFGBase(Analysis):
         bail_out = False
 
         goout_sites = list(self._goout_site_successors(func))
-        reached, undecided = self._nodes_reached_by_startpoint(func) if goout_sites else (set(), set())
+        reached_nodes = self._nodes_reached_by_startpoint(func) if goout_sites else None
 
         # if this function has jump-out sites or ret-out sites, it returns as long as any of the target function
         # returns
         for goout_site, is_retout, goout_site_successors in goout_sites:
-            if goout_site not in reached:
-                # This site is behind a call that is not known to return, so it does not prove that this function
-                # returns. We only ignore the site when all functions are completed and the call does not return.
-                if not all_funcs_completed or goout_site in undecided:
-                    bail_out = True
-                continue
+            if reached_nodes is not None:
+                reached, undecided = reached_nodes
+                if goout_site not in reached:
+                    # This site is behind a call that is not known to return, so it does not prove that this function
+                    # returns. We only ignore the site when all functions are completed and the call does not return.
+                    if not all_funcs_completed or goout_site in undecided:
+                        bail_out = True
+                    continue
 
             known_successors = [
                 succ for succ in goout_site_successors if succ[1] != self._unresolvable_jump_target_addr
@@ -1214,7 +1221,7 @@ class CFGBase(Analysis):
     def _graph_backed(func) -> bool:
         return not isinstance(func, SootFunction)
 
-    def _ends_with_unresolvable_call(self, func: Function, all_funcs_completed: bool) -> bool:
+    def _ends_with_unresolvable_call(self, func, all_funcs_completed: bool) -> bool:
         """
         Test if a function has an unresolvable call without a return site. For example, pthread_exit in
         armhf/libc.so.6 calls a function pointer in the block at 0x49cb31.
@@ -1223,27 +1230,32 @@ class CFGBase(Analysis):
         :param all_funcs_completed: Whether we treat all functions as completed functions or not.
         :return:                    True if the function has such a call that its start point may reach. False otherwise.
         """
-
-        graph = func.transition_graph
-        sites = [
+        if not self._graph_backed(func):
+            return False
+        graph = func._graph
+        sites = {
             src
-            for src, dst, data in graph.edges(data=True)
-            if data.get("type") == "call"
-            and dst.addr == self._unresolvable_call_target_addr
-            and all(d.get("type") != "fake_return" for _, _, d in graph.out_edges(src, data=True))
-        ]
+            for src, dst in graph.edges_of_kind(EdgeKind.CALL)
+            if graph.node_addr(dst) == self._unresolvable_call_target_addr
+        }
+        sites = {
+            site
+            for site in sites
+            if all(graph.edge_kind(site, dst) != EdgeKind.FAKE_RETURN for dst in graph.successors(site))
+        }
         if not sites:
             return False
-        if func.startpoint is None or not all_funcs_completed:
+        reached_nodes = self._nodes_reached_by_startpoint(func)
+        if reached_nodes is None or not all_funcs_completed:
             return True
-        reached, undecided = self._nodes_reached_by_startpoint(func)
+        reached, undecided = reached_nodes
         return any(site in reached or site in undecided for site in sites)
 
-    def _goout_site_successors(self, func) -> Iterator[tuple[CodeNode, bool, list[tuple[bool, int]]]]:
+    def _goout_site_successors(self, func) -> Iterator[tuple[CodeNode | int, bool, list[tuple[bool, int]]]]:
         """
         The jump-out sites, then the ret-out sites of a function, as (site, is ret-out, successors). Each successor is
-        (is a FuncNode, address). The successors in function graphs are read by node ID, so no CodeNode objects are
-        created for them.
+        (is a FuncNode, address). Function graphs are read by node ID, so no CodeNode objects are created, and each site
+        is a node ID.
         """
         if not self._graph_backed(func):
             for is_retout, sites in ((False, func.jumpout_sites), (True, func.retout_sites)):
@@ -1262,23 +1274,38 @@ class CFGBase(Analysis):
                 if not graph.contains_node(site):
                     raise networkx.NetworkXError(f"The node {func._node_obj(site)} is not in the graph.")
                 nodes = [graph.node(idx) for idx in graph.successors(site)]
-                yield func._node_obj(site), is_retout, [(kind == NodeKind.FUNC, addr) for kind, addr, _, _ in nodes]
+                yield site, is_retout, [(kind == NodeKind.FUNC, addr) for kind, addr, _, _ in nodes]
 
-    def _nodes_reached_by_startpoint(self, func: Function) -> tuple[set[CodeNode], set[CodeNode]]:
+    def _nodes_reached_by_startpoint(
+        self, func
+    ) -> tuple[set[CodeNode], set[CodeNode]] | tuple[set[int], set[int]] | None:
         """
         Find the nodes of a function that its start point reaches. A call site only leads to its return site when one
         of the callees returns.
 
         :param func:    The function to work on.
-        :return:        A tuple of two sets of nodes. The first set has the nodes that the start point reaches. The
-                        second set has the nodes that the start point only reaches if callees with unknown returning
-                        status return.
+        :return:        A tuple of two sets of nodes, or None if the function does not have a start point. The first
+                        set has the nodes that the start point reaches. The second set has the nodes that the start
+                        point only reaches if callees with unknown returning status return. The nodes of a function
+                        graph are node IDs.
         """
 
-        if func.startpoint is None:
-            return set(func.jumpout_sites) | set(func.retout_sites), set()
-
         functions = self.kb.functions
+
+        if self._graph_backed(func):
+            graph = func._graph
+            callees = {graph.node_addr(dst) for _, dst in graph.edges_of_kind(EdgeKind.CALL)}
+            nonreturning = {callee for callee in callees if functions.is_func_nonreturning(callee)}
+            unknown = {
+                callee
+                for callee in callees
+                if not functions.contains_addr(callee) or functions.is_func_returning_unknown(callee)
+            }
+            return graph.nodes_reached_by_startpoint(nonreturning, unknown)
+
+        if func.startpoint is None:
+            return None
+
         reached: set[CodeNode] = set()
         undecided: set[CodeNode] = set()
         undecided_return_sites: list[CodeNode] = []

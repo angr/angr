@@ -687,6 +687,55 @@ impl FunctionGraph {
         }
     }
 
+    /// `CFGBase._nodes_reached_by_startpoint`. `callee_returning` gives the returning status of a callee address.
+    pub(crate) fn reached_nodes(
+        &self,
+        callee_returning: impl Fn(u64) -> Option<bool>,
+    ) -> Option<(FxHashSet<u32>, FxHashSet<u32>)> {
+        let mut reached = FxHashSet::default();
+        let mut undecided = FxHashSet::default();
+        let mut undecided_return_sites = Vec::new();
+        let mut queue = vec![self.startpoint?];
+        for in_undecided in [false, true] {
+            while let Some(node) = queue.pop() {
+                if reached.contains(&node) || undecided.contains(&node) {
+                    continue;
+                }
+                if in_undecided {
+                    undecided.insert(node);
+                } else {
+                    reached.insert(node);
+                }
+                if self.nodes[node as usize].kind == NodeKind::Func {
+                    continue;
+                }
+
+                let mut has_callee = false;
+                let mut any_returning = false;
+                let mut any_unknown = false;
+                for e in self.outs(node).filter(|e| e.has_kind(EdgeKind::Call)) {
+                    has_callee = true;
+                    match callee_returning(self.nodes[e.dst as usize].addr) {
+                        Some(true) => any_returning = true,
+                        Some(false) => {}
+                        None => any_unknown = true,
+                    }
+                }
+                let returns = any_returning || !has_callee;
+                for e in self.outs(node).filter(|e| !e.has_kind(EdgeKind::Call)) {
+                    if !e.has_kind(EdgeKind::FakeReturn) || returns || (any_unknown && in_undecided)
+                    {
+                        queue.push(e.dst);
+                    } else if any_unknown {
+                        undecided_return_sites.push(e.dst);
+                    }
+                }
+            }
+            queue.append(&mut undecided_return_sites);
+        }
+        Some((reached, undecided))
+    }
+
     fn ins(&self, idx: u32) -> EdgeIter<'_> {
         EdgeIter {
             edges: &self.edges,
@@ -1685,6 +1734,21 @@ impl FunctionGraph {
         self.nodes_with_flag(kind.bit())
     }
 
+    /// `CFGBase._nodes_reached_by_startpoint` for callees that are given as two sets of addresses.
+    pub fn nodes_reached_by_startpoint(
+        &self,
+        nonreturning: FxHashSet<u64>,
+        unknown: FxHashSet<u64>,
+    ) -> Option<(FxHashSet<u32>, FxHashSet<u32>)> {
+        self.reached_nodes(|callee| {
+            if unknown.contains(&callee) {
+                None
+            } else {
+                Some(!nonreturning.contains(&callee))
+            }
+        })
+    }
+
     pub fn add_endpoint(&mut self, idx: u32, kind: EndpointKind) -> PyResult<()> {
         self.node_ref(idx)?;
         self.nodes[idx as usize].flags |= kind.bit();
@@ -2115,6 +2179,60 @@ mod tests {
         let head = g.block_node_at(BASE).unwrap();
         assert_ne!(head, big);
         assert!(g.find_edge(head, small).is_some());
+    }
+
+    #[test]
+    fn reached_nodes_stop_at_return_sites_of_nonreturning_callees() {
+        let mut g = FunctionGraph::new(0);
+        for addr in 0..4 {
+            g.register_node(true, NodeKind::Block, addr, 1, false, 0);
+        }
+        g.register_node(false, NodeKind::Func, 10, 0, false, 0);
+        g.register_node(false, NodeKind::Func, 11, 0, false, 0);
+        // Block 0 calls function 10, block 1 calls function 11, and block 2 jumps out of the function
+        for (u, v, kind, outside) in [
+            (0, 4, EdgeKind::Call, false),
+            (0, 1, EdgeKind::FakeReturn, false),
+            (1, 5, EdgeKind::Call, false),
+            (1, 2, EdgeKind::FakeReturn, false),
+            (2, 3, EdgeKind::Transition, true),
+        ] {
+            g.add_edge(
+                u,
+                v,
+                kind,
+                PRESENT_TYPE | PRESENT_OUTSIDE,
+                outside,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        }
+        let reached = |g: &FunctionGraph, second_callee: Option<bool>| {
+            let (reached, undecided) = g
+                .reached_nodes(|callee| {
+                    if callee == 10 {
+                        Some(true)
+                    } else {
+                        second_callee
+                    }
+                })
+                .unwrap();
+            let mut reached: Vec<u32> = reached.into_iter().collect();
+            let mut undecided: Vec<u32> = undecided.into_iter().collect();
+            reached.sort_unstable();
+            undecided.sort_unstable();
+            (reached, undecided)
+        };
+        assert!(
+            FunctionGraph::new(0)
+                .reached_nodes(|_| Some(true))
+                .is_none()
+        );
+        assert_eq!(reached(&g, Some(true)), (vec![0, 1, 2, 3], vec![]));
+        assert_eq!(reached(&g, None), (vec![0, 1], vec![2, 3]));
+        assert_eq!(reached(&g, Some(false)), (vec![0, 1], vec![]));
     }
 
     #[test]

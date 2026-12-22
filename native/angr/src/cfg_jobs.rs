@@ -12,7 +12,7 @@
 //! Iteration orders that came from Python sets (`PendingJobs._updated_functions`, the `FunctionReturn` sets) are
 //! reproduced with `cpython_set_order`, so the scan visits them in the same order as before.
 
-use std::collections::VecDeque;
+use std::collections::{BinaryHeap, VecDeque};
 use std::hash::Hash;
 use std::sync::{LazyLock, RwLock};
 
@@ -698,8 +698,13 @@ impl JobAccounting {
 /// `PendingJobs` of cfg_fast.py: return-site jobs bucketed by callee (`returning_source`), in insertion order.
 #[derive(Default)]
 pub struct PendingJobs {
-    jobs: OrderedMap<Option<u64>, Vec<JobRec>>,
+    /// Each value is the order in which the key was added, and the jobs.
+    jobs: OrderedMap<Option<u64>, (u64, Vec<JobRec>)>,
     returning: FxHashSet<Option<u64>>,
+    /// The orders and the addresses of returning functions with pending jobs. The function that was added last comes
+    /// first. An entry stays until `pop` finds that all pending jobs of the function are gone.
+    returning_queue: BinaryHeap<(u64, Option<u64>)>,
+    next_order: u64,
     /// The distinct `_updated_functions` additions since the last clear, in order.
     updated: OrderedMap<Option<u64>, ()>,
     count: usize,
@@ -715,14 +720,21 @@ impl PendingJobs {
     }
 
     pub fn add(&mut self, rec: JobRec) {
-        self.jobs
-            .entry_or_insert_with(rec.returning_source, Vec::new)
-            .push(rec);
+        let key = rec.returning_source;
+        if !self.jobs.contains_key(&key) {
+            let order = self.next_order;
+            self.next_order += 1;
+            self.jobs.entry_or_insert_with(key, || (order, Vec::new()));
+            if self.returning.contains(&key) {
+                self.returning_queue.push((order, key));
+            }
+        }
+        self.jobs.get_mut(&key).unwrap().1.push(rec);
         self.count += 1;
     }
 
     fn pop_from(&mut self, key: Option<u64>) -> JobRec {
-        let bucket = self.jobs.get_mut(&key).unwrap();
+        let bucket = &mut self.jobs.get_mut(&key).unwrap().1;
         let j = bucket.pop().unwrap();
         if bucket.is_empty() {
             self.jobs.remove(&key);
@@ -744,16 +756,21 @@ impl PendingJobs {
             };
             return Some(self.pop_from(key));
         }
-        let key = self
-            .jobs
-            .keys()
-            .rev()
-            .find(|k| self.returning.contains(k))?;
-        Some(self.pop_from(key))
+        while let Some(&(order, key)) = self.returning_queue.peek() {
+            if self.jobs.get(&key).is_some_and(|(o, _)| *o == order) {
+                return Some(self.pop_from(key));
+            }
+            self.returning_queue.pop();
+        }
+        None
     }
 
     pub fn add_returning_function(&mut self, func_addr: Option<u64>) {
-        self.returning.insert(func_addr);
+        if self.returning.insert(func_addr)
+            && let Some(&(order, _)) = self.jobs.get(&func_addr)
+        {
+            self.returning_queue.push((order, func_addr));
+        }
         self.updated.entry_or_insert_with(func_addr, || ());
     }
 
@@ -786,7 +803,7 @@ impl PendingJobs {
     ) -> PyResult<()> {
         let mut to_remove: Vec<(Option<u64>, Vec<usize>)> = Vec::new();
         for func_addr in self.updated_functions() {
-            let Some(bucket) = self.jobs.get(&func_addr) else {
+            let Some((_, bucket)) = self.jobs.get(&func_addr) else {
                 continue;
             };
             for (i, pe) in bucket.iter().enumerate() {
@@ -806,7 +823,7 @@ impl PendingJobs {
             }
         }
         for (key, indices) in to_remove {
-            let bucket = self.jobs.get_mut(&key).unwrap();
+            let bucket = &mut self.jobs.get_mut(&key).unwrap().1;
             for &i in indices.iter().rev() {
                 removed(&bucket[i]);
                 bucket.remove(i);
@@ -821,11 +838,11 @@ impl PendingJobs {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &JobRec> {
-        self.jobs.iter().flat_map(|(_, v)| v.iter())
+        self.jobs.iter().flat_map(|(_, (_, v))| v.iter())
     }
 
     fn records_mut(&mut self) -> impl Iterator<Item = &mut JobRec> {
-        self.jobs.values_mut().flat_map(|v| v.iter_mut())
+        self.jobs.values_mut().flat_map(|(_, v)| v.iter_mut())
     }
 }
 
@@ -2794,6 +2811,29 @@ mod tests {
             assert_eq!(set.items, expected);
             assert_eq!(set.index.is_some(), count as usize > RETURN_SET_SCAN_LEN);
         }
+    }
+
+    #[test]
+    fn pending_jobs_of_returning_functions_are_popped_first() {
+        let mut pending = PendingJobs::default();
+        let job = |addr, callee| {
+            let mut job = JobRec::new(addr, 0x1000, JK_FAKERET);
+            job.returning_source = Some(callee);
+            job
+        };
+        for (addr, callee) in [(1, 0x100), (2, 0x200), (3, 0x300), (4, 0x200)] {
+            pending.add(job(addr, callee));
+        }
+        pending.add_returning_function(Some(0x200));
+        pending.add_returning_function(Some(0x100));
+
+        let popped: Vec<Option<u64>> = (0..4).map(|_| pending.pop(true).map(|j| j.addr)).collect();
+        assert_eq!(popped, [Some(4), Some(2), Some(1), None]);
+        // A returning function may get new pending jobs after all of its pending jobs were popped
+        pending.add(job(5, 0x200));
+        assert_eq!(pending.pop(true).map(|j| j.addr), Some(5));
+        assert_eq!(pending.pop(false).map(|j| j.addr), Some(3));
+        assert!(pending.is_empty());
     }
 
     #[test]

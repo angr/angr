@@ -124,12 +124,34 @@ impl ReturningAnalyzer {
 
         let store = self.store.borrow(py);
         let mut bail_out = false;
-        let sites = g
+        let sites: Vec<(u32, bool)> = g
             .sites(SiteKind::Jumpout)
             .into_iter()
             .map(|s| (s, false))
-            .chain(g.sites(SiteKind::Retout).into_iter().map(|s| (s, true)));
+            .chain(g.sites(SiteKind::Retout).into_iter().map(|s| (s, true)))
+            .collect();
+        let reached_nodes = if sites.is_empty() {
+            None
+        } else {
+            g.reached_nodes(|callee| {
+                if !store.contains(callee) || store.is_returning_unknown(callee) {
+                    None
+                } else {
+                    Some(!store.is_nonreturning(callee))
+                }
+            })
+        };
         for (site, retout) in sites {
+            if let Some((reached, undecided)) = &reached_nodes
+                && !reached.contains(&site)
+            {
+                // This site is behind a call that is not known to return, so it does not prove that this function
+                // returns. We only ignore the site when all functions are completed and the call does not return.
+                if !all_completed || undecided.contains(&site) {
+                    bail_out = true;
+                }
+                continue;
+            }
             let succs = g.successors(site)?;
             let mut known = false;
             for &s in &succs {
@@ -166,6 +188,10 @@ impl ReturningAnalyzer {
             };
             let Some(target) = target else { continue };
             let target_addr = g.node_addr(target)?;
+            if target_addr == addr {
+                // A jump to the start of this function does not tell whether this function returns
+                continue;
+            }
             if !store.contains(target_addr) {
                 bail_out = true;
                 continue;

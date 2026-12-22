@@ -1356,6 +1356,18 @@ impl BlockScanner {
         }
     }
 
+    /// Whether a job follows a return site whose callee is not known to return.
+    fn behind_undecided_call(&self, py: Python<'_>, rec: &JobRec) -> PyResult<bool> {
+        if rec.jumpkind != JK_FAKERET {
+            return Ok(false);
+        }
+        let Some(callee) = rec.returning_source else {
+            return Ok(true);
+        };
+        let store = self.store.bind(py).shared()?;
+        Ok(!store.contains(callee) || store.returning(callee)? != Some(true))
+    }
+
     /// `_scan_irsb` after `_generate_cfgnode`.
     fn scan_tail(
         &mut self,
@@ -1407,7 +1419,10 @@ impl BlockScanner {
         }
 
         // tail-call hack
-        if current_func_addr != function_addr && returning.is_some() {
+        if current_func_addr != function_addr
+            && returning.is_some()
+            && !self.behind_undecided_call(py, rec)?
+        {
             let mut store = self.store.bind(py).shared_mut()?;
             if store.contains(current_func_addr) {
                 if store.returning(current_func_addr)? != returning {
