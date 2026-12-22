@@ -1240,9 +1240,19 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             flags = self._process_value(self.state.regs.eflags, "reg")
             if flags is None:
                 raise SimValueError("symbolic eflags")
-
-            uc.reg_write(self._uc_const.UC_X86_REG_EFLAGS, self.state.solver.eval(flags))
-
+            d_reg = self._process_value(self.state.regs.d, "reg")
+            if d_reg is None:
+                raise SimValueError("symbolic d register")
+            if d_reg.symbolic:
+                d_off, d_size = self.state.arch.registers["d"]
+                self._symbolic_offsets.update(range(d_off, d_off + d_size))
+            eflags_val = self.state.solver.eval(flags)
+            d_mask = (1 << self.state.arch.bits) - 1
+            if (self.state.solver.eval(d_reg) & d_mask) == d_mask:
+                eflags_val |= 0x400
+            else:
+                eflags_val &= ~0x400
+            uc.reg_write(self._uc_const.UC_X86_REG_EFLAGS, eflags_val)
         elif self.state.arch.qemu_name == "arm":
             flags = self._process_value(self.state.regs.flags, "reg")
             if flags is None:
