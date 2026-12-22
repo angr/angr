@@ -52,7 +52,9 @@ dependencies = [
     "rich>=13.1.0",
     "sortedcontainers~=2.4.0",
     "typing-extensions",
-    "z3-solver==5.5.0.0",
+    "z3-solver==5.5.0.0; sys_platform != 'emscripten'",
+    # The latest release of z3-solver with an Emscripten wheel
+    "z3-solver==5.3.3.0; sys_platform == 'emscripten'",
     "colorama;platform_system=='Windows'",
 ]
 dynamic = ["version"]

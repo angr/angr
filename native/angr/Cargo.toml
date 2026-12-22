@@ -21,11 +21,6 @@ clarirs-z3 = { path = "../clarirs-z3" }
 dashmap = "6.2.1"
 log = "0.4.32"
 thiserror = { workspace = true }
-icicle-fuzzing = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
-icicle-vm = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
-libafl = { version = "=0.16.1" }
-libafl_bolts = { version = "=0.16.1" }
-pcode = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
@@ -44,6 +39,15 @@ fixedbitset = "0.5"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 rustc-hash = "2"
 target-lexicon = "0.13.5"
+
+# Icicle depends on the region crate, which does not compile for wasm32, so we do not build Icicle and the fuzzer
+# for wasm32
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+icicle-fuzzing = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
+icicle-vm = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
+libafl = { version = "=0.16.1" }
+libafl_bolts = { version = "=0.16.1" }
+pcode = { git = "https://github.com/angr/icicle-emu.git", rev = "be06123e33fb5270f5adcd8c0cbe5c725b03d4f2" }
 
 [dev-dependencies]
 petgraph = { version = "0.8.3", default-features = false, features = ["stable_graph"] }
