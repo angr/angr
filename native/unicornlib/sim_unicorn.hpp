@@ -1,6 +1,7 @@
 #ifndef SIM_UNICORN_HPP
 #define SIM_UNICORN_HPP
 
+#include <functional>
 #include <vector>
 #include <unordered_map>
 #include <cstring>
@@ -23,8 +24,6 @@ static const uint32_t MAX_BB_SIZE = 800;
 static const uint8_t MAX_MEM_ACCESS_SIZE = 8;
 
 // The size of the longest register in archinfo's uc_regs for all architectures
-// Must match _MAX_REGISTER_BYTE_SIZE in angr/state_plugins/unicorn_engine.py:
-// the two describe the same struct passed across the FFI boundary.
 // 64 bytes covers the AVX-512 ZMM registers.
 static const uint8_t MAX_REGISTER_BYTE_SIZE = 64;
 
@@ -152,14 +151,6 @@ struct memory_value_t {
 	bool is_value_set;
 	bool is_value_symbolic;
 
-	bool operator==(const memory_value_t &other_mem_value) const {
-		if ((address != other_mem_value.address) || (value != other_mem_value.value) ||
-			(is_value_symbolic != other_mem_value.is_value_symbolic)) {
-			return false;
-		}
-		return true;
-	}
-
 	memory_value_t() {
 		address = 0;
 		value = 0;
@@ -242,15 +233,6 @@ struct vex_stmt_details_t {
 		reg_deps.clear();
 	}
 
-	bool operator==(const vex_stmt_details_t &other_stmt) const {
-		if ((instr_addr != other_stmt.instr_addr) || (stmt_idx != other_stmt.stmt_idx) ||
-			(has_concrete_memory_dep != other_stmt.has_concrete_memory_dep) || (reg_deps != other_stmt.reg_deps) ||
-			(has_symbolic_memory_dep != other_stmt.has_symbolic_memory_dep) || (stmt_deps != other_stmt.stmt_deps)) {
-				return false;
-		}
-		return true;
-	}
-
 	bool operator<(const vex_stmt_details_t &other_stmt) const {
 		return (instr_addr < other_stmt.instr_addr) || (stmt_idx < other_stmt.stmt_idx);
 	}
@@ -286,29 +268,12 @@ struct block_details_t {
 	}
 };
 
-// sym_block_details_t and sym_vex_stmt_details_t are used to store data, references to which are returned to state plugin
+// sym_block_details_t and sym_vex_stmt_details_t store the data that is returned to the state plugin
 struct sym_vex_stmt_details_t {
 	int64_t stmt_idx;
 	bool has_memory_dep;
 	memory_value_t *memory_values;
 	uint64_t memory_values_count;
-
-	bool operator==(const sym_vex_stmt_details_t &other_instr) const {
-		if ((stmt_idx != other_instr.stmt_idx) || (has_memory_dep != other_instr.has_memory_dep) ||
-			(memory_values_count != other_instr.memory_values_count)) {
-				return false;
-		}
-		for (auto counter = 0; counter < memory_values_count; counter++) {
-			if (!(memory_values[counter] == other_instr.memory_values[counter])) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	bool operator<(const sym_vex_stmt_details_t &other_instr) const {
-		return (stmt_idx < other_instr.stmt_idx);
-	}
 };
 
 struct sym_block_details_t {
@@ -331,19 +296,6 @@ struct sym_block_details_t {
 		symbolic_stmts.clear();
 		register_values.clear();
 	}
-};
-
-// This struct is used only to return data to the state plugin since ctypes doesn't natively handle
-// C++ STL containers
-struct sym_block_details_ret_t {
-	uint64_t block_addr;
-	uint64_t block_size;
-	int64_t block_trace_ind;
-	bool has_symbolic_exit;
-    sym_vex_stmt_details_t *symbolic_stmts;
-    uint64_t symbolic_stmts_count;
-    register_value_t *register_values;
-    uint64_t register_values_count;
 };
 
 enum stop_t {
@@ -379,8 +331,6 @@ enum stop_t {
 	STOP_X86_CPUID,
 };
 
-typedef std::vector<std::pair<taint_entity_t, std::unordered_set<taint_entity_t>>> taint_vector_t;
-
 struct vex_stmt_taint_entry_t {
 	taint_entity_t sink;
 	std::unordered_set<taint_entity_t> sources;
@@ -401,15 +351,6 @@ struct vex_stmt_taint_entry_t {
 
 	// Is statement a VEX exit?
 	bool is_exit;
-
-	bool operator==(const vex_stmt_taint_entry_t &other_stmt) const {
-		return (sink == other_stmt.sink) && (sources == other_stmt.sources) &&
-			   (ite_cond_entity_list == other_stmt.ite_cond_entity_list) &&
-			   (has_memory_read == other_stmt.has_memory_read) &&
-			   (is_exit == other_stmt.is_exit) && (floating_point_op_skip == other_stmt.floating_point_op_skip) &&
-			   (mem_read_size == other_stmt.mem_read_size) &&
-			   (mem_write_size == other_stmt.mem_write_size);
-	}
 
 	vex_stmt_taint_entry_t() {
 		reset();
@@ -445,14 +386,6 @@ struct block_taint_entry_t {
 		block_next_entities.clear();
 		vex_cc_setter_stmts.clear();
 	}
-
-	bool operator==(const block_taint_entry_t &other_entry) const {
-		return (block_stmts_taint_data == other_entry.block_stmts_taint_data) &&
-			   (has_cpuid_instr == other_entry.has_cpuid_instr) &&
-			   (has_exit_stmt == other_entry.has_exit_stmt) &&
-			   (vex_cc_setter_stmts == other_entry.vex_cc_setter_stmts) &&
-			   (block_next_entities == other_entry.block_next_entities);
-	}
 };
 
 struct stop_details_t {
@@ -482,18 +415,6 @@ struct processed_vex_expr_t {
 		mem_read_size = 0;
 		value_size = -1;
 	}
-};
-
-struct CachedPage {
-	size_t size;
-	uint8_t *bytes;
-	uint64_t perms;
-};
-
-typedef std::map<address_t, CachedPage> PageCache;
-
-struct caches_t {
-	PageCache *page_cache;
 };
 
 /*
@@ -532,7 +453,6 @@ struct page_taint_t {
 };
 
 typedef std::unordered_map<address_t, block_taint_entry_t> BlockTaintCache;
-extern std::map<uint64_t, caches_t> global_cache;
 
 typedef std::unordered_set<vex_reg_offset_t> RegisterSet;
 typedef std::unordered_set<vex_tmp_id_t> TempSet;
@@ -570,12 +490,6 @@ struct mem_write_taint_t {
 	}
 };
 
-struct mem_update_t {
-	address_t address;
-	uint64_t length;
-	struct mem_update_t *next;
-};
-
 struct transmit_record_t {
 	uint32_t fd;
 	void *data;
@@ -585,13 +499,11 @@ struct transmit_record_t {
 // These prototypes may be found in <unicorn/unicorn.h> by searching for "Callback"
 static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data);
 static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data);
-static bool hook_mem_unmapped(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data);
 static bool hook_mem_prot(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data);
 static void hook_block(uc_engine *uc, uint64_t address, int32_t size, void *user_data);
 static void hook_intr(uc_engine *uc, uint32_t intno, void *user_data);
 
 class State {
-	PageCache *page_cache;
 	BlockTaintCache block_taint_cache;
 	bool hooked;
 
@@ -638,11 +550,10 @@ class State {
 	address_t unicorn_next_instr_addr;
 
 	// Vector of values from previous memory reads. Serves as archival storage for pointers in details
-	// of symbolic instructions returned via ctypes to Python land.
+	// of symbolic instructions returned to Python land.
 	std::vector<std::vector<memory_value_t>> archived_memory_values;
 
 	// Pointer to memory writes' data passed to Python land
-	mem_update_t *mem_updates_head;
 
 	// Input fd bytes for tracing in unicorn
 	std::unordered_map<uint64_t, fd_data> fd_details;
@@ -801,11 +712,10 @@ class State {
 		std::vector<address_t> bbl_addrs;
 		std::vector<address_t> stack_pointers;
 		std::unordered_set<address_t> executed_pages;
-		std::unordered_set<address_t>::iterator *executed_pages_iterator;
 		uint64_t syscall_count;
 		std::vector<transmit_record_t> transmit_records;
 		uint64_t cur_steps, max_steps;
-		uc_hook h_read, h_write, h_block, h_prot, h_unmap, h_intr;
+		uc_hook h_read, h_write, h_block, h_prot, h_intr;
 		bool stopped;
 
 		bool ignore_next_block;
@@ -861,7 +771,8 @@ class State {
 		bool track_bbls;
 		bool track_stack;
 
-		uc_cb_eventmem_t py_mem_callback;
+		// Asks angr to map the page(s) of an access to unmapped memory; returns whether it did.
+		std::function<bool(uc_mem_type type, uint64_t address, int size, int64_t value)> py_mem_callback;
 
 		// List of floating point operations
 		std::unordered_set<uint64_t> fp_ops_to_avoid;
@@ -872,7 +783,7 @@ class State {
 		std::unordered_map<uint64_t, void (*)(State *)> uc_procedures;
 		uint64_t heap_base;
 
-		State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls);
+		State(uc_engine *_uc, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls);
 
 		~State() {
 			for (auto it = active_pages.begin(); it != active_pages.end(); it++) {
@@ -883,13 +794,12 @@ class State {
 				}
 				delete[] it->second.dirty;
 			}
-			mem_update_t *next;
-			for (mem_update_t *cur = mem_updates_head; cur; cur = next) {
-				next = cur->next;
-				delete cur;
+			// normally the state plugin has taken these already, but not if the run was abandoned
+			for (auto &record: transmit_records) {
+				free(record.data);
 			}
+			transmit_records.clear();
 			active_pages.clear();
-			mem_updates_head = NULL;
 			uc_free(saved_regs);
 		}
 
@@ -920,9 +830,9 @@ class State {
 		void page_activate(address_t address, uint8_t *taint, uint8_t *data);
 
 		/*
-		 * record consecutive dirty bit range, return a linked list of ranges
+		 * find the consecutive ranges of dirty bytes, as (address, length) pairs
 		 */
-		mem_update_t *sync();
+		std::vector<std::pair<address_t, uint64_t>> sync();
 
 		/*
 		 * set details of the last block of trace
@@ -933,18 +843,6 @@ class State {
 		 * set a list of stops to stop execution at
 		 */
 		void set_stops(uint64_t count, address_t *stops);
-
-		std::pair<address_t, size_t> cache_page(address_t address, size_t size, char* bytes, uint64_t permissions);
-
-		void wipe_page_from_cache(address_t address);
-
-		void uncache_pages_touching_region(address_t address, uint64_t length);
-
-		void clear_page_cache();
-
-		bool map_cache(address_t address, size_t size);
-
-		bool in_cache(address_t address) const;
 
 		// Finds tainted data in the provided range and returns the address.
 		// Returns -1 if no tainted data is present.

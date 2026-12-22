@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from angr import ailment
-from angr.ailment import AILBlockRewriter, Block, Expression
+from angr.ailment import AILBlockRewriter, AILBlockViewer, Block, Expression
 from angr.ailment.expression import ITE, Atom, Call, Load, VirtualVariable
 from angr.ailment.statement import Assignment, Return, Statement
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -27,6 +27,19 @@ if TYPE_CHECKING:
 
 class LocationBase:
     __slots__ = ()
+
+
+class _VVarExprCollector(AILBlockViewer):
+    """Collects the VirtualVariables an expression or a statement reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.vvars: list[VirtualVariable] = []
+
+    def _handle_VirtualVariable(
+        self, expr_idx: int, expr: VirtualVariable, stmt_idx: int, stmt: Statement | None, block: Block | None
+    ):
+        self.vvars.append(expr)
 
 
 class StatementLocation(LocationBase):
@@ -445,7 +458,29 @@ class InterferenceChecker(SequenceWalker):
         self._variable_map = variable_map
         self._assignment_interferences: dict[int, list] = {}
         self.interfered_assignments: set[int] = set()
+        # The variables each definition reads.
+        # Dephication gives the vvars of a phi web one variable, so moving a definition past a write to another vvar of
+        # that variable, e.g., i_1 = i_0 + 1 in a loop, makes the definition read the new value.
+
+        self._read_variables: dict[int, set] = {}
+        for varid, (definition, _) in assignments.items():
+            collector = _VVarExprCollector()
+            if isinstance(definition, Statement):
+                collector.walk_statement(definition)
+            else:
+                collector.walk_expression(definition)
+            self._read_variables[varid] = {
+                var for vvar in collector.vvars if (var := variable_map.variable(vvar)) is not None
+            }
         self.walk(node)
+
+    def _note_variable_write(self, stmt: Statement, dst: VirtualVariable) -> None:
+        var = self._variable_map.variable(dst)
+        if var is None:
+            return
+        for vid, interferences in self._assignment_interferences.items():
+            if var in self._read_variables.get(vid, ()):
+                interferences.append(stmt)
 
     def _after_spotting(self, obj, spotter: ExpressionSpotter) -> None:
         if spotter.has_calls or spotter.has_loads:
@@ -500,6 +535,12 @@ class InterferenceChecker(SequenceWalker):
                     self._assignment_interferences[vid].append(stmt)
 
             # deal with defs
+            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable):
+                self._note_variable_write(stmt, stmt.dst)
+            elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and isinstance(
+                stmt.ret_expr, ailment.Expr.VirtualVariable
+            ):
+                self._note_variable_write(stmt, stmt.ret_expr)
             if (
                 isinstance(stmt, ailment.Stmt.Assignment)
                 and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
@@ -591,8 +632,8 @@ class ExpressionReplacer(AILBlockRewriter):
                 isinstance(stmt_, Assignment)
                 and isinstance(stmt_.dst, ailment.Expr.VirtualVariable)
                 and stmt_.dst.was_reg
-                and self._variable_map.variable(stmt_.dst) is not None
-            ) and self._variable_map.variable(stmt_.dst) in self._assignments:
+                and stmt_.dst.varid in self._assignments
+            ):
                 # remove this statement
                 changed = True
                 continue

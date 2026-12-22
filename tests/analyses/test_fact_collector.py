@@ -7,15 +7,19 @@ __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builti
 
 import os
 import unittest
+from unittest import mock
 
 import archinfo
 
 import angr
+from angr.analyses.calling_convention.fact_collector import KIND_CONST, FactCollector, FactCollectorCallbacks
 from angr.calling_conventions import (
     SimCCCdecl,
     SimCCMicrosoftCdecl,
     SimCCStdcall,
     SimCCSystemVAMD64,
+    SimRegArg,
+    SimStackArg,
     default_cc,
 )
 from angr.knowledge_plugins.functions.function import PrototypeSource
@@ -69,6 +73,45 @@ class TestFactCollector(unittest.TestCase):
         callee.set_prototype(Flavors.RUST_FLAVOR, SimTypeFunction([], None).with_arch(project.arch))
         self.assertEqual(project.analyses.FunctionFactCollector(caller).retval_size, 4)
         self.assertIsNone(project.analyses.FunctionFactCollector(caller, flavor=Flavors.RUST_FLAVOR).retval_size)
+
+    def test_first_argument_passed_on_to_a_callee(self):
+        # f: x = g(x, 1). On these architectures the first argument and the return value share a register, which the
+        # call writes after g reads it.
+        words = {
+            # f: stp x29, x30, [sp, -16]!; mov w1, #1; bl g; ldp x29, x30, [sp], 16; ret; nop * 3
+            # g: add w0, w0, w1; ret
+            "aarch64": [0xA9BF7BFD, 0x52800021, 0x94000006, 0xA8C17BFD, 0xD65F03C0] + [0xD503201F] * 3,
+            # f: push {r4, lr}; mov r1, #1; bl g; pop {r4, pc}; g: add r0, r0, r1; bx lr
+            "armel": [0xE92D4010, 0xE3A01001, 0xEB000004, 0xE8BD8010] + [0xE320F000] * 4,
+            # f: addi sp, sp, -16; sd ra, 8(sp); li a1, 1; jal ra, g; ld ra, 8(sp); addi sp, sp, 16; ret; nop
+            # g: addw a0, a0, a1; ret
+            "riscv64": [0xFF010113, 0x00113423, 0x00100593, 0x014000EF, 0x00813083, 0x01010113, 0x00008067, 0x13],
+        }
+        g_words = {
+            "aarch64": [0x0B010000, 0xD65F03C0],
+            "armel": [0xE0800001, 0xE12FFF1E],
+            "riscv64": [0x00B5053B, 0x00008067],
+        }
+        for arch, f_words in words.items():
+            code = b"".join(w.to_bytes(4, "little") for w in f_words + g_words[arch])
+            base_addr = 0x400000
+            project = angr.load_shellcode(code, arch=arch, load_address=base_addr)
+            cfg = project.analyses.CFGFast(
+                normalize=True,
+                regions=[(base_addr, base_addr + len(code))],
+                function_starts=[base_addr, base_addr + 0x20],
+                start_at_entry=False,
+                symbols=False,
+                force_smart_scan=False,
+            )
+            caller, callee = cfg.kb.functions[base_addr], cfg.kb.functions[base_addr + 0x20]
+            cc = default_cc(project.arch.name, platform="Linux")(project.arch)
+            callee.calling_convention = cc
+            callee.prototype = SimTypeFunction([SimTypeInt(), SimTypeInt()], SimTypeInt()).with_arch(project.arch)
+            facts = project.analyses.FunctionFactCollector(caller)
+            regs = project.arch.registers
+            read = {get_reg_offset_base(regs[a.reg_name][0], project.arch) for a in facts.input_args}
+            assert regs[cc.ARG_REGS[0]][0] in read, arch
 
     def test_known_void_callee_ends_the_retval_search(self):
         # caller: mov rax, [rdi]; jmp next; next: call callee; ret. callee: ret
@@ -278,6 +321,72 @@ class TestFactCollector(unittest.TestCase):
         arch = facts.project.arch
         assert get_reg_offset_base(arch.registers[facts.input_args[0].reg_name][0], arch) == arch.registers["rcx"][0]
 
+    @staticmethod
+    def _facts_snapshot(facts: FactCollector):
+        return (
+            repr(facts.input_args),
+            facts.retval_size,
+            facts.retval_incidental,
+            repr(facts.retval_arg),
+            facts.extra_pop,
+            sorted(facts.pointer_arg_derefs.items()),
+            [(ins_addr, callee.addr, vals) for ins_addr, (callee, vals) in facts.callsites.items()],
+            [(ins_addr, callee.addr, vals) for ins_addr, (callee, vals) in facts.pushed_arg_callsites.items()],
+            sorted(facts._analyze_endpoints_for_restored_regs()),
+        )
+
+    def test_pyvex_blocks_give_the_same_facts(self):
+        for arch in ("x86_64", "i386", "armel"):
+            with self.subTest(arch=arch):
+                proj = angr.Project(os.path.join(test_location, arch, "fauxware"), auto_load_libs=False)
+                cfg = proj.analyses.CFGFast(normalize=True)
+                funcs = [f for f in cfg.kb.functions.values() if not f.is_simprocedure and not f.is_plt]
+                assert funcs
+                for func in funcs:
+                    direct = proj.analyses.FunctionFactCollector(func, track_arg_uses=True, track_arg_passthru=True)
+                    with mock.patch.object(FactCollector, "_can_lift_directly", return_value=False):
+                        lifted = proj.analyses.FunctionFactCollector(func, track_arg_uses=True, track_arg_passthru=True)
+                    assert self._facts_snapshot(direct) == self._facts_snapshot(lifted), func.name
+
+    def test_vector_constant_on_the_outgoing_stack(self):
+        # pcmpeqd xmm0, xmm0; movdqu [rsp], xmm0; call f; ret; f: ret
+        code = bytes.fromhex("660f76c0f30f7f0424e801000000c3c3")
+        base_addr = 0x400000
+        project = angr.load_shellcode(code, arch="amd64", load_address=base_addr)
+        cfg = project.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        facts = project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr], track_arg_passthru=True)
+        assert len(facts.pushed_arg_callsites) == 1
+        callee, vals = next(iter(facts.pushed_arg_callsites.values()))
+        assert callee.addr == base_addr + 15
+        assert (KIND_CONST, 0, (1 << 128) - 1) in vals
+
+    def test_tmps_do_not_carry_over_between_blocks(self):
+        # cmp r0, #0; push {r4, r5}; beq x
+        # x: adds r4, #1; mov r5, r6; eors r6, r7; lsls r4, r4, #1; adds r5, #2; it ne; ldrne r1, [r1];
+        # ldr r2, [r1, #0x40]; bx lr
+        # The conditional load defines a tmp whose number holds a stack pointer in the first block.
+        code = bytes.fromhex("002830b4ffd0013435467e406400023518bf09680a6c7047")
+        base_addr = 0x400000
+        project = angr.load_shellcode(code, arch="armel", load_address=base_addr, thumb=True)
+        cfg = project.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr + 1],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        facts = project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr + 1])
+        assert [arg.reg_name for arg in facts.input_args if isinstance(arg, SimRegArg)] == ["r0", "r1"]
+        assert not [arg for arg in facts.input_args if isinstance(arg, SimStackArg)]
+
     def _run_fauxware(self, arch, function_and_cc_list):
         binary_path = os.path.join(test_location, arch, "fauxware")
         fauxware = angr.Project(binary_path, auto_load_libs=False)
@@ -343,6 +452,36 @@ class TestFactCollector(unittest.TestCase):
     def test_caller_saved_regs_excluded_from_callee_restored_armel(self):
         """ARM: caller-saved regs (r0-r3, r12) must not appear in callee_restored_regs."""
         self._check_caller_saved_excluded("armel")
+
+    def test_function_graph_can_be_modified_during_callbacks(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        func = proj.kb.functions["main"]
+        callbacks = 0
+        get_backer = FactCollectorCallbacks.get_backer
+        callee_query = FactCollectorCallbacks.callee_query
+
+        def modify_graph():
+            # Another thread can modify the graph when it gets the GIL during a callback
+            nonlocal callbacks
+            callbacks += 1
+            func._graph.set_block_size(0x7000000, 16)
+
+        def modifying_get_backer(self, addr):
+            modify_graph()
+            return get_backer(self, addr)
+
+        def modifying_callee_query(self, addr, query):
+            modify_graph()
+            return callee_query(self, addr, query)
+
+        with (
+            mock.patch.object(FactCollectorCallbacks, "get_backer", modifying_get_backer),
+            mock.patch.object(FactCollectorCallbacks, "callee_query", modifying_callee_query),
+        ):
+            facts = proj.analyses[FactCollector].prep()(func)
+        assert callbacks > 0
+        assert facts.input_args
 
 
 if __name__ == "__main__":

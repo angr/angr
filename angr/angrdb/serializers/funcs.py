@@ -42,7 +42,7 @@ class FunctionManagerSerializer:
         session.flush()
         assert db_kb.id is not None
 
-        function_map = func_manager._function_map
+        function_map = func_manager.function_map
         if isinstance(function_map, SpillingFunctionDict):
             # Copy the serialized bytes of functions directly out of the LMDB backing store instead of deserializing
             # and re-serializing every function.
@@ -81,14 +81,13 @@ class FunctionManagerSerializer:
 
         db_funcs = session.query(DbFunction).filter_by(kb=db_kb)
 
-        # when every serialized CFG node record already carries a function_address (which is the case for all
-        # databases that angr dumps), on-demand node deserialization restores it, so there is no need to fill in
-        # CFGNode.function_address here; doing so would materialize every CFG node
+        # Looking up each block here would materialize the entire spilled CFG. Only older or incomplete
+        # records need the function manager to supply missing addresses.
         fill_cfg_model = cfg_model
-        if cfg_model is not None and cfg_model._node_function_addrs_complete is False:
+        if cfg_model is not None and cfg_model._node_function_addrs_complete:
             fill_cfg_model = None
 
-        function_map = funcs._function_map
+        function_map = funcs.function_map
         if (
             isinstance(function_map, SpillingFunctionDict)
             and function_map.rtdb is not None
@@ -97,10 +96,10 @@ class FunctionManagerSerializer:
         ):
             # Move the serialized function bytes directly into the LMDB backing store and register all functions as
             # spilled, instead of deserializing every function and thrashing the LRU cache.
-            FunctionManagerSerializer._load_spilled(db_funcs, funcs, function_map, kb._project, fill_cfg_model)
+            FunctionManagerSerializer._load_spilled(db_funcs, funcs, function_map, kb.project, fill_cfg_model)
         else:
             for db_func in db_funcs:
-                func = Function.parse(db_func.blob, function_manager=funcs, project=kb._project)
+                func = Function.parse(db_func.blob, function_manager=funcs, project=kb.project)
                 # Mark as dirty so SpillingFunctionDict will save it to LMDB upon eviction.
                 func.mark_dirty()
                 funcs[func.addr] = func
@@ -150,7 +149,7 @@ class FunctionManagerSerializer:
             block_addrs = FunctionParser.local_block_addrs_from_cmsg(cmsg)
             funcs.set_func_block_count(addr, len(block_addrs))
 
-            funcs._func_name_to_addrs[cmsg.name].add(addr)
+            funcs.function_name_changed(addr, None, cmsg.name)
 
             if cmsg.info:
                 info = json.loads(cmsg.info.decode("utf-8"))
@@ -167,7 +166,7 @@ class FunctionManagerSerializer:
     def _set_cfg_node_function_addresses(cfg_model, func_addr: int, block_addrs) -> None:
         for block_addr in block_addrs:
             node = cfg_model.get_any_node(block_addr)
-            if node is not None:
+            if node is not None and node.function_address is None:
                 node.function_address = func_addr
 
     @staticmethod

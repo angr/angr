@@ -996,7 +996,9 @@ class TestSSECompareResidualFolds:
         m = re.search(r"else if \((\w+) == v\d+ && 0\.0 > \1\)", text)
         assert m is not None, text
         x = m.group(1)
-        assert f"0.0 <= {x}" in text and f"!isnan({x})" in text, text
+        # the NaN test after `0.0 == x` is ruled out, and the sign test is one branch
+        assert f"if (0.0 == {x})" in text and f"if (0.0 > {x})" in text, text
+        assert "isnan(" not in text.split(f"if (0.0 == {x})")[1] and "goto" not in text, text
 
 
 class TestX87ConstantLiterals:
@@ -1283,13 +1285,17 @@ class TestStackLoadAcrossSpUpdate:
     """`push eax; test byte [esp+1], imm; lea esp, [esp+4]; jne`: the load is inlined into the jump condition past the
     sp update, and must keep the offset of the esp value it was computed from (entry - 3, not entry + 1)."""
 
-    @pytest.mark.parametrize(
-        "func_name,slot", [("int_test_lea", "a0"), ("int_test_lea_2blk", "a0"), ("fcomp_local_lea_2blk", "v0")]
-    )
+    @pytest.mark.parametrize("func_name,slot", [("int_test_lea", "a0"), ("int_test_lea_2blk", "a0")])
     def test_load_offset(self, func_name, slot):
         text = _decompile_asm_func("sp_lea_i386.o", func_name, cca=True)
         assert "[bp+0x1]" not in text, text
         assert f"if (*(char *)((void*)&{slot} + 1) & 65)" in text, text
+
+    def test_status_word_load_folds(self):
+        # fnstsw [esp]; ...; test byte [esp+1], 0x41 in the next block reads C0 | C3 of the stored status word
+        text = _decompile_asm_func("sp_lea_i386.o", "fcomp_local_lea_2blk", cca=True)
+        assert "[bp+0x1]" not in text, text
+        assert re.search(r"if \(a0 <= a1\)\s*return 2;\s*return 1;", text), text
 
 
 _FLOAT_BITS = r"__float_as_int\(\(float\)a0\)|\*\(unsigned int \*\)&v\d+"
@@ -1428,7 +1434,7 @@ class TestSSEM128Intrinsics:
 def test_sse_phi_insert_narrowing():
     text = _decompile_asm_func("sse_phi_insert_i386.o", "lane_cmp_phi")
     assert "CmpEQV" not in text and "_INSERT" not in text and "uint128_t" not in text, text
-    assert "a0 != 0.0" in text or "a0 == 0.0" in text, text
+    assert re.search(r"a0 [!=]= 0\.0|0\.0 [!=]= a0", text), text
     assert "a0 * a0" in text, text
 
 
@@ -1535,6 +1541,20 @@ def test_float_constant_that_looks_like_an_address_is_not_a_symbol_reference():
     text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x475150)
     assert "1.1754943508222875e-38f + 1.0f" in text, text
     assert "_rtld_global_ro" not in text, text
+
+
+def test_absolute_value_of_an_x87_long_double_is_fabsl():
+    # fldt ; fabs on both operands of a long double comparison
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x41A100)
+    assert "fabsl(" in text, text
+    assert "fabsf(" not in text, text
+
+
+def test_remainder_of_x87_long_doubles_is_fmodl():
+    # __fmodl_finite: fldt ; fldt ; fprem loop
+    text = _decompile_scoped(os.path.join(bin_location, "tests", "x86_64", "libm.so.6"), 0x412FE0)
+    assert "fmodl(" in text, text
+    assert "fmodf(" not in text, text
 
 
 if __name__ == "__main__":
@@ -1686,7 +1706,7 @@ class TestX87CallDelta:
         assert "1.0" in text
         # the value pop_arg consumes is its x87 stack argument
         text = _decompile_asm_func(_X87_CALL_DELTA_BIN, "caller_pop", cca=True)
-        assert re.search(r"pop_arg\(\*\(?\(double \*\)a0\)?\)", text), text
+        assert "caller_pop(double *a0)" in text and "pop_arg(*a0)" in text, text
 
     def test_extern_callee_inferred_from_caller(self):
         text = _decompile_asm_func(_X87_CALL_DELTA_BIN, "caller_extern")
@@ -1847,7 +1867,7 @@ class TestX87StackArgs:
 
     def test_in_place_return_is_used(self):
         text = self._text("caller_sin")
-        m = re.search(r"(\w+) = ci_sin\(\*", text)
+        m = re.search(r"(\w+) = ci_sin\(a0->field_0\);", text)
         assert m is not None, text
         assert f"{m.group(1)} + {m.group(1)};" in text, text
 
@@ -2029,6 +2049,36 @@ def _decompile_scoped(bin_path: str, addr: int) -> str:
     parsed = parse_codegen(serialize_codegen(dec.codegen), project=proj, kb=dec.kb, func=dec.func)
     assert parsed.text == dec.codegen.text
     return dec.codegen.text
+
+
+_AMD64_LIBM = os.path.join(bin_location, "tests", "x86_64", "libm.so.6")
+
+
+class TestX87LongDoubleClassification(unittest.TestCase):
+    """
+    fxam of a long double, tested in later blocks: the classification tests become isinf/isnan/signbit/x != 0.0, and
+    a long double comparison against 0.0 stays a comparison of the long double.
+    """
+
+    def test_ilogbl(self):
+        text = _decompile_scoped(_AMD64_LIBM, 0x416AA0)
+        assert "__fxam" not in text, text
+        assert "if (isinf(a0))" in text and "else if (a0 != 0.0)" in text, text
+
+    def test_powl_finite(self):
+        text = _decompile_scoped(_AMD64_LIBM, 0x415B50)
+        assert re.search(r"if \(signbit\(v\d+\)\)", text), text
+        assert re.search(r"if \(isinf\(v\d+\)\)", text), text
+        assert "__fxam" not in text.split("isinf(")[-1], text
+        # fabs of a long double
+        assert re.search(r"v\d+ = fabsl\(v\d+\);", text), text
+        assert "fabsf(" not in text, text
+
+    def test_scalbl_finite(self):
+        # and ah, 0x47; cmp ah, 7 is a negative infinity
+        text = _decompile_scoped(_AMD64_LIBM, 0x416000)
+        assert re.search(r"if \(isinf\((v\d+)\) && signbit\(\1\)\)", text), text
+        assert "== 0x700" not in text, text
 
 
 class TestFPRegisterBitPatterns(unittest.TestCase):

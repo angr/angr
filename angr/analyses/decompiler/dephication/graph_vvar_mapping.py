@@ -149,8 +149,10 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
 
         for phi_id in phi_ids:
             src_and_varids = sorted(phi_to_srcvarid[phi_id], key=lambda k: (k[0] is None, k[0], k[1]))
-            candidate_vvar_set: set[int] = set()
-            unresolved_neighbor_map: defaultdict[int, set[int]] = defaultdict(set)
+            # a candidate is (is_source, vvar ID): the phi destination may also be one of its own sources (a loop
+            # variable that one back edge leaves untouched), and the two roles need separate copies
+            candidate_vvar_set: set[tuple[bool, int]] = set()
+            unresolved_neighbor_map: defaultdict[tuple[bool, int], set[tuple[bool, int]]] = defaultdict(set)
 
             for i in range(-1, len(src_and_varids)):
                 for j in range(i + 1, len(src_and_varids)):
@@ -180,37 +182,38 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
                             if src1 is not None
                             else [v.varid for v in self._arg_vvars]
                         )
+                        cand1, cand2 = (i != -1, var1), (True, var2)
                         if intersection_1 and not intersection_2:
                             # case 1
-                            candidate_vvar_set.add(var1)
+                            candidate_vvar_set.add(cand1)
                         elif not intersection_1 and intersection_2:
                             # case 2
-                            candidate_vvar_set.add(var2)
+                            candidate_vvar_set.add(cand2)
                         elif intersection_1 and intersection_2:
                             # case 3
-                            candidate_vvar_set.add(var1)
-                            candidate_vvar_set.add(var2)
+                            candidate_vvar_set.add(cand1)
+                            candidate_vvar_set.add(cand2)
                         else:
                             # case 4
-                            unresolved_neighbor_map[var1].add(var2)
-                            unresolved_neighbor_map[var2].add(var1)
+                            unresolved_neighbor_map[cand1].add(cand2)
+                            unresolved_neighbor_map[cand2].add(cand1)
 
             # process unresolved_neighbor_map in a decreasing order of the number of neighbors
             while unresolved_neighbor_map:
-                varid, neighbors = max(unresolved_neighbor_map.items(), key=lambda x: (len(x[1]), x[0]))
-                del unresolved_neighbor_map[varid]
+                cand, neighbors = max(unresolved_neighbor_map.items(), key=lambda x: (len(x[1]), x[0][1], x[0][0]))
+                del unresolved_neighbor_map[cand]
 
-                candidate_vvar_set.add(varid)
+                candidate_vvar_set.add(cand)
 
                 for neighbor in neighbors:
                     if neighbor in unresolved_neighbor_map:
-                        unresolved_neighbor_map[neighbor].discard(varid)
+                        unresolved_neighbor_map[neighbor].discard(cand)
                         if not unresolved_neighbor_map[neighbor]:
                             del unresolved_neighbor_map[neighbor]
 
-            # insert copies of variables as needed
-            for varid in sorted(candidate_vvar_set):
-                insertion_type, new_vvar_ids = self._insert_vvar_copy(varid, {phi_id})
+            # insert copies of variables as needed; the destination goes first
+            for is_source, varid in sorted(candidate_vvar_set):
+                insertion_type, new_vvar_ids = self._insert_vvar_copy(varid, {phi_id}, is_source)
 
                 if insertion_type == 0:
                     for src, old_vvar_id, new_vvar_id in sorted(new_vvar_ids):
@@ -270,12 +273,14 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
 
         return mapping
 
-    def _insert_vvar_copy(self, varid: int, phi_varids: set[int]) -> tuple[int, set[tuple[tuple[int, int], int, int]]]:
+    def _insert_vvar_copy(
+        self, varid: int, phi_varids: set[int], is_source: bool
+    ) -> tuple[int, set[tuple[tuple[int, int], int, int]]]:
         new_vvar_info: set[tuple[tuple[int, int], int, int]] = set()
         new_vvar_id = self.vvar_id_start
         self.vvar_id_start += 1
 
-        if varid not in phi_varids:
+        if is_source:
             # it's one of the source vvars
 
             stmt_appended_locs: dict[tuple[int, int], VirtualVariable] = {}
@@ -346,7 +351,8 @@ class GraphDephicationVVarMapping(Analysis):  # pylint:disable=abstract-method
         # it's the phi assignment destination vvar
 
         for phi_varid in phi_varids:
-            phi_vvar = self._rd.varid_to_vvar[phi_varid]
+            phi_vvar = self._rd.get_vvar(phi_varid)
+            assert phi_vvar is not None
             (phidef_block_addr, phidef_block_idx), phidef_stmt_idx = self._vvar_defloc[phi_varid]
             the_block = self._blocks[(phidef_block_addr, phidef_block_idx)]
             ins_addr = the_block.addr

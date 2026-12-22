@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import suppress
+from heapq import heapify, heappop, heappush
 from typing import TYPE_CHECKING, Any
 
 import networkx
@@ -955,7 +956,8 @@ class SimpleSolver:
         #
         # Solving state
         #
-        self._equivalence = defaultdict(dict)
+        self._equivalence: dict[TypeVariable | TypeConstant, TypeVariable | TypeConstant] = {}
+        self._aliases: dict[TypeVariable | TypeConstant, list[tuple[int, TypeVariable | TypeConstant]]] | None = None
         for func_tv in list(self._constraints):
             if self._constraints[func_tv]:
                 self.processed_constraints_count += len(self._constraints[func_tv])
@@ -980,6 +982,8 @@ class SimpleSolver:
         for tv, tv_eq in self._equivalence.items():
             if tv not in self.solution and tv_eq in self.solution:
                 self.solution[tv] = self.solution[tv_eq]
+        # The sketches refer to this solver.
+        self._mirrored_node_groups_cache.clear()
 
     def get_tv_max_stack_size(self, tv: TypeVariable) -> int | None:
         """
@@ -1013,6 +1017,7 @@ class SimpleSolver:
         )
         self._constraints[func_tv] |= self._discover_equivalence(self._constraints[func_tv])
         new_constraints, replacements = self._handle_equivalence(self._constraints[func_tv])
+        self._aliases = None
         self._equivalence |= replacements
         for tv, opaque in opaque_sums.items():
             self._equivalence[tv] = replacements.get(opaque, opaque)
@@ -1902,26 +1907,32 @@ class SimpleSolver:
         A path can only return to nodes of the strongly connected component it is in, so the subtree below a node
         depends only on the node and the members of its component on the path, which is what is memoized.
         """
+        return self._unrolled_subtree_size(graph, root, frozenset((root,)), scc_ids, sorted_out_edges, {})
+
+    def _unrolled_subtree_size(
+        self,
+        graph: networkx.DiGraph[TypeVariable | DerivedTypeVariable],
+        node: TypeVariable | DerivedTypeVariable,
+        on_path: frozenset,
+        scc_ids: dict,
+        sorted_out_edges: dict,
+        memo: dict[tuple, int],
+    ) -> int:
+        key = node, on_path
+        if key in memo:
+            return memo[key]
         limit = self.SKETCH_UNROLL_LIMIT
-        memo: dict[tuple, int] = {}
-
-        def count(node, on_path: frozenset) -> int:
-            key = node, on_path
-            if key in memo:
-                return memo[key]
-            total = 0
-            for _, succ, _ in self._sorted_out_edges(graph, node, sorted_out_edges):
-                if succ in on_path:
-                    continue
-                succ_path = on_path | {succ} if scc_ids[succ] == scc_ids[node] else frozenset((succ,))
-                total += 1 + count(succ, succ_path)
-                if total > limit:
-                    total = limit + 1
-                    break
-            memo[key] = total
-            return total
-
-        return count(root, frozenset((root,)))
+        total = 0
+        for _, succ, _ in self._sorted_out_edges(graph, node, sorted_out_edges):
+            if succ in on_path:
+                continue
+            succ_path = on_path | {succ} if scc_ids[succ] == scc_ids[node] else frozenset((succ,))
+            total += 1 + self._unrolled_subtree_size(graph, succ, succ_path, scc_ids, sorted_out_edges, memo)
+            if total > limit:
+                total = limit + 1
+                break
+        memo[key] = total
+        return total
 
     def _build_shared_sketch(
         self,
@@ -2376,7 +2387,7 @@ class SimpleSolver:
         # load/store/field/offset structure, which only the consumed equivalence carried. bind the derived type
         # variable (with its base rewritten) to its replacement again.
         for old_tv, new_tv in replacements.items():
-            if isinstance(old_tv, DerivedTypeVariable) and isinstance(new_tv, TypeVariable):
+            if isinstance(old_tv, DerivedTypeVariable) and isinstance(new_tv, (TypeVariable, TypeConstant)):
                 new_base = replacements.get(old_tv.type_var, old_tv.type_var)
                 if not isinstance(new_base, TypeVariable):
                     continue
@@ -2543,11 +2554,14 @@ class SimpleSolver:
         if eq_constraints:
             degraded_constraints, eq_replacements = self._handle_equivalence(degraded_constraints | eq_constraints)
             self._equivalence |= eq_replacements
+            self._aliases = None
 
         # filter them
         degraded_constraints = self._filter_constraints(degraded_constraints)
 
-        self._equivalence |= replacements
+        if replacements:
+            self._equivalence |= replacements
+            self._aliases = None
         return degraded_constraints
 
     @staticmethod
@@ -2972,8 +2986,14 @@ class SimpleSolver:
         lattice.
         """
         if isinstance(t1, Array) and isinstance(t2, Array):
-            if t1.count != t2.count or t1.element is None or t2.element is None:
+            if t1.element is None or t2.element is None:
                 return None
+            if t1.count != t2.count:
+                same_size = SimpleSolver._array_size(t1)
+                if same_size is None or same_size != SimpleSolver._array_size(t2):
+                    return None
+                # Both arrays cover the same bytes, so we keep the array with the wider elements
+                return t1 if t1.element.size > t2.element.size else t2
             element = op(t1.element, t2.element)
             return unit if element == unit else Array(element, count=t1.count)
         if isinstance(t2, Array):
@@ -3077,11 +3097,42 @@ class SimpleSolver:
 
         for typevar in tvs:
             self._solution_cache = {}
-            self._determine(typevar, sketches[typevar], equivalence_classes, solution, nodes=nodes)
+            # Recursive placeholder fixups only need to visit results from this sketch. A freshly
+            # allocated placeholder cannot already occur in solutions from an earlier traversal.
+            current = {}
+            self._determine(typevar, sketches[typevar], equivalence_classes, current, nodes=nodes)
+            solution.update(current)
 
-        for v, eq in self._equivalence.items():
-            if v not in solution and eq in solution:
-                solution[v] = solution[eq]
+        self._propagate_equivalences(solution)
+
+    def _propagate_equivalences(self, solution: dict) -> None:
+        # Most calls solve a small, independent constraint subset. Avoid scanning every alias in
+        # the function for each subset. The final solution is usually large enough to scan directly.
+        if not solution:
+            return
+        if len(solution) >= len(self._equivalence):
+            for tv, representative in self._equivalence.items():
+                if tv not in solution and representative in solution:
+                    solution[tv] = solution[representative]
+            return
+
+        if self._aliases is None:
+            self._aliases = defaultdict(list)
+            for i, (tv, representative) in enumerate(self._equivalence.items()):
+                self._aliases[representative].append((i, tv))
+
+        # Preserve the original single pass in insertion order, including chains. A newly solved
+        # variable only supplies aliases that occur later in the pass.
+        pending = [item for tv in solution for item in self._aliases.get(tv, ())]
+        heapify(pending)
+        while pending:
+            i, tv = heappop(pending)
+            if tv in solution:
+                continue
+            solution[tv] = solution[self._equivalence[tv]]
+            for item in self._aliases.get(tv, ()):
+                if item[0] > i:
+                    heappush(pending, item)
 
     def _determine(
         self,
@@ -3362,7 +3413,8 @@ class SimpleSolver:
                 for node in nodes:
                     solution[node.typevar] = result
 
-        if not path_and_successors or result in {Top_, None}:
+        # A set membership test hashes the entire reachable structure of a resolved pointer.
+        if not path_and_successors or result is None or isinstance(result, TopType):
             # this is probably a primitive variable
             lower_bound = Bottom_
             upper_bound = Top_
@@ -3525,6 +3577,15 @@ class SimpleSolver:
     def _is_scalar(tc: TypeConstant) -> bool:
         # pointers are word-sized integers in the lattice but not array elements interchangeable with them
         return isinstance(tc, (Int, Float)) and not isinstance(tc, Pointer)
+
+    @staticmethod
+    def _array_size(tc: Array) -> int | None:
+        """
+        The size of an array of scalars in bytes. None for other elements or an unknown count.
+        """
+        if not SimpleSolver._is_scalar(tc.element) or not isinstance(tc.count, int):
+            return None
+        return tc.count * tc.element.size
 
     def _is_negative_offset(self, offset: int) -> bool:
         # offsets that wrapped around into the unsigned range are negative offsets in disguise

@@ -15,12 +15,14 @@ from angr import ailment, claripy
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Const,
     Convert,
     Extract,
     Load,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -66,17 +68,17 @@ class TestConditionProcessor(TestCase):
         cp = ConditionProcessor(arch, manager)
         byte = Load(0, _vvar(1, 64, 16), 1, arch.memory_endness, bits=8)
         amount = Convert(2, 8, 64, False, _vvar(3, 8, 24))
-        shifted = cp.claripy_ast_from_ail_condition(BinaryOp(4, "Shr", [byte, amount], False, bits=8))
+        shifted = cp.claripy_ast_from_ail_condition(BinaryOp(4, BinaryOpKind.Shr, [byte, amount], False, bits=8))
         assert shifted.size() == 8
-        cmp = BinaryOp(5, "CmpEQ", [_vvar(6, 32, 16), _vvar(7, 64, 24)], False, bits=1)
+        cmp = BinaryOp(5, BinaryOpKind.CmpEQ, [_vvar(6, 32, 16), _vvar(7, 64, 24)], False, bits=1)
         assert cp.claripy_ast_from_ail_condition(cmp) is not None
 
     def test_float_constant_operand_is_converted(self):
         # a float-valued Const must go through the bit-pattern conversion instead of being handed to claripy as-is
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for op in ("Add", "Mul"):
-            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64, floating_point=True)
+        for op in (BinaryOpKind.AddF, BinaryOpKind.MulF):
+            expr = BinaryOp(0, op, [_vvar(1, 64, 16), Const(2, 1.0, 64)], False, bits=64)
             ast = cp.claripy_ast_from_ail_condition(expr)
             assert isinstance(ast, claripy.ast.BV) and ast.size() == 64
 
@@ -86,12 +88,31 @@ class TestConditionProcessor(TestCase):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x = _vvar(1, 80, 16)
-        cmp = BinaryOp(2, "CmpLE", [Const(3, 0.0, 64), x], False, bits=1, floating_point=True)
+        cmp = BinaryOp(2, BinaryOpKind.CmpLEF, [Const(3, 0.0, 64), x], False, bits=1)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
         assert back.likes(cmp), back
         # the integer comparison is still brought to one width
-        int_cmp = BinaryOp(4, "CmpLE", [Const(5, 0, 64), x], False, bits=1)
+        int_cmp = BinaryOp(4, BinaryOpKind.CmpLE, [Const(5, 0, 64), x], False, bits=1)
         assert cp.claripy_ast_from_ail_condition(int_cmp).op != "BoolS"
+
+    def test_long_double_comparison_with_a_long_double_constant_stays_as_written(self):
+        # fxam of a long double: x == 0.0 with an 80-bit float constant, which has no claripy bit pattern
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        cmp = BinaryOp(2, BinaryOpKind.CmpEQF, [_vvar(1, 80, 16), Const(3, 0.0, 80)], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
+        assert back.likes(cmp), back
+
+    def test_float_and_integer_zero_stay_apart(self):
+        # 0.0f and 0 have the same bit pattern, so each one must convert back to its own constant
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        f = BinaryOp(2, BinaryOpKind.CmpEQF, [_vvar(1, 32, 16), Const(3, 0.0, 32)], False, bits=1)
+        i = BinaryOp(5, BinaryOpKind.CmpLT, [_vvar(4, 32, 24), Const(6, 0, 32)], True, bits=1)
+        # the integer comparison first, so that the float constant would overwrite its mapping
+        cond = BinaryOp(7, BinaryOpKind.LogicalAnd, [i, f], False, bits=1)
+        back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cond))
+        assert str(back.operands[0].operands[1]) == "0<32>" and str(back.operands[1].operands[1]) == "0.0<32>", back
 
     def test_bitwise_op_on_one_bit_operands_round_trips(self):
         # a 1-bit operand of a bitwise op must stay a bit-vector; as a Bool, claripy coerces it into If(b, 1, 0),
@@ -100,9 +121,9 @@ class TestConditionProcessor(TestCase):
         cp = ConditionProcessor(arch, ailment.Manager())
         a = Convert(1, 32, 1, False, _vvar(2, 32, 16))
         b = Convert(3, 32, 1, False, _vvar(4, 32, 24))
-        for op in ("And", "Or", "Xor"):
+        for op in (BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.Xor):
             expr = BinaryOp(5, op, [a, b], False, bits=1)
-            cond = BinaryOp(6, "CmpNE", [expr, Const(7, 0, 1)], False, bits=1)
+            cond = BinaryOp(6, BinaryOpKind.CmpNE, [expr, Const(7, 0, 1)], False, bits=1)
             ast = cp.claripy_ast_from_ail_condition(cond)
             assert "If" not in repr(ast), ast
             assert cp.convert_claripy_bool_ast(ast) is not None
@@ -111,47 +132,80 @@ class TestConditionProcessor(TestCase):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
-        neg = UnaryOp(3, "Neg", x, bits=64, floating_point=True)
-        cmp = BinaryOp(4, "CmpLT", [y, neg], False, bits=1, floating_point=True)
+        neg = UnaryOp(3, UnaryOpKind.NegF, x, bits=64)
+        cmp = BinaryOp(4, BinaryOpKind.CmpLTF, [y, neg], False, bits=1)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
-        assert isinstance(back, BinaryOp) and back.op == "CmpLT" and back.floating_point, back
-        assert back.operands[1].likes(neg) and back.operands[1].floating_point, back
+        assert isinstance(back, BinaryOp) and back.op == BinaryOpKind.CmpLTF, back
+        assert back.operands[1].likes(neg), back
         # an integer negation stays an integer one
-        int_neg = UnaryOp(5, "Neg", y, bits=64)
+        int_neg = UnaryOp(5, UnaryOpKind.Neg, y, bits=64)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_neg))
-        assert isinstance(back, UnaryOp) and back.op == "Neg" and not back.floating_point, back
+        assert isinstance(back, UnaryOp) and back.op == UnaryOpKind.Neg, back
+
+    def test_float_comparisons_are_claripy_float_operations(self):
+        arch = archinfo.ArchAMD64()
+        cp = ConditionProcessor(arch, ailment.Manager())
+        x, y = _vvar(1, 64, 16), _vvar(2, 64, 24)
+        for op in (
+            BinaryOpKind.CmpEQF,
+            BinaryOpKind.CmpNEF,
+            BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEF,
+            BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGEF,
+        ):
+            for rhs in (y, Const(3, 1.5, 64), Const(None, 1.5, 64)):
+                cmp = BinaryOp(4, op, [x, rhs], False, bits=1)
+                ast = cp.claripy_ast_from_ail_condition(cmp)
+                assert "fp" in repr(ast), ast
+                back = cp.convert_claripy_bool_ast(ast)
+                assert back.likes(cmp), back
+        # the negation of an ordering is not the opposite ordering: both are false on a NaN
+        lt = cp.claripy_ast_from_ail_condition(BinaryOp(5, BinaryOpKind.CmpLTF, [x, y], False, bits=1))
+        ge = cp.claripy_ast_from_ail_condition(BinaryOp(6, BinaryOpKind.CmpGEF, [x, y], False, bits=1))
+        assert not claripy.is_true(claripy.Or(lt, ge))
+        assert claripy.is_false(claripy.And(lt, claripy.Not(lt)))
+        # x != x is the NaN test
+        nan = BinaryOp(7, BinaryOpKind.CmpNEF, [x, x], False, bits=1)
+        ast = cp.claripy_ast_from_ail_condition(nan)
+        assert not claripy.is_false(ast)
+        assert cp.convert_claripy_bool_ast(ast).likes(nan)
 
     def test_float_arithmetic_is_not_integer_arithmetic(self):
         # x < 3.0f * 0.5f: multiplying the bit patterns of the two constants as integers gives 0
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
         x = _vvar(1, 32, 16)
-        for op in ("Add", "Sub", "Mul", "Div"):
-            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32, floating_point=True)
-            cmp = BinaryOp(5, "CmpLT", [x, arith], False, bits=1, floating_point=True)
+        for op in (BinaryOpKind.AddF, BinaryOpKind.SubF, BinaryOpKind.MulF, BinaryOpKind.DivF):
+            arith = BinaryOp(4, op, [Const(2, 3.0, 32), Const(3, 0.5, 32)], False, bits=32)
+            cmp = BinaryOp(5, BinaryOpKind.CmpLTF, [x, arith], False, bits=1)
             back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(cmp))
             assert back.likes(cmp), back
         # integer arithmetic is still evaluated
-        int_sum = BinaryOp(8, "Add", [Const(6, 3, 32), Const(7, 5, 32)], False, bits=32)
+        int_sum = BinaryOp(8, BinaryOpKind.Add, [Const(6, 3, 32), Const(7, 5, 32)], False, bits=32)
         back = cp.convert_claripy_bool_ast(cp.claripy_ast_from_ail_condition(int_sum))
         assert isinstance(back, Const) and back.value == 8, back
 
     def test_signed_comparisons_map_to_signed_claripy_operations(self):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for ail_op, claripy_op in (("CmpLE", "SLE"), ("CmpLT", "SLT"), ("CmpGE", "SGE"), ("CmpGT", "SGT")):
+        for ail_op, claripy_op in (
+            (BinaryOpKind.CmpLE, "SLE"),
+            (BinaryOpKind.CmpLT, "SLT"),
+            (BinaryOpKind.CmpGE, "SGE"),
+            (BinaryOpKind.CmpGT, "SGT"),
+        ):
             cmp = BinaryOp(0, ail_op, [_vvar(1, 32, 16), _vvar(2, 32, 24)], True, bits=1)
-            assert cmp.verbose_op == ail_op + "s"
             assert cp.claripy_ast_from_ail_condition(cmp).op == claripy_op
 
     def test_stack_base_offset_operand_is_abstracted_instead_of_raising(self):
         # A comparison against a raw stack address -- (sp+0 == 0) in a 32-bit ARM ELF of a
-        # corpus sweep -- reached the op-handler lookup, which reads .verbose_op. A
+        # corpus sweep -- reached the op-handler lookup, which reads .op. A
         # StackBaseOffset has no operation, so the lookup raised AttributeError instead of
         # falling through to the catch-all, and the whole function decompiled to nothing.
         arch = archinfo.ArchARMEL()
         cp = ConditionProcessor(arch, ailment.Manager())
-        cmp = BinaryOp(0, "CmpEQ", [StackBaseOffset(1, 32, 0), Const(2, 0, 32)], False, bits=1)
+        cmp = BinaryOp(0, BinaryOpKind.CmpEQ, [StackBaseOffset(1, 32, 0), Const(2, 0, 32)], False, bits=1)
         assert cp.claripy_ast_from_ail_condition(cmp) is not None
         operand = cp.claripy_ast_from_ail_condition(StackBaseOffset(3, 32, -8))
         assert isinstance(operand, claripy.ast.BV)
@@ -160,22 +214,22 @@ class TestConditionProcessor(TestCase):
     def test_division_by_constant_zero_stays_opaque(self):
         arch = archinfo.ArchAMD64()
         cp = ConditionProcessor(arch, ailment.Manager())
-        for op in ("Div", "Mod"):
+        for op in (BinaryOpKind.Div, BinaryOpKind.Mod):
             for lhs in (Const(1, 7, 64), _vvar(2, 64, 16)):
                 expr = BinaryOp(3, op, [lhs, Const(4, 0, 64)], False, bits=64)
-                cmp = BinaryOp(5, "CmpEQ", [expr, Const(6, 1, 64)], False, bits=1)
+                cmp = BinaryOp(5, BinaryOpKind.CmpEQ, [expr, Const(6, 1, 64)], False, bits=1)
                 assert cp.claripy_ast_from_ail_condition(cmp) is not None
 
     @staticmethod
     def _nested_condition(cp: ConditionProcessor):
         a = cp.claripy_ast_from_ail_condition(
-            BinaryOp(0, "CmpEQ", [_vvar(1, 32, 16), Const(2, 0, 32)], False, bits=1), must_bool=True
+            BinaryOp(0, BinaryOpKind.CmpEQ, [_vvar(1, 32, 16), Const(2, 0, 32)], False, bits=1), must_bool=True
         )
         b = cp.claripy_ast_from_ail_condition(
-            BinaryOp(3, "CmpLT", [_vvar(4, 32, 24), Const(5, 10, 32)], True, bits=1), must_bool=True
+            BinaryOp(3, BinaryOpKind.CmpLT, [_vvar(4, 32, 24), Const(5, 10, 32)], True, bits=1), must_bool=True
         )
         c = cp.claripy_ast_from_ail_condition(
-            BinaryOp(6, "CmpNE", [_vvar(7, 64, 32), Const(8, 0, 64)], False, bits=1), must_bool=True
+            BinaryOp(6, BinaryOpKind.CmpNE, [_vvar(7, 64, 32), Const(8, 0, 64)], False, bits=1), must_bool=True
         )
         # !(a && b) fires the De Morgan rule at the root, whose new Not children then fold into negated comparisons
         return claripy.And(claripy.Not(claripy.And(a, b)), claripy.Or(c, claripy.Not(a)))
@@ -193,9 +247,9 @@ class TestConditionProcessor(TestCase):
         # where a rule fired (the single Not)
         assert node.call_count == 14
         assert full.call_count == 1
-        assert r.op == "LogicalAnd"
-        assert [o.op for o in r.operands] == ["LogicalOr", "LogicalOr"]
-        assert [o.op for o in r.operands[0].operands] == ["CmpNE", "CmpGE"]
+        assert r.op == BinaryOpKind.LogicalAnd
+        assert [o.op for o in r.operands] == [BinaryOpKind.LogicalOr, BinaryOpKind.LogicalOr]
+        assert [o.op for o in r.operands[0].operands] == [BinaryOpKind.CmpNE, BinaryOpKind.CmpGE]
 
         # same result as running a full peephole walk at every level
         ref_cp = ConditionProcessor(arch, ailment.Manager())
@@ -285,7 +339,7 @@ class TestConditionProcessor(TestCase):
         cp = ConditionProcessor(arch, ailment.Manager())
 
         def _cmp(idx, vvar_idx):
-            return BinaryOp(idx, "CmpEQ", [_vvar(vvar_idx, 64, 16), Const(idx + 1, 0, 64)], False, bits=1)
+            return BinaryOp(idx, BinaryOpKind.CmpEQ, [_vvar(vvar_idx, 64, 16), Const(idx + 1, 0, 64)], False, bits=1)
 
         head = Block(
             0x1000, 4, [ConditionalJump(0, _cmp(10, 1), Const(1, 0x1010, 64), Const(2, 0x1020, 64), ins_addr=0x1000)]

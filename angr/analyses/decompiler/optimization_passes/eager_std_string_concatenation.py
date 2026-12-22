@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from archinfo import Endness
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Load, VirtualVariable
 from angr.ailment.statement import WeakAssignment
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -202,7 +202,7 @@ class EagerStdStringConcatenationPass(OptimizationPass):
             and "src" in stmt.tags["type"]
             and isinstance(stmt.dst, VirtualVariable)
             and isinstance(stmt.src, BinaryOp)
-            and stmt.src.op == "Add"
+            and stmt.src.op == BinaryOpKind.Add
         ):
             dst_ty, src_ty = stmt.tags["type"]["dst"], stmt.tags["type"]["src"]
             if self._is_std_string_type(dst_ty) and self._is_std_string_type_or_charptr(src_ty):

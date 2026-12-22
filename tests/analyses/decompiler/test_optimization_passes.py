@@ -16,6 +16,7 @@ from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Load,
@@ -25,12 +26,15 @@ from angr.ailment.expression import (
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Store, WeakAssignment
+from angr.analyses.decompiler import DECOMPILATION_PRESETS, Decompiler
 from angr.analyses.decompiler.optimization_passes import (
     DetermineLoadSizes,
     FlipBooleanCmp,
     ITERegionConverter,
     ReturnDeduplicator,
 )
+from angr.analyses.decompiler.optimization_passes.expr_op_swapper import OpDescriptor, OuterWalker
+from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, SequenceNode
 from tests.common import bin_location
 
@@ -80,7 +84,11 @@ class TestFlipBooleanCmp(unittest.TestCase):
             statements=[
                 Assignment(0, r(0), c(0x123)),
                 ConditionalJump(
-                    1, BinaryOp(2, "CmpLE", [r(0), c(0x1000)], False), c(0x400023), c(0x400037), ins_addr=0x400001
+                    1,
+                    BinaryOp(2, BinaryOpKind.CmpLE, [r(0), c(0x1000)], False),
+                    c(0x400023),
+                    c(0x400037),
+                    ins_addr=0x400001,
                 ),
             ],
         )
@@ -149,7 +157,11 @@ class TestFlipBooleanCmp(unittest.TestCase):
             statements=[
                 Assignment(0, r(0), c(0x123)),
                 ConditionalJump(
-                    1, BinaryOp(2, "CmpLE", [r(0), c(0x1000)], False), c(0x400023), c(0x400037), ins_addr=0x400001
+                    1,
+                    BinaryOp(2, BinaryOpKind.CmpLE, [r(0), c(0x1000)], False),
+                    c(0x400023),
+                    c(0x400037),
+                    ins_addr=0x400001,
                 ),
             ],
         )
@@ -228,7 +240,7 @@ class TestDetermineLoadSizes(unittest.TestCase):
         proj, func = self._make_project_and_func()
         vvar = VirtualVariable(0, 0, 64, VirtualVariableCategory.REGISTER, oident=16)
         load = Load(1, Const(2, self.STRING_ADDR, 64), UNDETERMINED_SIZE, "Iend_LE")
-        addition = BinaryOp(3, "Add", [vvar, load], False)
+        addition = BinaryOp(3, BinaryOpKind.Add, [vvar, load], False)
         graph = networkx.DiGraph()
         graph.add_node(
             Block(self.STRING_ADDR, 1, statements=[WeakAssignment(0, vvar, addition, ins_addr=self.STRING_ADDR)])
@@ -283,10 +295,10 @@ class TestConditionalJumpWithNonConstTarget(unittest.TestCase):
         """
         index = VirtualVariable(0, 1, 32, VirtualVariableCategory.REGISTER, oident=12)
         fallthrough = VirtualVariable(1, 2, 32, VirtualVariableCategory.REGISTER, oident=68)
-        cond = BinaryOp(2, "CmpLE", [index, c(6)], False)
+        cond = BinaryOp(2, BinaryOpKind.CmpLE, [index, c(6)], False)
         table_entry = Load(
             3,
-            BinaryOp(4, "Add", [c(self.TABLE), BinaryOp(5, "Mul", [index, c(4)], False)], False),
+            BinaryOp(4, BinaryOpKind.Add, [c(self.TABLE), BinaryOp(5, BinaryOpKind.Mul, [index, c(4)], False)], False),
             4,
             "Iend_LE",
         )
@@ -326,6 +338,121 @@ class TestConditionalJumpWithNonConstTarget(unittest.TestCase):
 
     def test_return_deduplicator_skips_non_const_target(self):
         self._run_pass(ReturnDeduplicator)
+
+
+class _AddZeroToConstants(OptimizationPass):
+    """
+    Rewrite one `x = c` into `x = c + 0` in each block.
+    """
+
+    ARCHES = None
+    PLATFORMS = None
+    STAGE = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION
+    NAME = "Add zero to constants"
+
+    rewritten = 0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.analyze()
+
+    def _check(self):
+        return True, None
+
+    def _analyze(self, cache=None):
+        for block in list(self._graph):
+            for idx, stmt in enumerate(block.statements):
+                if isinstance(stmt, Assignment) and isinstance(stmt.src, Const) and stmt.src.is_int:
+                    zero = Const(self.manager.next_atom(), 0, stmt.src.bits)
+                    src = BinaryOp(
+                        self.manager.next_atom(), BinaryOpKind.Add, [stmt.src, zero], bits=stmt.src.bits, **stmt.tags
+                    )
+                    new_block = block.copy()
+                    new_block.statements[idx] = Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
+                    self._update_block(block, new_block)
+                    type(self).rewritten += 1
+                    break
+        if type(self).rewritten:
+            self.out_graph = self._graph
+
+
+class _RecordAdditions(OptimizationPass):
+    """
+    Record every assignment whose source is an addition.
+    """
+
+    ARCHES = None
+    PLATFORMS = None
+    STAGE = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION
+    NAME = "Record additions"
+
+    additions: list[str] = []
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.analyze()
+
+    def _check(self):
+        return True, None
+
+    def _analyze(self, cache=None):
+        for block in self._graph:
+            for stmt in block.statements:
+                if (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.src, BinaryOp)
+                    and stmt.src.op == BinaryOpKind.Add
+                    and isinstance(stmt.src.operands[0], Const)
+                ):
+                    type(self).additions.append(str(stmt))
+
+
+class TestBlocksAreSimplifiedAfterOptimizationPasses(unittest.TestCase):
+    """
+    Clinic simplifies the blocks that an optimization pass rewrote before it runs the next optimization pass.
+    """
+
+    def test_rewritten_blocks_are_simplified_before_the_next_pass(self):
+        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        passes = [
+            *DECOMPILATION_PRESETS["default"].get_optimization_passes(proj.arch, proj.simos.name),
+            _AddZeroToConstants,
+            _RecordAdditions,
+        ]
+        _AddZeroToConstants.rewritten = 0
+        _RecordAdditions.additions = []
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+            proj.kb.functions["authenticate"], cfg=cfg.model, optimization_passes=passes
+        )
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert _AddZeroToConstants.rewritten > 0
+        assert not _RecordAdditions.additions
+
+
+class TestExprOpSwapper(unittest.TestCase):
+    @staticmethod
+    def _swap(desc_signed: bool, cond_signed: bool) -> BinaryOp:
+        cond = BinaryOp(
+            1, BinaryOpKind.CmpGT, [Register(2, 0, 32), Const(3, 5, 32)], cond_signed, bits=1, ins_addr=0x400010
+        )
+        node = ConditionNode(0x400000, None, cond, None)
+        desc = {OpDescriptor(0x400000, 0, 0x400010, BinaryOpKind.CmpGT, desc_signed): BinaryOpKind.CmpLT}
+        OuterWalker(desc).walk(node)
+        return node.condition
+
+    def test_swaps_an_operation_of_the_described_signedness(self):
+        for signed in (False, True):
+            cond = self._swap(signed, signed)
+            assert cond.op == BinaryOpKind.CmpLT
+            assert cond.signed is signed
+            assert isinstance(cond.operands[0], Const)
+
+    def test_keeps_an_operation_of_the_other_signedness(self):
+        for signed in (False, True):
+            cond = self._swap(signed, not signed)
+            assert cond.op == BinaryOpKind.CmpGT
+            assert isinstance(cond.operands[1], Const)
 
 
 if __name__ == "__main__":

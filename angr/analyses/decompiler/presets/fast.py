@@ -9,6 +9,7 @@ from angr.analyses.decompiler.optimization_passes import (
     DeadblockRemover,
     DetermineLoadSizes,
     EagerStdStringConcatenationPass,
+    ExclusiveAccessLoopSimplifier,
     ExprOpSwapper,
     FlipBooleanCmp,
     Float128PairCoalescer,
@@ -47,6 +48,7 @@ from angr.analyses.decompiler.optimization_passes import (
     WinStackCanarySimplifier,
     X86GccGetPcSimplifier,
     X87FpremLoopSimplifier,
+    X87StatusWordSimplifier,
 )
 
 from .preset import DecompilationPreset
@@ -88,8 +90,10 @@ preset_fast = DecompilationPreset(
         InlinedMemsetSimplifierLate,
         InlinedStrcpySimplifierLate,
         InlinedWcscpySimplifierLate,
+        X87StatusWordSimplifier,
         InlinedStrlenSimplifier,
         X87FpremLoopSimplifier,
+        ExclusiveAccessLoopSimplifier,
         FpNegation,
         Float128PairCoalescer,
         KnownPatternOutliner,

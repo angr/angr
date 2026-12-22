@@ -44,6 +44,7 @@ from angr.errors import (
 )
 from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump  # pylint:disable=unused-import
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
+from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
@@ -224,6 +225,8 @@ class CFGBase(Analysis):
         if not self.project.is_hooked(ut_call_addr):
             self.project.hook(ut_call_addr, SIM_PROCEDURES["stubs"]["UnresolvableCallTarget"]())
         self._unresolvable_call_target_addr = ut_call_addr
+        # A dict of node addresses -> the jump targets that each node had before it took the jump tables of other blocks
+        self._own_jump_targets: dict[int, set[int]] = {}
 
         # partially and fully analyzed functions
         # this is implemented as a state machine: jobs (CFGJob instances) of each function are put into
@@ -386,6 +389,8 @@ class CFGBase(Analysis):
 
         # drop all propagation results that start with "cfg_intermediate"
         self.kb.propagations.discard_by_prefix("cfg_intermediate")
+        # drop the propagation results that ConstantResolver cached for functions that were never completed
+        self.kb.propagations.discard_by_prefix("FCP")
 
     def make_copy(self, copy_to):
         """
@@ -1301,6 +1306,9 @@ class CFGBase(Analysis):
         for n in graph.nodes():
             if n.is_simprocedure:
                 continue
+            if n.size == 0:
+                # An empty node does not cover any byte, so we do not treat it as an overlapping block
+                continue
             end_addr = n.addr + n.size
             key = (end_addr, n.callstack_key)
             # add the new item
@@ -1457,6 +1465,13 @@ class CFGBase(Analysis):
                         break
 
                 if self.tag == "CFGFast":
+                    # The new node takes `uses_x87_stack` of the node that we split. When the x87 instructions of the
+                    # node are all after the split point, the new node is marked True although it does not use the
+                    # x87 register stack. Most of these nodes are alignment padding that was lifted together with the
+                    # block after it, and each of them becomes a single-block function that is marked True.
+                    # We do not lift the new node again to get the exact flag. A True flag only makes X87StackModel
+                    # lift the blocks of the function, which gives the same scan result, and lifting each new node
+                    # here would cost more than lifting these few small functions later.
                     new_node = CFGNode(
                         n.addr,
                         new_size,
@@ -1465,6 +1480,7 @@ class CFGBase(Analysis):
                         block_id=n.block_id,
                         instruction_addrs=instruction_addrs,
                         thumb=n.thumb,
+                        uses_x87_stack=n.uses_x87_stack,
                     )
                 elif self.tag == "CFGEmulated":
                     new_node = CFGENode(
@@ -1548,28 +1564,215 @@ class CFGBase(Analysis):
                 # We gotta create a new one
                 l.error("normalize(): Please report it to Fish.")
 
-        # update the jump tables dict and the indirect jumps dict
-        if smallest_node.addr not in self.model.jump_tables:
-            for n in other_nodes:
-                if n.addr in self.model.jump_tables:
-                    self.model.jump_tables[n.addr].addr = smallest_node.addr
-                    self.model.jump_tables[smallest_node.addr] = self.model.jump_tables[n.addr]
-                    break
-        if smallest_node.addr not in self.indirect_jumps:
-            for n in other_nodes:
-                if n.addr in self.indirect_jumps:
-                    self.indirect_jumps[n.addr].addr = smallest_node.addr
-                    self.indirect_jumps[smallest_node.addr] = self.indirect_jumps[n.addr]
-                    break
-        # deal with duplicated entries in self.jump_tables and self.indirect_jumps
-        if smallest_node.addr in self.model.jump_tables:
-            for n in other_nodes:
-                if n.addr in self.model.jump_tables:
-                    del self.model.jump_tables[n.addr]
-        if smallest_node.addr in self.indirect_jumps:
-            for n in other_nodes:
-                if n.addr in self.indirect_jumps:
-                    del self.indirect_jumps[n.addr]
+        self._normalize_jump_tables(smallest_node.addr, [n.addr for n in other_nodes])
+
+    def _normalize_jump_tables(self, smallest_addr, other_addrs: list) -> None:
+        """
+        Merge the jump tables and the indirect jumps of the blocks that end at the same jump into the remaining node.
+
+        We drop the targets of a padded block when a real block was resolved, because a padded block does not have
+        the predecessors that bound the jump.
+
+        We only merge jump tables. We move the records of indirect calls to the remaining node without merging them.
+
+        :param smallest_addr:   Address of the remaining node.
+        :param other_addrs:     Addresses of the other blocks that end at the same jump.
+        """
+        jump_tables = self.model.jump_tables
+        indirect_jumps = self.indirect_jumps
+        addrs = [smallest_addr, *other_addrs]
+
+        jumps: dict[int, IndirectJump] = {}
+        for addr in addrs:
+            jump = indirect_jumps.get(addr)
+            if jump is None:
+                jump = jump_tables.get(addr)
+            if jump is not None:
+                jumps[addr] = jump
+        if not jumps:
+            return
+        if any(jump.jumpkind != "Ijk_Boring" for jump in jumps.values()):
+            self._move_indirect_jump_records(smallest_addr, other_addrs)
+            return
+
+        # We do not count the unresolvable targets as targets of a jump
+        unresolvable = {self._unresolvable_jump_target_addr, self._unresolvable_call_target_addr}
+        targets = {addr: set(jump.resolved_targets) - unresolvable for addr, jump in jumps.items()}
+
+        padded = self._padded_jump_blocks(smallest_addr, other_addrs, jumps, targets)
+        real = [addr for addr in jumps if addr not in padded]
+        real_resolved = any(targets[addr] for addr in real)
+        if padded and real_resolved:
+            self._drop_padded_jump_targets(smallest_addr, targets, padded)
+            for addr in padded:
+                del jumps[addr]
+        # We keep the jump unresolved when a real block was not resolved. When only padded blocks were resolved, the
+        # remaining node takes the targets of the padded blocks.
+        unresolved = any(not targets[addr] for addr in real) if real_resolved else not any(targets.values())
+
+        merged: IndirectJump | None = None
+        merged_addr = smallest_addr
+        for addr, jump in jumps.items():
+            if merged is None or (not targets[merged_addr] and targets[addr]):
+                # We prefer a resolved jump to an unresolved jump
+                merged, merged_addr = jump, addr
+            elif targets[addr] and jump is not merged:
+                for table in jump.jumptables:
+                    if not any(
+                        table.addr == t.addr and table.entry_size == t.entry_size and table.entries == t.entries
+                        for t in merged.jumptables
+                    ):
+                        merged.jumptables.append(table)
+        assert merged is not None
+
+        # The remaining node keeps its own targets. From the other blocks, the remaining node only takes the targets
+        # that it jumps to.
+        kept = targets[smallest_addr] if smallest_addr in jumps else set()
+        kept &= self._own_jump_targets.get(smallest_addr, kept)
+        for addr in other_addrs:
+            self._own_jump_targets.pop(addr, None)
+        self._own_jump_targets[smallest_addr] = kept
+        taken = set().union(*(targets[addr] for addr in jumps)) - kept
+        node = self.model.get_any_node(smallest_addr)
+        if node is not None:
+            taken &= {
+                successor.addr
+                for _, successor, data in self.graph.out_edges(node, data=True)
+                if data.get("jumpkind") == "Ijk_Boring"
+            }
+        resolved_targets = kept | taken
+        if isinstance(merged.resolved_targets, set):
+            merged.resolved_targets = resolved_targets
+        else:
+            merged.resolved_targets = [t for t in merged.resolved_targets if t in resolved_targets] + sorted(
+                resolved_targets.difference(merged.resolved_targets)
+            )
+
+        in_jump_tables = any(addr in jump_tables for addr in jumps)
+        in_indirect_jumps = any(addr in indirect_jumps for addr in jumps)
+        for addr in other_addrs:
+            jump_tables.pop(addr, None)
+            indirect_jumps.pop(addr, None)
+            self.kb.unresolved_indirect_jumps.discard(addr)
+        merged.addr = smallest_addr
+        if in_jump_tables:
+            jump_tables[smallest_addr] = merged
+        if in_indirect_jumps:
+            indirect_jumps[smallest_addr] = merged
+
+        if unresolved or not resolved_targets:
+            self.kb.unresolved_indirect_jumps.add(smallest_addr)
+        else:
+            self.kb.unresolved_indirect_jumps.discard(smallest_addr)
+            self._remove_unresolvable_jump_edge(smallest_addr)
+
+    def _prune_taken_jump_targets(self) -> None:
+        """
+        Remove the jump targets that a node took from other blocks and no longer jumps to.
+        """
+        for addr, kept in self._own_jump_targets.items():
+            jump = self.indirect_jumps.get(addr)
+            if jump is None:
+                jump = self.model.jump_tables.get(addr)
+            node = self.model.get_any_node(addr)
+            if jump is None or node is None:
+                continue
+            successors = {
+                successor.addr
+                for _, successor, data in self.graph.out_edges(node, data=True)
+                if data.get("jumpkind") == "Ijk_Boring"
+            }
+            gone = {t for t in jump.resolved_targets if t not in kept and t not in successors}
+            if not gone:
+                continue
+            if isinstance(jump.resolved_targets, set):
+                jump.resolved_targets -= gone
+            else:
+                jump.resolved_targets = [t for t in jump.resolved_targets if t not in gone]
+
+    def _move_indirect_jump_records(self, smallest_addr, other_addrs: list) -> None:
+        """
+        Move the jump table and the indirect jump of the first block that has them to the remaining node.
+        """
+        for records in (self.model.jump_tables, self.indirect_jumps):
+            if smallest_addr not in records:
+                for addr in other_addrs:
+                    if addr in records:
+                        records[addr].addr = smallest_addr
+                        records[smallest_addr] = records[addr]
+                        break
+            if smallest_addr in records:
+                for addr in other_addrs:
+                    records.pop(addr, None)
+
+    def _padded_jump_blocks(
+        self, smallest_addr: int, other_addrs: list, jumps: dict[int, IndirectJump], targets: dict[int, set[int]]
+    ) -> set[int]:
+        """
+        Find the padded blocks among the blocks that end at the same jump. A padded block is a block without
+        predecessors that only has no-op instructions in front of the next block.
+
+        :return: Addresses of the padded blocks.
+        """
+        if not self.project.arch.capstone_support:
+            return set()
+        if len({frozenset(t) for t in targets.values()}) <= 1:
+            # All blocks have the same targets
+            return set()
+
+        is_arm = is_arm_arch(self.project.arch)
+        sorted_addrs = sorted({smallest_addr, *other_addrs}, key=lambda a: a & ~1 if is_arm else a)
+        padded = set()
+        for addr, next_addr in zip(sorted_addrs, sorted_addrs[1:], strict=False):
+            jump = jumps.get(addr)
+            if jump is None or jump.jumpkind != "Ijk_Boring":
+                continue
+            node = self.model.get_any_node(addr)
+            if node is None or self.graph.in_degree(node) != 0:
+                continue
+            size = (next_addr & ~1) - (addr & ~1) if is_arm else next_addr - addr
+            try:
+                insns = self.project.factory.block(addr, size=size).capstone.insns
+            except (SimTranslationError, SimMemoryError, SimEngineError):
+                continue
+            if insns and all(self._is_noop_insn(insn) for insn in insns):
+                padded.add(addr)
+        return padded
+
+    def _drop_padded_jump_targets(self, smallest_addr: int, targets: dict[int, set[int]], padded: set[int]) -> None:
+        """
+        Remove the successors that the remaining node only has because of padded blocks.
+        """
+        node = self.model.get_any_node(smallest_addr)
+        if node is None:
+            return
+        real_targets: set[int] = set()
+        padded_targets: set[int] = set()
+        real_unresolved = False
+        for addr, block_targets in targets.items():
+            if addr in padded:
+                padded_targets.update(block_targets)
+            elif block_targets:
+                real_targets.update(block_targets)
+            else:
+                real_unresolved = True
+        if not real_unresolved:
+            padded_targets.add(self._unresolvable_jump_target_addr)
+        for _, successor, data in list(self.graph.out_edges(node, data=True)):
+            if (
+                data.get("jumpkind") == "Ijk_Boring"
+                and successor.addr in padded_targets
+                and successor.addr not in real_targets
+            ):
+                self.graph.remove_edge(node, successor)
+
+    def _remove_unresolvable_jump_edge(self, addr: int) -> None:
+        node = self.model.get_any_node(addr)
+        if node is None:
+            return
+        for successor in list(self.graph.successors(node)):
+            if successor.addr == self._unresolvable_jump_target_addr:
+                self.graph.remove_edge(node, successor)
 
     #
     # Job management
@@ -1726,7 +1929,14 @@ class CFGBase(Analysis):
                     if data.get("jumpkind", None) == "Ijk_Call"
                 ]
                 for callsite_node in callsite_nodes:
-                    for _, dst, data in list(self.graph.out_edges(callsite_node, data=True)):
+                    out_edges = list(self.graph.out_edges(callsite_node, data=True))
+                    if any(
+                        data.get("jumpkind", None) == "Ijk_Call" and not tmp_functions.is_func_nonreturning(dst.addr)
+                        for _, dst, data in out_edges
+                    ):
+                        # We keep the FakeRet edges of a call site with another callee that may return
+                        continue
+                    for _, dst, data in out_edges:
                         if data.get("jumpkind", None) == "Ijk_FakeRet":
                             self.graph.remove_edge(callsite_node, dst)
 
@@ -1797,6 +2007,7 @@ class CFGBase(Analysis):
                 kf_meta = tmp_functions.get_by_addr(func_addr, meta_only=True)
                 func.is_plt = kf_meta.is_plt
                 func.info = kf_meta.info.copy(func)
+                self._clear_function_x87_info(func)
                 if kf_meta.returning:
                     func.returning = True
             blockaddr_to_funcaddr[func_addr] = func_addr
@@ -1893,18 +2104,45 @@ class CFGBase(Analysis):
             to_remove |= self._remove_dummy_plt_stubs(self.kb.functions)
 
         # remove empty functions
-        for func_meta in self.kb.functions.values(meta_only=True):
-            if func_meta.startpoint is None:
-                to_remove.add(func_meta.addr)
+        for func in self.kb.functions.values():
+            if func.startpoint is None:
+                to_remove.add(func.addr)
                 continue
 
         for addr in to_remove:
             del self.kb.functions[addr]
 
         # Update CFGNode.function_address
+        tracks_x87 = "ftop" in self.project.arch.registers
+        x87_funcs: dict[int, bool] = {}
         for node in self._nodes.values():
             if node.addr in blockaddr_to_funcaddr:
-                node.function_address = blockaddr_to_funcaddr[node.addr]
+                func_addr = blockaddr_to_funcaddr[node.addr]
+                node.function_address = func_addr
+                if tracks_x87:
+                    x87_funcs[func_addr] = x87_funcs.get(func_addr, False) or node.uses_x87_stack is not False
+        for func_addr, uses_x87_stack in x87_funcs.items():
+            if self.kb.functions.contains_addr(func_addr):
+                self.kb.functions.get_by_addr(func_addr).info["uses_x87_stack"] = uses_x87_stack
+
+    @staticmethod
+    def _clear_function_x87_info(func: Function) -> None:
+        func.info.pop("uses_x87_stack", None)
+        func.info.pop("x87_ret_ftops", None)
+
+    def _function_add_x87_node(self, func_addr: int, cfg_node: CFGNode) -> None:
+        """
+        Update `uses_x87_stack` in the info of a function with a node of the function. It is True when a block of the
+        function reads or updates the x87 register stack, or when we do not know whether a block does.
+        """
+        if "ftop" not in self.project.arch.registers or not self.kb.functions.contains_addr(func_addr):
+            return
+        info = self.kb.functions.get_by_addr(func_addr).info
+        if cfg_node.uses_x87_stack is not False:
+            if info.get("uses_x87_stack") is not True:
+                info["uses_x87_stack"] = True
+        elif "uses_x87_stack" not in info:
+            info["uses_x87_stack"] = False
 
     def _remove_dummy_plt_stubs(self, functions):
         def _is_function_a_plt_stub(arch_, func):
@@ -2203,6 +2441,12 @@ class CFGBase(Analysis):
                 # Skip alignment blocks
                 if self._is_noop_block(self.project.arch, block):
                     continue
+                if (
+                    self.project.arch.capstone_support
+                    and block.capstone.insns
+                    and all(self._is_noop_insn(insn) for insn in block.capstone.insns)
+                ):
+                    continue
                 if block.vex_nostmt.jumpkind not in ("Ijk_Boring", "Ijk_InvalICache"):
                     continue
                 if all(isinstance(stmt, pyvex.stmt.IMark) for stmt in block.vex.statements):
@@ -2386,7 +2630,7 @@ class CFGBase(Analysis):
             if isinstance(addr, SootAddressDescriptor):
                 addr = addr.method
 
-            self.kb.functions._add_node(addr, node, syscall=is_syscall)
+            self.kb.functions.add_node(addr, node, syscall=is_syscall)
             f = self.kb.functions.function(addr=addr)
             assert f is not None
             f_addr = f.addr
@@ -2397,6 +2641,7 @@ class CFGBase(Analysis):
                 kf_meta = known_functions.get_by_addr(addr, meta_only=True)
                 f.is_plt = kf_meta.is_plt
                 f.info = kf_meta.info.copy(f)
+                self._clear_function_x87_info(f)
                 if kf_meta.returning:
                     f.returning = True
                     function_is_returning = True
@@ -2511,7 +2756,7 @@ class CFGBase(Analysis):
                     if minaddr is not None and maxaddr is not None:
                         # are there other function in between?
                         funcaddrs_in_between = list(
-                            known_functions._function_map.irange(minimum=minaddr + 1, maximum=maxaddr - 1)
+                            known_functions.function_map.irange(minimum=minaddr + 1, maximum=maxaddr - 1)
                         )
                         funcs_in_between = [known_functions.get_by_addr(a) for a in funcaddrs_in_between]
                         funcs_in_between = [func for func in funcs_in_between if not func.is_alignment]
@@ -2619,7 +2864,7 @@ class CFGBase(Analysis):
         if src_addr not in src_function.block_addrs_set:
             n = self.model.get_any_node(src_addr, force_fastpath=True)
             node = src_addr if n is None else self._to_snippet(n)
-            self.kb.functions._add_node(src_function.addr, node)
+            self.kb.functions.add_node(src_function.addr, node)
 
         if data is None:
             # it's a single node only
@@ -2630,7 +2875,7 @@ class CFGBase(Analysis):
         if jumpkind == "Ijk_Ret":
             n = self.model.get_any_node(src_addr, force_fastpath=True)
             from_node = src_addr if n is None else self._to_snippet(n)
-            self.kb.functions._add_return_from(src_function.addr, from_node, None)
+            self.kb.functions.add_return_from(src_function.addr, from_node, None)
 
         if dst_node_key is None:
             return
@@ -2688,7 +2933,7 @@ class CFGBase(Analysis):
                 else:
                     returning_snippet = self._to_snippet(cfg_node=n)
 
-            self.kb.functions._add_call_to(
+            self.kb.functions.add_call_to(
                 src_function.addr,
                 src_snippet,
                 dst_addr,
@@ -2700,7 +2945,7 @@ class CFGBase(Analysis):
             )
 
             if returning_snippet is not None:
-                self.kb.functions._add_fakeret_to(
+                self.kb.functions.add_fakeret_to(
                     src_function.addr, src_snippet, returning_snippet, confirmed=True, to_outside=return_to_outside
                 )
 
@@ -2729,7 +2974,7 @@ class CFGBase(Analysis):
                 if blockaddr_to_funcaddr.get(dst_addr) != dst_addr:
                     blockaddr_to_funcaddr.pop(dst_addr, None)
                 self._addr_to_funcaddr(dst_addr, blockaddr_to_funcaddr, known_functions)
-                self.kb.functions._add_outside_transition_to(
+                self.kb.functions.add_outside_transition_to(
                     src_function.addr, src_node, dst_node, to_function_addr=dst_addr
                 )
                 self._tail_calls.add(dst_addr)
@@ -2746,7 +2991,7 @@ class CFGBase(Analysis):
                 # yes it is
                 dst_function_addr = blockaddr_to_funcaddr.get(dst_addr, dst_addr)
 
-                self.kb.functions._add_outside_transition_to(
+                self.kb.functions.add_outside_transition_to(
                     src_function.addr,
                     src_node,
                     dst_node,
@@ -2764,7 +3009,7 @@ class CFGBase(Analysis):
                 if dst_addr not in blockaddr_to_funcaddr:
                     blockaddr_to_funcaddr[dst_addr] = src_funcaddr
 
-                self.kb.functions._add_transition_to(
+                self.kb.functions.add_transition_to(
                     src_function.addr,
                     src_node,
                     dst_node,
@@ -2817,7 +3062,7 @@ class CFGBase(Analysis):
             to_outside = target_funcaddr != src_funcaddr
 
             confirmed = called_function is None or called_function.returning is True
-            self.kb.functions._add_fakeret_to(
+            self.kb.functions.add_fakeret_to(
                 src_function.addr,
                 src_node,
                 dst_node,
@@ -3167,7 +3412,7 @@ class CFGBase(Analysis):
         all_targets = set()
         idx: int
         jump: IndirectJump
-        for idx, jump in enumerate(self._indirect_jumps_to_resolve):
+        for idx, jump in enumerate(sorted(self._indirect_jumps_to_resolve, key=lambda j: j.addr)):
             if self.should_abort:
                 break
             if self._low_priority:

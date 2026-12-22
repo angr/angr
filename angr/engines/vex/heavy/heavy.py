@@ -177,7 +177,7 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                 addr = new_ip
 
                 # clear the stage before creating the new IRSB
-                self.state.scratch.dirty_addrs.clear()
+                self.state.scratch.clear_dirty_addrs()
                 irsb = None
 
             except errors.SimError as ex:
@@ -242,16 +242,11 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
         self.state.scratch.ins_addr = ins_addr
 
         # Raise an exception if we're suddenly in self-modifying code
-        if (self.project is None or self.project.selfmodifying_code) and self.state.scratch.dirty_addrs:
-            instruction_len = stmt.len
-            if instruction_len == 0:
-                # We don't know how long this instruction is.
-                # Conservatively assume it is the maximum instruction
-                # length for the purpose of dirty checks.
-                instruction_len = self.project.arch.max_inst_bytes
-            for subaddr in range(instruction_len):
-                if subaddr + stmt.addr in self.state.scratch.dirty_addrs:
-                    raise errors.SimReliftException(self.state)
+        if self.project is None or self.project.selfmodifying_code:
+            # Conservatively check the maximum instruction length when the length is unknown.
+            instruction_len = stmt.len or self.state.arch.max_inst_bytes
+            if self.state.scratch.is_dirty(stmt.addr, instruction_len):
+                raise errors.SimReliftException(self.state)
 
         # HACK: mips64 may put an instruction which may fault in the delay slot of a branch likely instruction
         # if the branch is not taken, we must not execute that instruction if the condition fails (i.e. the current
@@ -369,6 +364,13 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
         if o.DO_CCALLS not in self.state.options:
             return symbol(ty, "ccall_ret")
         return super()._perform_vex_expr_CCall(func_name, ty, args, func=None)
+
+    def _handle_vex_defaultexit(self, expr, jumpkind):
+        if jumpkind == "Ijk_Sys_sysenter" and expr is not None:
+            # libVEX (x86 only) emits a bogus next of 0 and leaves the continuation to the client. sysenter always
+            # ends the block, so resume right after it, as the Unicorn engine does.
+            expr = pyvex.expr.Const(pyvex.const.U32(self.irsb.addr + self.irsb.size))
+        super()._handle_vex_defaultexit(expr, jumpkind)
 
     def _analyze_vex_defaultexit(self, expr):
         self.state.scratch.stmt_idx = DEFAULT_STATEMENT

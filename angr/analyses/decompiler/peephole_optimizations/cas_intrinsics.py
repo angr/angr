@@ -1,7 +1,7 @@
 # pylint:disable=arguments-differ,too-many-boolean-expressions
 from __future__ import annotations
 
-from angr.ailment import Const
+from angr.ailment import BinaryOpKind, Const
 from angr.ailment.expression import ITE, BinaryOp, Call, Expression, Load, Tmp
 from angr.ailment.statement import CAS, Assignment, ConditionalJump, Statement
 
@@ -79,7 +79,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
         if (
             isinstance(next_stmt, ConditionalJump)
             and isinstance(next_stmt.condition, BinaryOp)
-            and next_stmt.condition.op == "CasCmpNE"
+            and next_stmt.condition.op == BinaryOpKind.CasCmpNE
             and next_stmt.tags["ins_addr"] == cas_stmt.tags["ins_addr"]
         ):
             addr = cas_stmt.addr
@@ -98,7 +98,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
 
                 call_expr = None
                 if isinstance(cas_stmt.data_lo, BinaryOp):
-                    if cas_stmt.data_lo.op == "Add" and cas_stmt.data_lo.operands[0].likes(cas_stmt.expd_lo):
+                    if cas_stmt.data_lo.op == BinaryOpKind.Add and cas_stmt.data_lo.operands[0].likes(cas_stmt.expd_lo):
                         if isinstance(cas_stmt.data_lo.operands[1], Const) and cas_stmt.data_lo.operands[1].value == 1:
                             # lock inc
                             call_expr = Call(
@@ -118,7 +118,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
                                 ins_addr=cas_stmt.tags["ins_addr"],
                             )
                     elif (
-                        cas_stmt.data_lo.op == "Sub"
+                        cas_stmt.data_lo.op == BinaryOpKind.Sub
                         and cas_stmt.data_lo.operands[0].likes(cas_stmt.expd_lo)
                         and isinstance(cas_stmt.data_lo.operands[1], Const)
                         and cas_stmt.data_lo.operands[1].value == 1
@@ -185,7 +185,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
         if cas_stmt.old_lo is None or not isinstance(stmt, Assignment) or not isinstance(stmt.src, ITE):
             return False
         ite = stmt.src
-        if not (isinstance(ite.cond, BinaryOp) and ite.cond.op == "CmpEQ"):
+        if not (isinstance(ite.cond, BinaryOp) and ite.cond.op == BinaryOpKind.CmpEQ):
             return False
         expd, old = cas_stmt.expd_lo, cas_stmt.old_lo
         cond_op0, cond_op1 = ite.cond.operands

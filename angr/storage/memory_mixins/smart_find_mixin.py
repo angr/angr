@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr import claripy
+from angr import claripy, sim_options, storage
 from angr.errors import SimSegfaultException
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
 
@@ -24,29 +24,15 @@ class SmartFindMixin(MemoryMixin):
         char_size=1,
         **kwargs,
     ):
-        if endness is None:
-            endness = self.endness
-            if endness is None:
-                endness = "Iend_BE"
-
-        needle = data
-        char_num = self._calc_char_num(needle, char_size)
-
-        # chunk_size is the number of bytes to cache in memory for comparison
-        if chunk_size is None:
-            chunk_size = min(max_search, max(0x80, char_num))
-
         cases = []
         match_indices = []
         constraints = []
 
         try:
-            for i, (subaddr, element) in enumerate(
-                self._find_iter_items(
-                    addr, char_num, char_size, chunk_size, max_search, endness, condition, max_symbolic_bytes, **kwargs
-                )
+            for i, subaddr, element in self._find_iter_items(
+                addr, data, char_size, chunk_size, max_search, endness, condition, max_symbolic_bytes, **kwargs
             ):
-                comparison, concrete_comparison = self._find_compare(element, needle)
+                comparison, concrete_comparison = self._find_compare(element, data)
 
                 if concrete_comparison is False:
                     continue
@@ -65,10 +51,11 @@ class SmartFindMixin(MemoryMixin):
                     clauses = [c for c, _ in cases]
                     constraints.append(claripy.Or(*clauses) if clauses else claripy.BoolV(False))
         except SimSegfaultException:
-            if chunk_size > 1:
+            # The default chunk has more than one character exactly when max_search does.
+            if (max_search if chunk_size is None else chunk_size) > 1:
                 return self.find(
                     addr,
-                    needle,
+                    data,
                     max_search,
                     default=default,
                     endness=endness,
@@ -93,44 +80,96 @@ class SmartFindMixin(MemoryMixin):
             bytelen += char_size - (bytelen % char_size)
         return bytelen // char_size
 
+    def _find_concrete_params(self, addr, needle, read_size: int) -> tuple[int, bytes, int] | None:
+        """Return the address, pattern and page size for a search that can use direct concrete reads."""
+        # Direct reads must not bypass a custom memory model, inspection, or action recording.
+        if (
+            type(self) is not storage.DefaultMemory
+            or self.id != "mem"
+            or self.state.supports_inspect
+            or sim_options.AUTO_REFS in self.state.options
+            or sim_options.MEMORY_CHUNK_INDIVIDUAL_READS in self.state.options
+            or self.state.arch.byte_width != 8
+        ):
+            return None
+
+        limit = 1 << self.state.arch.bits
+        if type(addr) is claripy.ast.BV and addr.op == "BVV" and not addr.annotations:
+            limit = min(limit, 1 << len(addr))
+            addr = addr.concrete_value
+        if type(addr) is not int or addr < 0 or addr + read_size > limit:
+            return None
+        if type(needle) is claripy.ast.BV and needle.op == "BVV" and not needle.annotations and len(needle) % 8 == 0:
+            value = needle.concrete_value
+            if value is None:
+                return None
+            needle = value.to_bytes(len(needle) // 8, "big")
+        if type(needle) is not bytes or not needle:
+            return None
+        return addr, needle, self.page_size
+
     def _find_iter_items(
-        self, addr, char_num, char_size, chunk_size, max_search, endness, condition, max_symbolic_bytes, **kwargs
+        self, addr, needle, char_size, chunk_size, max_search, endness, condition, max_symbolic_bytes, **kwargs
     ):
-        """
-        generate comparison items by iterating through the string
-        able to handle wide characters
-        """
+        """Yield the character index, address and value of each potential match."""
+        if max_search <= 0:
+            return
+        if endness is None:
+            endness = self.endness if self.endness is not None else "Iend_BE"
+        char_num = self._calc_char_num(needle, char_size)
+        if chunk_size is None:
+            chunk_size = min(max_search, max(0x80, char_num))
+
+        chunk_bytes = chunk_size * char_size
+        load_size = chunk_bytes + char_num * char_size
+
+        concrete = None
+        if char_size == 1 and endness == "Iend_BE" and condition is None and not kwargs and chunk_size > 1:
+            # Account for the full final read, including any lookahead, before ruling out wraparound.
+            concrete = self._find_concrete_params(addr, needle, max_search + load_size - 1)
         if condition is None:
             condition = claripy.true()
-        chunk = None
-        chunk_progress = chunk_size
 
-        # iterate through the string by the unit of chars
-        for i in range(0, max_search, char_size):
-            subaddr = addr + i
-            if chunk_progress == chunk_size:
-                # need to prefetch a little bit more chars
-                chunk = self.load(
-                    subaddr,
-                    size=char_size * (chunk_size + char_num),
-                    endness=endness,
-                    condition=condition & self._find_condition(addr + i),
-                    **kwargs,
-                )
-                chunk_progress = 0
+        scanned = 0
+        for start in range(0, max_search, chunk_bytes):
+            if start < scanned:
+                continue
+            if concrete is not None:
+                base, pattern, page_size = concrete
+                chunk_addr = base + start
+                # Batch reads on this page only, unless the next chunk itself crosses a page.
+                page_left = page_size - chunk_addr % page_size
+                size = max(load_size, min(page_left, max_search - start + char_num))
+                data = self.concrete_load(chunk_addr, size)
+                # Only skip complete chunks, including their lookahead. A short
+                # read can end at a symbolic byte or an inaccessible page.
+                chunks = (len(data) - char_num) // chunk_size
+                if chunks > 0:
+                    scanned = min(max_search, start + chunks * chunk_size)
+                    match = bytes(data).find(pattern)
+                    if 0 <= match < scanned - start:
+                        index = start + match
+                        yield index, addr + index, claripy.BVV(pattern)
+                        return
+                    continue
 
-            chunk_idx = chunk_progress if endness == "Iend_BE" else chunk_size - 1 - chunk_progress
-            chunk_progress += 1
-            substr = chunk.get_bytes(chunk_idx * char_size, char_num * char_size)
+            chunk = self.load(  # pylint: disable=assignment-from-no-return
+                addr + start,
+                size=load_size,
+                endness=endness,
+                condition=condition & self._find_condition(addr + start),
+                **kwargs,
+            )
+            for j, offset in enumerate(range(start, min(start + chunk_bytes, max_search), char_size)):
+                chunk_idx = j if endness == "Iend_BE" else chunk_size - 1 - j
+                substr = chunk.get_bytes(chunk_idx * char_size, char_num * char_size)
 
-            # only check the first character or each symbolic character will be recorded many times
-            # FIXME: this actually keeps track of "max_symbolic_chars"
-            if self._find_are_bytes_symbolic(substr.get_bytes(0, char_size)) and max_symbolic_bytes is not None:
-                if max_symbolic_bytes:
+                # Count only the first character so overlapping windows do not consume the budget repeatedly.
+                if self._find_are_bytes_symbolic(substr.get_bytes(0, char_size)) and max_symbolic_bytes is not None:
+                    if not max_symbolic_bytes:
+                        return
                     max_symbolic_bytes -= 1
-                else:
-                    return
-            yield subaddr, substr
+                yield offset // char_size, addr + offset, substr
 
     def _find_are_bytes_symbolic(self, b):
         if not b.symbolic:

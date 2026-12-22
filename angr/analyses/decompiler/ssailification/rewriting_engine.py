@@ -12,6 +12,7 @@ from angr.ailment.expression import (
     ITE,
     Atom,
     BinaryOp,
+    BinaryOpKind,
     Call,
     ComboRegister,
     Const,
@@ -27,6 +28,7 @@ from angr.ailment.expression import (
     StackBaseOffset,
     Tmp,
     UnaryOp,
+    UnaryOpKind,
     VEXCCallExpression,
     VirtualVariable,
     VirtualVariableCategory,
@@ -482,7 +484,6 @@ class SimEngineSSARewriting(
                 ],
                 expr.signed,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 rounding_mode=expr.rounding_mode,
                 vector_count=expr.vector_count,
                 vector_size=expr.vector_size,
@@ -498,7 +499,6 @@ class SimEngineSSARewriting(
                 expr.op,
                 new_op,
                 bits=expr.bits,
-                floating_point=expr.floating_point,
                 **expr.tags,
             )
         return None
@@ -624,7 +624,7 @@ class SimEngineSSARewriting(
             self.def_to_udef.pop(expr, None)
 
         vvar = self._expr_to_vvar(expr, True)
-        refers = UnaryOp(expr.idx, "Reference", vvar, bits=expr.bits, **expr.tags)
+        refers = UnaryOp(expr.idx, UnaryOpKind.Reference, vvar, bits=expr.bits, **expr.tags)
         if expr in self.def_to_udef:
             refers.tags["extra_def"] = True
             self._extra_defs.append(vvar.varid)
@@ -633,7 +633,7 @@ class SimEngineSSARewriting(
 
         return BinaryOp(
             expr.idx,
-            "Add",
+            BinaryOpKind.Add,
             [refers, Const(self.ail_manager.next_atom(), expr.offset - vvar.stack_offset, refers.bits)],
         )
 
@@ -753,7 +753,7 @@ class SimEngineSSARewriting(
             if shift:
                 src = BinaryOp(
                     self.ail_manager.next_atom(),
-                    "Shr",
+                    BinaryOpKind.Shr,
                     [combo, Const(self.ail_manager.next_atom(), shift, 8)],
                     bits=combo.bits,
                     **orig_tags.tags,
@@ -863,7 +863,7 @@ class SimEngineSSARewriting(
             order = [vvar, remainder] if endness == archinfo.Endness.LE else [remainder, vvar]
             return BinaryOp(
                 self.ail_manager.next_atom(),
-                "Concat",
+                BinaryOpKind.Concat,
                 order,
                 bits=size * 8,
             )
@@ -915,7 +915,7 @@ class SimEngineSSARewriting(
             if base.bits < vvar.bits:
                 base = BinaryOp(
                     self.ail_manager.next_atom(),
-                    "Concat",
+                    BinaryOpKind.Concat,
                     [base, Const(self.ail_manager.next_atom(), 0, vvar.bits - base.bits, uninitialized=True)],
                     bits=vvar.bits,
                 )
@@ -1012,6 +1012,8 @@ class SimEngineSSARewriting(
     _handle_binop_ExpCmpNE = _unreachable
     _handle_binop_SarNV = _unreachable
     _handle_binop_ShrNV = _unreachable
+    _handle_binop_RolNV = _unreachable
+    _handle_binop_RorNV = _unreachable
     _handle_binop_ShlNV = _unreachable
     _handle_binop_CmpEQV = _unreachable
     _handle_binop_CmpNEV = _unreachable
@@ -1035,6 +1037,5 @@ class SimEngineSSARewriting(
     _handle_unop_Clz = _unreachable
     _handle_unop_Ctz = _unreachable
     _handle_unop_GetMSBs = _unreachable
-    _handle_unop_unpack = _unreachable
     _handle_unop_Sqrt = _unreachable
     _handle_unop_RSqrtEst = _unreachable

@@ -11,13 +11,12 @@
 //! only the IR-reading layer differs.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use crate::ailment::CachedHash;
 use crate::ailment::ail_expr::{
     AilExpression, CFGTarget, DirtyExpr, ExprHeader, ExprInner, RoundingModeOrExpr,
 };
@@ -26,8 +25,10 @@ use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, RoundingMode};
 use crate::ailment::manager::Manager;
+use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{TagExtra, TagKey, Tags};
 use crate::ailment::vex_ffi::{self, IRExpr, IRSB, JumpKind, LoadGCvt};
+use crate::ailment::vex_lift::{LiftOptions, LiftTarget};
 use crate::ailment::vexop::{self, SimOpInfo};
 
 const DEFAULT_STATEMENT: i64 = -2;
@@ -229,6 +230,13 @@ enum StmtKind<E> {
         msize: Option<i64>,
         tmp: Option<u32>,
         tmp_bits: u32,
+    },
+    /// A load-linked statement, or a store-conditional statement when `storedata` is set.
+    Llsc {
+        result: u32,
+        result_bits: u32,
+        addr: E,
+        storedata: Option<E>,
     },
     /// Unknown statement -> DirtyStatement(DirtyExpression(str(stmt))).
     Other {
@@ -649,7 +657,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         if matches!(op.label().as_str(), "Iop_Sqrt32Fx8" | "Iop_Sqrt64Fx4") {
             // AVX vsqrtps/vsqrtpd ymm: unary, no rounding-mode operand
             let x = self.convert_expr(arg)?;
-            return Ok(self.fp_unop("SqrtV", x, bits));
+            return Ok(self.fp_unop(AilUnaryOp::SqrtV, x, bits));
         }
         if op.label() == "Iop_TruncF64asF32" {
             // PPC stfs: the F64 narrowed to single precision, without a rounding-mode operand
@@ -703,38 +711,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let to_size = simop.to_size.unwrap_or(0);
             let signed = simop.is_signed();
             if simop.from_side.as_deref() == Some("HI") {
-                // Python arg eval order: inner first, then the BinaryOp's
-                // atom, then the shift-amount Const's atom.
                 let inner = self.convert_expr(arg)?;
-                let shifted = {
-                    let idx = self.next_atom();
-                    let shift_const = self.make_const(ConstValue::Int(to_size as i128), 8)?;
-                    new_binop(
-                        idx,
-                        "Shr".to_string(),
-                        inner,
-                        shift_const,
-                        false,
-                        false,
-                        None,
-                        None,
-                        None,
-                        None,
-                        self.tags(),
-                    )
-                };
-                let idx = self.next_atom();
-                return Ok(new_convert(
-                    idx,
-                    from_size,
-                    to_size,
-                    signed,
-                    shifted,
-                    ConvertType::TypeInt,
-                    ConvertType::TypeInt,
-                    None,
-                    self.tags(),
-                ));
+                return self.shifted_truncation(inner, to_size, from_size, to_size, signed);
             }
             if simop.from_side.as_deref() == Some("LO") {
                 // F128LOtoF64: the low half of the bit pattern, not a value conversion
@@ -780,10 +758,45 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             ));
         }
 
-        let mut name = op_name.unwrap();
-        if name == "Not" && op.label() != "Iop_Not1" {
-            name = "BitwiseNeg".to_string();
+        let name = op_name.unwrap();
+        if name == "unpack" {
+            // The suffix of Iop_V256toV128_1 and similar operations is the index of the extracted lane
+            let lane: u32 = op
+                .label()
+                .rsplit('_')
+                .next()
+                .and_then(|lane| lane.parse().ok())
+                .ok_or(ConvErr::Unsupported)?;
+            let inner = self.convert_expr(arg)?;
+            let from_size = inner.header.bits;
+            if lane == 0 {
+                let idx = self.next_atom();
+                return Ok(new_convert(
+                    idx,
+                    from_size,
+                    bits,
+                    false,
+                    inner,
+                    ConvertType::TypeInt,
+                    ConvertType::TypeInt,
+                    None,
+                    self.tags(),
+                ));
+            }
+            return self.shifted_truncation(inner, lane * bits, from_size, bits, false);
         }
+        let name = if simop.float {
+            float_op_name(&name).ok_or(ConvErr::Unsupported)?
+        } else {
+            name.as_str()
+        };
+        let ail_op = match name {
+            "Not" if op.label() != "Iop_Not1" => AilUnaryOp::BitwiseNeg,
+            // a generic name that the symbolic engine spells in lower case
+            "reverse" => AilUnaryOp::Reverse,
+            // a generic name that is not a unary AIL operator
+            name => name.parse().map_err(|_| ConvErr::Unsupported)?,
+        };
         // Python arg eval order: UnaryOp(next_atom(), name, convert(arg), bits=...).
         let idx = self.next_atom();
         let operand = self.convert_expr(arg)?;
@@ -791,11 +804,49 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         Ok(AilExpression {
             header: ExprHeader::new(idx, depth, bits, self.tags()),
             inner: ExprInner::UnaryOp {
-                op: name,
+                op: ail_op,
                 operand: Arc::new(operand),
-                floating_point: simop.float,
             },
         })
+    }
+
+    /// Build `Convert(from_size -> to_size, inner >> shift)`, which is the `to_size`-bit slice of `inner` that
+    /// starts at bit `shift`.
+    fn shifted_truncation(
+        &mut self,
+        inner: AilExpression,
+        shift: u32,
+        from_size: u32,
+        to_size: u32,
+        signed: bool,
+    ) -> Result<AilExpression, ConvErr> {
+        let idx = self.next_atom();
+        let shift_bits = if shift < 256 { 8 } else { 16 };
+        let shift_const = self.make_const(ConstValue::Int(shift as i128), shift_bits)?;
+        let shifted = new_binop(
+            idx,
+            AilBinaryOp::Shr,
+            inner,
+            shift_const,
+            false,
+            None,
+            None,
+            None,
+            None,
+            self.tags(),
+        );
+        let idx = self.next_atom();
+        Ok(new_convert(
+            idx,
+            from_size,
+            to_size,
+            signed,
+            shifted,
+            ConvertType::TypeInt,
+            ConvertType::TypeInt,
+            None,
+            self.tags(),
+        ))
     }
 
     // ---- Binop ---------------------------------------------------------
@@ -844,8 +895,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
         let minmax_num = match op.label().as_str() {
             // AArch64 fmaxnm/fminnm: IEEE maxNum/minNum, i.e. C fmax/fmin
-            "Iop_MaxNumF32" | "Iop_MaxNumF64" => Some("MaxF"),
-            "Iop_MinNumF32" | "Iop_MinNumF64" => Some("MinF"),
+            "Iop_MaxNumF32" | "Iop_MaxNumF64" => Some(AilBinaryOp::MaxF),
+            "Iop_MinNumF32" | "Iop_MinNumF64" => Some(AilBinaryOp::MinF),
             _ => None,
         };
         if let Some(ail_op) = minmax_num {
@@ -893,7 +944,6 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
 
         let mut signed = false;
-        let mut floating_point = false;
         let mut vector_count: Option<i64> = None;
         let mut vector_size: Option<i64> = None;
         if simop.vector_zero
@@ -912,9 +962,16 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             } else {
                 simop.is_signed()
             };
-            op_name = Some(format!("{}V", op_name.unwrap_or_default()));
             // lane-wise FP ops (CmpEQ64F0x2, CmpLT32Fx4, ...) keep their FP nature
-            floating_point = simop.float;
+            let lane_op = op_name.unwrap_or_default();
+            let lane_op = if simop.float {
+                float_op_name(&lane_op)
+                    .ok_or(ConvErr::Unsupported)?
+                    .to_string()
+            } else {
+                lane_op
+            };
+            op_name = Some(format!("{lane_op}V"));
             vector_count = simop.vector_count.map(|v| v as i64);
             vector_size = simop.vector_size.map(|v| v as i64);
         } else if matches!(
@@ -927,7 +984,6 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 | Some("Div")
                 | Some("DivMod")
                 | Some("Mod")
-                | Some("Mul")
                 | Some("Mull")
         ) && simop.is_signed()
         {
@@ -1023,11 +1079,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 new_binop(
                     idx,
-                    "Div".to_string(),
+                    AilBinaryOp::Div,
                     operands[0].clone(),
                     operands[1].clone(),
                     signed,
-                    false,
                     None,
                     Some(op1_size),
                     None,
@@ -1053,11 +1108,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 new_binop(
                     idx,
-                    "Mod".to_string(),
+                    AilBinaryOp::Mod,
                     operands[0].clone(),
                     operands[1].clone(),
                     signed,
-                    false,
                     None,
                     Some(op1_size),
                     None,
@@ -1082,10 +1136,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(new_binop(
                 idx,
-                "Concat".to_string(),
+                AilBinaryOp::Concat,
                 truncated_mod,
                 truncated_div,
-                false,
                 false,
                 None,
                 Some(bits),
@@ -1096,7 +1149,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
 
         // a conversion none of the branches above understood; never emit a nameless BinaryOp
-        let Some(op_name) = op_name else {
+        let Some(ail_op) = op_name.and_then(|name| name.parse::<AilBinaryOp>().ok()) else {
             return Err(ConvErr::Unsupported);
         };
         let idx = self.next_atom();
@@ -1104,11 +1157,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let lhs = operands.pop().unwrap();
         Ok(new_binop(
             idx,
-            op_name,
+            ail_op,
             lhs,
             rhs,
             signed,
-            floating_point,
             None,
             Some(bits),
             vector_count,
@@ -1121,7 +1173,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
     /// Emit Conv(N->128I, scalar_op) so Extract(Conv(N->128I, x), N@0) later recovers the scalar value.
     fn scalar_in_vector_op(
         &mut self,
-        scalar_op: &str,
+        scalar_op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         scalar_bits: u32,
@@ -1133,11 +1185,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let conv_idx = self.next_atom();
         let binop = new_binop(
             binop_idx,
-            scalar_op.to_string(),
+            scalar_op,
             lhs,
             rhs,
             false,
-            true,
             rm,
             Some(scalar_bits),
             None,
@@ -1235,6 +1286,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 return self.scalar_in_vector_op(scalar_op, lhs, rhs, scalar_bits, Some(rm));
             }
             // packed FP ops (Add64Fx2, Mul32Fx4, ...) are lane-wise: keep the "V" op name and the lane layout
+            let op_name = float_op_name(&op_name)
+                .ok_or(ConvErr::Unsupported)?
+                .to_string();
             let (op_name, vector_count, vector_size) =
                 if simop.vector_count.is_some() && simop.vector_size.is_some() {
                     (
@@ -1245,14 +1299,16 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 } else {
                     (op_name, None, None)
                 };
+            let Ok(ail_op) = op_name.parse::<AilBinaryOp>() else {
+                return Err(ConvErr::Unsupported);
+            };
             let idx = self.next_atom();
             return Ok(new_binop(
                 idx,
-                op_name,
+                ail_op,
                 lhs,
                 rhs,
-                true, // all floating-point operations are signed
-                true,
+                false, // floating-point operations have no signedness
                 Some(rm),
                 Some(bits),
                 vector_count,
@@ -1280,11 +1336,11 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         bits: u32,
     ) -> Result<Option<AilExpression>, ConvErr> {
         let unary = match label {
-            "Iop_SqrtF32" | "Iop_SqrtF64" | "Iop_SqrtF128" => Some("Sqrt"),
-            "Iop_Sqrt32Fx4" | "Iop_Sqrt64Fx2" => Some("SqrtV"),
-            "Iop_SinF64" => Some("Sin"),
-            "Iop_CosF64" => Some("Cos"),
-            "Iop_TanF64" => Some("Tan"),
+            "Iop_SqrtF32" | "Iop_SqrtF64" | "Iop_SqrtF128" => Some(AilUnaryOp::Sqrt),
+            "Iop_Sqrt32Fx4" | "Iop_Sqrt64Fx2" => Some(AilUnaryOp::SqrtV),
+            "Iop_SinF64" => Some(AilUnaryOp::Sin),
+            "Iop_CosF64" => Some(AilUnaryOp::Cos),
+            "Iop_TanF64" => Some(AilUnaryOp::Tan),
             _ => None,
         };
         if let Some(ail_op) = unary {
@@ -1305,10 +1361,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(Some(new_binop(
                 idx,
-                "Round".to_string(),
+                AilBinaryOp::Round,
                 rm,
                 x,
-                false,
                 false,
                 None,
                 Some(bits),
@@ -1320,9 +1375,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         if label == "Iop_2xm1F64" {
             // f2xm1: 2^x - 1
             let x = self.convert_expr(a2)?;
-            let exp2 = self.fp_unop("Exp2", x, bits);
+            let exp2 = self.fp_unop(AilUnaryOp::Exp2, x, bits);
             let one = self.make_const(ConstValue::Float(1.0), bits)?;
-            return Ok(Some(self.fp_binop("Sub", exp2, one, bits)));
+            return Ok(Some(self.fp_binop(AilBinaryOp::SubF, exp2, one, bits)));
         }
         if let Some((count, size)) = cmpun_vector_shape(label) {
             let lhs = self.convert_expr(a1)?;
@@ -1330,11 +1385,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             let idx = self.next_atom();
             return Ok(Some(new_binop(
                 idx,
-                "CmpUNV".to_string(),
+                AilBinaryOp::CmpUNV,
                 lhs,
                 rhs,
                 false,
-                true,
                 None,
                 Some(bits),
                 Some(count),
@@ -1354,9 +1408,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         bits: u32,
     ) -> Result<Option<AilExpression>, ConvErr> {
         let binary = match label {
-            "Iop_AtanF64" => Some("Atan2"),  // fpatan: atan2(ST1, ST0)
-            "Iop_PRemF64" => Some("PRem"),   // fprem: fmod(ST0, ST1)
-            "Iop_PRem1F64" => Some("PRem1"), // fprem1: remainder(ST0, ST1)
+            "Iop_AtanF64" => Some(AilBinaryOp::Atan2), // fpatan: atan2(ST1, ST0)
+            "Iop_PRemF64" => Some(AilBinaryOp::PRem),  // fprem: fmod(ST0, ST1)
+            "Iop_PRem1F64" => Some(AilBinaryOp::PRem1), // fprem1: remainder(ST0, ST1)
             _ => None,
         };
         if let Some(ail_op) = binary {
@@ -1381,7 +1435,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     Some(RoundingModeOrExpr::Mode(RoundingMode::RmTowardsZero)),
                     self.tags(),
                 );
-                Ok(Some(self.fp_binop("Scale", lhs, exp, bits)))
+                Ok(Some(self.fp_binop(AilBinaryOp::Scale, lhs, exp, bits)))
             }
             "Iop_Yl2xF64" | "Iop_Yl2xp1F64" => {
                 // fyl2x: ST1 * log2(ST0); fyl2xp1: ST1 * log2(ST0 + 1)
@@ -1389,10 +1443,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let mut x = self.convert_expr(b)?;
                 if label == "Iop_Yl2xp1F64" {
                     let one = self.make_const(ConstValue::Float(1.0), bits)?;
-                    x = self.fp_binop("Add", x, one, bits);
+                    x = self.fp_binop(AilBinaryOp::AddF, x, one, bits);
                 }
-                let log2 = self.fp_unop("Log2", x, bits);
-                Ok(Some(self.fp_binop("Mul", y, log2, bits)))
+                let log2 = self.fp_unop(AilUnaryOp::Log2, x, bits);
+                Ok(Some(self.fp_binop(AilBinaryOp::MulF, y, log2, bits)))
             }
             "Iop_PRemC3210F64" | "Iop_PRem1C3210F64" => {
                 // the C3/C2/C0 status bits of fprem/fprem1, in FPU status-word layout: an intrinsic
@@ -1419,22 +1473,21 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         }
     }
 
-    fn fp_unop(&mut self, op: &str, operand: AilExpression, bits: u32) -> AilExpression {
+    fn fp_unop(&mut self, op: AilUnaryOp, operand: AilExpression, bits: u32) -> AilExpression {
         let idx = self.next_atom();
         let depth = operand.header.depth + 1;
         AilExpression {
             header: ExprHeader::new(idx, depth, bits, self.tags()),
             inner: ExprInner::UnaryOp {
-                op: op.to_string(),
+                op,
                 operand: Arc::new(operand),
-                floating_point: true,
             },
         }
     }
 
     fn fp_binop(
         &mut self,
-        op: &str,
+        op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         bits: u32,
@@ -1442,11 +1495,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let idx = self.next_atom();
         new_binop(
             idx,
-            op.to_string(),
+            op,
             lhs,
             rhs,
-            true, // all floating-point operations are signed
-            true,
+            false, // floating-point operations have no signedness
             None,
             Some(bits),
             None,
@@ -1457,7 +1509,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 
     fn fp_binop_rm(
         &mut self,
-        op: &str,
+        op: AilBinaryOp,
         lhs: AilExpression,
         rhs: AilExpression,
         bits: u32,
@@ -1466,10 +1518,9 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let idx = self.next_atom();
         new_binop(
             idx,
-            op.to_string(),
+            op,
             lhs,
             rhs,
-            true,
             true,
             Some(rm),
             Some(bits),
@@ -1533,10 +1584,20 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         let a = self.convert_expr(&args[1])?;
         let b = self.convert_expr(&args[2])?;
         let c = self.convert_expr(&args[3])?;
-        let mul = self.fp_binop_rm("Mul", a, b, bits, rm.clone());
-        let mut e = self.fp_binop_rm(if sub { "Sub" } else { "Add" }, mul, c, bits, rm.clone());
+        let mul = self.fp_binop_rm(AilBinaryOp::MulF, a, b, bits, rm.clone());
+        let mut e = self.fp_binop_rm(
+            if sub {
+                AilBinaryOp::SubF
+            } else {
+                AilBinaryOp::AddF
+            },
+            mul,
+            c,
+            bits,
+            rm.clone(),
+        );
         if neg {
-            e = self.fp_unop("Neg", e, bits);
+            e = self.fp_unop(AilUnaryOp::NegF, e, bits);
         }
         if round32 {
             e = self.round_f64_to_f32(e, rm);
@@ -1918,6 +1979,52 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 }
                 Ok(false)
             }
+            StmtKind::Llsc {
+                result,
+                result_bits,
+                addr,
+                storedata,
+            } => {
+                // We convert each exclusive access into a dirty helper with a memory effect so that it stays in place.
+                // `__store_exclusive` returns 1 when the store succeeds, which is the VEX semantics.
+                let a = self.convert_expr(&addr)?;
+                let (callee, mfx, operands, msize) = match storedata {
+                    None => (
+                        "__load_exclusive",
+                        "Ifx_Read",
+                        vec![a.clone()],
+                        result_bits / 8,
+                    ),
+                    Some(d) => {
+                        let dt = self.convert_expr(&d)?;
+                        let size = dt.header.bits / 8;
+                        ("__store_exclusive", "Ifx_Write", vec![a.clone(), dt], size)
+                    }
+                };
+                let didx = self.next_atom();
+                let dirty_expr = AilExpression {
+                    header: ExprHeader::new(didx, 1, result_bits, self.tags()),
+                    inner: ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                        callee: callee.to_string(),
+                        operands,
+                        guard: None,
+                        mfx: Some(mfx.to_string()),
+                        maddr: Some(Arc::new(a)),
+                        msize: Some(msize as i64),
+                    })),
+                };
+                let tmp_var = self.make_tmp(result as i64, result_bits)?;
+                let idx = self.next_atom();
+                out.push(new_stmt(
+                    idx,
+                    self.tags(),
+                    StmtInner::Assignment {
+                        dst: Arc::new(tmp_var),
+                        src: Arc::new(dirty_expr),
+                    },
+                ));
+                Ok(false)
+            }
             StmtKind::Other { label } => {
                 let didx = self.next_atom();
                 let dirty_expr = new_dirty_expr(didx, label, 0, self.tags());
@@ -2077,7 +2184,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             original_size: self.reader.block_size(),
             statements: crate::ailment::stmt_list::StatementList::of(py_stmts.as_any())?.unbind(),
             idx: 0,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             defuse: std::sync::Mutex::new(None),
         })
     }
@@ -2171,28 +2278,26 @@ fn new_stmt(idx: i64, tags: Tags, inner: StmtInner) -> AilStatement {
 }
 
 /// `_new_binary_op`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
-#[allow(clippy::too_many_arguments)]
 /// The scalar AIL op name for a VEX scalar-in-vector ("F0x") generic name, if it is one we lower.
-fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<&'static str> {
+fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<AilBinaryOp> {
     match generic {
-        Some("Add") => Some("Add"),
-        Some("Sub") => Some("Sub"),
-        Some("Mul") => Some("Mul"),
-        Some("Div") => Some("Div"),
-        Some("Max") => Some("MaxF"),
-        Some("Min") => Some("MinF"),
+        Some("Add") => Some(AilBinaryOp::AddF),
+        Some("Sub") => Some(AilBinaryOp::SubF),
+        Some("Mul") => Some(AilBinaryOp::MulF),
+        Some("Div") => Some(AilBinaryOp::DivF),
+        Some("Max") => Some(AilBinaryOp::MaxF),
+        Some("Min") => Some(AilBinaryOp::MinF),
         _ => None,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_binop(
     idx: i64,
-    op: String,
+    op: AilBinaryOp,
     lhs: AilExpression,
     rhs: AilExpression,
     signed: bool,
-    floating_point: bool,
     rounding_mode: Option<RoundingModeOrExpr>,
     bits: Option<u32>,
     vector_count: Option<i64>,
@@ -2207,7 +2312,6 @@ fn new_binop(
             op,
             operands: [Arc::new(lhs), Arc::new(rhs)],
             signed,
-            floating_point,
             rounding_mode,
             vector_count,
             vector_size,
@@ -2216,7 +2320,7 @@ fn new_binop(
 }
 
 /// `_new_convert`: depth = operand + 1; header bits = to_bits.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_convert(
     idx: i64,
     from_bits: u32,
@@ -2243,7 +2347,7 @@ fn new_convert(
 }
 
 /// `new_convert` with a lane count for vector conversions (`Iop_F32toI32Sx4` etc.).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn new_convert_v(
     idx: i64,
     from_bits: u32,
@@ -2326,12 +2430,35 @@ fn new_dirty_expr_with_operands(
 }
 
 /// AIL op of a PPC `Iop_<Op>F64r32(rm, a, b)` (F64 arithmetic rounded to single precision).
-fn f64r32_op_name(label: &str) -> Option<&'static str> {
+/// The AIL op of a floating-point VEX op, by the op's generic name. Integer and floating-point
+/// operations are distinct AIL ops (`Add` / `AddF`); this lists every generic name a
+/// floating-point VEX op reaches the generic unop/binop/triop paths with.
+fn float_op_name(generic: &str) -> Option<&'static str> {
+    Some(match generic {
+        "Abs" => "AbsF",
+        "Add" => "AddF",
+        "CmpEQ" => "CmpEQF",
+        "CmpLE" => "CmpLEF",
+        "CmpLT" => "CmpLTF",
+        "Div" => "DivF",
+        "Max" => "MaxF",
+        "Min" => "MinF",
+        "Mul" => "MulF",
+        "Neg" => "NegF",
+        "RSqrtEst" => "RSqrtEstF",
+        "Round" => "RoundF",
+        "Sqrt" => "Sqrt",
+        "Sub" => "SubF",
+        _ => return None,
+    })
+}
+
+fn f64r32_op_name(label: &str) -> Option<AilBinaryOp> {
     Some(match label {
-        "Iop_AddF64r32" => "Add",
-        "Iop_SubF64r32" => "Sub",
-        "Iop_MulF64r32" => "Mul",
-        "Iop_DivF64r32" => "Div",
+        "Iop_AddF64r32" => AilBinaryOp::AddF,
+        "Iop_SubF64r32" => AilBinaryOp::SubF,
+        "Iop_MulF64r32" => AilBinaryOp::MulF,
+        "Iop_DivF64r32" => AilBinaryOp::DivF,
         _ => return None,
     })
 }
@@ -2376,7 +2503,7 @@ struct CReader {
     /// the reader drops -- no leak. The `Box` is required: `const_to_expr`
     /// hands out raw pointers into these allocations, which must stay stable
     /// when the `Vec` reallocates.
-    #[allow(clippy::vec_box)]
+    #[expect(clippy::vec_box)]
     dst_exprs: std::cell::RefCell<Vec<Box<IRExpr>>>,
 }
 
@@ -2586,6 +2713,19 @@ impl IrReader for CReader {
                         tmp_bits,
                     }
                 }
+                IST_LLSC => {
+                    let d = &ist.llsc;
+                    StmtKind::Llsc {
+                        result: d.result,
+                        result_bits: type_size_bits(self.tyenv_lookup(d.result)),
+                        addr: d.addr,
+                        storedata: if d.storedata.is_null() {
+                            None
+                        } else {
+                            Some(d.storedata)
+                        },
+                    }
+                }
                 IST_PUTI => {
                     let d = &*ist.puti.details;
                     let descr = &*d.descr;
@@ -2792,57 +2932,6 @@ fn const_bits(tag: u32) -> u32 {
 }
 
 // ===========================================================================
-// VexArch / VexArchInfo construction for the FFI lift.
-// ===========================================================================
-
-fn vex_arch_int(name: &str) -> Option<u32> {
-    Some(match name {
-        "VexArchX86" => 0x401,
-        "VexArchAMD64" => 0x402,
-        "VexArchARM" => 0x403,
-        "VexArchARM64" => 0x404,
-        "VexArchPPC32" => 0x405,
-        "VexArchPPC64" => 0x406,
-        "VexArchS390X" => 0x407,
-        "VexArchMIPS32" => 0x408,
-        "VexArchMIPS64" => 0x409,
-        "VexArchTILEGX" => 0x40A,
-        "VexArchRISCV64" => 0x40B,
-        _ => return None,
-    })
-}
-
-fn build_archinfo(arch: &Bound<'_, PyAny>) -> PyResult<vex_ffi::VexArchInfo> {
-    let vai = arch.getattr("vex_archinfo")?;
-    let geti =
-        |k: &str| -> PyResult<i64> { Ok(vai.get_item(k)?.extract::<Option<i64>>()?.unwrap_or(0)) };
-    Ok(vex_ffi::VexArchInfo {
-        hwcaps: geti("hwcaps")? as u32,
-        endness: geti("endness")? as std::ffi::c_int,
-        hwcache_info: vex_ffi::VexCacheInfo {
-            num_levels: 0,
-            num_caches: 0,
-            caches: std::ptr::null_mut(),
-            icaches_maintain_coherence: 1,
-        },
-        ppc_icache_line_sz_b: geti("ppc_icache_line_szB").unwrap_or(0) as std::ffi::c_int,
-        ppc_dcbz_sz_b: geti("ppc_dcbz_szB").unwrap_or(0) as u32,
-        ppc_scv_supported: geti("ppc_scv_supported").unwrap_or(0) as u8,
-        ppc_dcbzl_sz_b: geti("ppc_dcbzl_szB").unwrap_or(0) as u32,
-        arm64_d_min_line_lg2_sz_b: geti("arm64_dMinLine_lg2_szB").unwrap_or(0) as u32,
-        arm64_i_min_line_lg2_sz_b: geti("arm64_iMinLine_lg2_szB").unwrap_or(0) as u32,
-        arm64_cache_block_size: geti("arm64_cache_block_size").unwrap_or(0) as u8,
-        arm64_requires_fallback_llsc: geti("arm64_requires_fallback_LLSC").unwrap_or(0) as u8,
-        // cr0 == 0 means real mode to the x86 lifter, so a missing key must
-        // fall back to libVEX's protected-mode default, not to zero.
-        x86_cr0: match geti("x86_cr0") {
-            Ok(0) | Err(_) => 0xFFFF_FFFF,
-            Ok(v) => v as u32,
-        },
-    })
-}
-
-// ===========================================================================
 // VEXIRSBConverter (PyO3).
 // ===========================================================================
 
@@ -2891,7 +2980,7 @@ impl VEXIRSBConverter {
         load_from_ro_regions=false, const_prop=false, cross_insn_opt=true,
         max_inst=99, max_bytes=None, bytes_offset=0
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn convert_from_lift(
         py: Python<'_>,
         arch: Bound<'_, PyAny>,
@@ -2909,15 +2998,7 @@ impl VEXIRSBConverter {
         max_bytes: Option<u32>,
         bytes_offset: u32,
     ) -> PyResult<Block> {
-        vex_ffi::init_symbols(py);
-        let lift = vex_ffi::vex_lift_fn().ok_or_else(|| {
-            PyRuntimeError::new_err("libpyvex `vex_lift` symbol not found (is pyvex imported?)")
-        })?;
-
-        let vex_arch_name: String = arch.getattr("vex_arch")?.extract()?;
-        let guest = vex_arch_int(&vex_arch_name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported VexArch {vex_arch_name}")))?;
-        let archinfo = build_archinfo(&arch)?;
+        let target = LiftTarget::new(py, &arch)?;
 
         // Borrow ``data`` zero-copy via the buffer protocol (accepts bytes,
         // bytearray, memoryview -- cle backers are bytearrays). The buffer must
@@ -2928,84 +3009,22 @@ impl VEXIRSBConverter {
                 "data must be a contiguous bytes-like buffer",
             ));
         }
-        let data_ptr = buf.buf_ptr() as *const u8;
-        let data_len = buf.item_count();
-        if data_ptr.is_null() || data_len == 0 {
-            return Err(PyValueError::new_err("empty data buffer"));
-        }
-
-        // Mirror pyvex.lift defaults.
-        let mut opt_level = opt_level;
-        let mut allow_arch_optimizations = true;
-        if opt_level < 0 {
-            allow_arch_optimizations = false;
-            opt_level = 0;
-        }
-        let data_len_u32 = data_len.min(u32::MAX as usize) as u32;
-        let mut mb = max_bytes.unwrap_or(data_len_u32).min(data_len_u32);
-        if mb > 5000 {
-            mb = 5000;
-        }
-        let max_inst = max_inst.min(99);
-        let px_control: u32 = if cross_insn_opt { 0x702 } else { 0x705 };
-
-        if (bytes_offset as usize) >= data_len {
-            return Err(PyValueError::new_err("bytes_offset past end of data"));
-        }
-
-        // libVEX decoders may read the full length of an instruction that
-        // *starts* inside the [bytes_offset, bytes_offset + mb) window -- i.e.
-        // a few bytes past `mb`, and past the end of the caller's buffer when
-        // the window ends at (or near) it. pyvex guards its Python path by
-        // lifting from a copy padded with 8 NUL bytes; mirror that here, but
-        // only when the window actually ends within 8 bytes of the buffer end
-        // so the common case stays zero-copy.
-        let window_end = bytes_offset as usize + mb as usize;
-        // Held until the end of this function so `insn_start` stays valid.
-        let _padded: Option<Vec<u8>>;
-        let lift_base: *const u8 = if window_end + 8 <= data_len {
-            _padded = None;
-            data_ptr
-        } else {
-            let mut v = Vec::with_capacity(data_len + 8);
-            v.extend_from_slice(unsafe { std::slice::from_raw_parts(data_ptr, data_len) });
-            v.extend_from_slice(&[0u8; 8]);
-            let p = v.as_ptr();
-            _padded = Some(v);
-            p
+        let options = LiftOptions {
+            opt_level,
+            traceflags,
+            strict_block_end,
+            collect_data_refs,
+            load_from_ro_regions,
+            const_prop,
+            cross_insn_opt,
+            max_inst,
+            max_bytes,
+            bytes_offset,
         };
-        let insn_start = unsafe { lift_base.add(bytes_offset as usize) };
-
-        // SAFETY: GIL is held for the whole call; we read the result before any
-        // other lift can run. libVEX's `_lift_r`/arena stay valid until then.
-        let lift_r = unsafe {
-            lift(
-                guest,
-                archinfo,
-                insn_start,
-                addr,
-                max_inst,
-                mb,
-                opt_level,
-                traceflags,
-                if allow_arch_optimizations { 1 } else { 0 },
-                if strict_block_end { 1 } else { 0 },
-                if collect_data_refs { 1 } else { 0 },
-                if load_from_ro_regions { 1 } else { 0 },
-                if const_prop { 1 } else { 0 },
-                px_control,
-                bytes_offset,
-            )
-        };
-        if lift_r.is_null() {
-            return Err(PyRuntimeError::new_err("libvex: vex_lift returned NULL"));
-        }
-        let (irsb, size) = unsafe { ((*lift_r).irsb, (*lift_r).size as i64) };
-        if irsb.is_null() || size == 0 {
-            return Err(PyRuntimeError::new_err(
-                "libvex: could not decode any instructions",
-            ));
-        }
+        // SAFETY: `buf` stays alive until the end of this function and the GIL is held for the whole call.
+        let lifted =
+            unsafe { target.lift(addr, buf.buf_ptr() as *const u8, buf.item_count(), &options)? };
+        let (irsb, size) = (lifted.irsb, lifted.size);
 
         let reader = CReader {
             irsb,
@@ -3175,6 +3194,15 @@ impl<'py> IrReader for PyReader<'py> {
                     size_bytes,
                     endness: stmt.getattr("endness")?.extract()?,
                     guard: stmt.getattr("guard")?.unbind(),
+                }
+            }
+            "LLSC" => {
+                let result: u32 = stmt.getattr("result")?.extract()?;
+                StmtKind::Llsc {
+                    result,
+                    result_bits: self.tyenv.call_method1("sizeof", (result,))?.extract()?,
+                    addr: stmt.getattr("addr")?.unbind(),
+                    storedata: stmt.getattr("storedata")?.extract()?,
                 }
             }
             "CAS" => {

@@ -697,6 +697,15 @@ class TestCommonType(unittest.TestCase):
             assert common is expected, (lhs, rhs, common)
         assert CBinaryOp.compute_common_type("Mul", uint, sint) is uint
 
+    def test_floating_point_addition_is_not_pointer_arithmetic(self):
+        arch = archinfo.ArchX86()
+        ptr = SimTypePointer(SimTypeInt().with_arch(arch)).with_arch(arch)
+        sint = SimTypeInt().with_arch(arch)
+        for op in ("Add", "Sub"):
+            assert CBinaryOp.compute_common_type(op, ptr, sint) is ptr
+        for op in ("AddF", "SubF"):
+            assert not isinstance(CBinaryOp.compute_common_type(op, ptr, sint), SimTypePointer)
+
     def test_a_double_minus_an_integer_is_stored_as_a_double(self):
         # restore_fx subtracts an operand typed unsigned long long from the double g_acc and stores the difference
         # back; an integer type for the difference would write the store through *(unsigned long long *)&g_acc
@@ -835,6 +844,23 @@ class TestArrayReturnType(unittest.TestCase):
         m = re.search(r"HANDLE (\w+);  // \[bp-0x18\]", text)
         assert m is not None, text
         assert f"return {m.group(1)};" in text, text
+
+
+class TestLogicalChainCollapsing(unittest.TestCase):
+    def test_logical_operators_do_not_collapse(self):
+        # close_stdout: `if (a != 0 && (b == 0 || c != 9))`. The depth cutoff used to turn the condition into `...`;
+        # a chain of && and || is long, not deep, and only its operands collapse.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "dirname")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x402CB1)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions[0x402CB1], cfg=cfg.model, expr_collapse_depth=2
+        )
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert (
+            re.search(r"if \((close_stream\(stdout\)( != 0)?|\.\.\.) && \(\.\.\. \|\| \.\.\.\)\)", dec.codegen.text)
+            is not None
+        )
 
 
 class TestPointerStepInCommaExpression(unittest.TestCase):

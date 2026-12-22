@@ -13,7 +13,7 @@
 //! See ``angr/ailment/statement.py`` for the marker classes.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::prelude::*;
@@ -23,7 +23,7 @@ use crate::ailment::ail_expr::{AilExpression, CFGTarget, Expression};
 use crate::ailment::block::Block;
 use crate::ailment::enums::StatementKind;
 use crate::ailment::tags::{Tags, TagsView};
-use crate::ailment::{CachedHash, CmpMode, hash_of};
+use crate::ailment::{CmpMode, hash_of};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -35,7 +35,7 @@ pub struct StmtHeader {
     pub idx: i64,
     pub tags: Tags,
     #[serde(skip)]
-    pub cached_hash: CachedHash,
+    pub cached_hash: OnceLock<i64>,
     /// Runtime-only marker: true once a peephole-optimization pass has run this statement to
     /// fixpoint, letting later passes skip it. Never serialized, ignored by
     /// `Hash`/`PartialEq`/`likes`, and conservatively reset on clone (shared references -- the
@@ -48,7 +48,7 @@ impl Clone for StmtHeader {
         Self {
             idx: self.idx,
             tags: self.tags.clone(),
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             peephole_optimized: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -59,7 +59,7 @@ impl StmtHeader {
         Self {
             idx,
             tags,
-            cached_hash: CachedHash::new(),
+            cached_hash: OnceLock::new(),
             peephole_optimized: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -307,11 +307,11 @@ impl AilStatement {
     }
 
     pub fn cached_hash_or_compute(&self) -> i64 {
-        if let Some(h) = self.header.cached_hash.get() {
+        if let Some(&h) = self.header.cached_hash.get() {
             return h;
         }
         let h = hash_of(self);
-        self.header.cached_hash.set(h);
+        let _ = self.header.cached_hash.set(h);
         h
     }
 
@@ -677,8 +677,26 @@ impl AilStatement {
                     },
                 )
             }
-            // Label has no expression subtrees to walk, and the variable of a switch-case head
-            // is not rewritten.
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable,
+                cases,
+            } => {
+                let (c, r) = walk(switch_variable);
+                if !c {
+                    return (false, self.clone());
+                }
+                (
+                    true,
+                    AilStatement {
+                        header: self.header.clone(),
+                        inner: StmtInner::IncompleteSwitchCaseHeadStatement {
+                            switch_variable: r,
+                            cases: cases.clone(),
+                        },
+                    },
+                )
+            }
+            // Label and NoOp have no expression subtrees to walk.
             _ => (false, self.clone()),
         }
     }
@@ -910,42 +928,14 @@ impl AilStatement {
 }
 
 #[pyclass(name = "Statement", module = "angr.rustylib.ailment")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Statement {
     pub stmt: AilStatement,
-    /// Cached ``Py<int>``. See ``Expression::pykind``.
-    pykind: Py<pyo3::types::PyAny>,
-}
-
-impl Clone for Statement {
-    fn clone(&self) -> Self {
-        Python::attach(|py| Self {
-            stmt: self.stmt.clone(),
-            pykind: self.pykind.clone_ref(py),
-        })
-    }
-}
-
-/// See ``ail_expr::EXPR_PYKINDS`` for rationale.
-static STMT_PYKINDS: pyo3::sync::PyOnceLock<[Py<pyo3::types::PyAny>; 12]> =
-    pyo3::sync::PyOnceLock::new();
-
-fn stmt_pykind_for(py: Python<'_>, kind: StatementKind) -> Py<pyo3::types::PyAny> {
-    use pyo3::IntoPyObjectExt;
-    let arr = STMT_PYKINDS.get_or_init(py, || {
-        std::array::from_fn(|i| {
-            (i as u8)
-                .into_py_any(py)
-                .expect("u8 -> Py<int> cannot fail")
-        })
-    });
-    arr[kind as usize].clone_ref(py)
 }
 
 impl Statement {
     pub fn wrap(stmt: AilStatement) -> Self {
-        let pykind = Python::attach(|py| stmt_pykind_for(py, stmt.kind()));
-        Self { stmt, pykind }
+        Self { stmt }
     }
 }
 
@@ -953,14 +943,14 @@ impl Statement {
 impl Statement {
     fn set_tags(&mut self, value: Tags) -> PyResult<()> {
         self.stmt.header.tags = value;
-        self.stmt.header.cached_hash.clear();
+        self.stmt.header.cached_hash.take();
         Ok(())
     }
 
     fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::Jump { target, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *target = value;
                 Ok(())
             }
@@ -971,7 +961,7 @@ impl Statement {
     fn set_target_idx(&mut self, value: i64) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::Jump { target_idx, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *target_idx = value;
                 Ok(())
             }
@@ -984,7 +974,7 @@ impl Statement {
     fn set_condition(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::ConditionalJump { condition, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *condition = Arc::new(value);
                 Ok(())
             }
@@ -997,7 +987,7 @@ impl Statement {
     fn set_true_target(&mut self, value: Option<CFGTarget>) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::ConditionalJump { true_target, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *true_target = value;
                 Ok(())
             }
@@ -1010,7 +1000,7 @@ impl Statement {
     fn set_false_target(&mut self, value: Option<CFGTarget>) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::ConditionalJump { false_target, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *false_target = value;
                 Ok(())
             }
@@ -1025,7 +1015,7 @@ impl Statement {
             StmtInner::ConditionalJump {
                 true_target_idx, ..
             } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *true_target_idx = value;
                 Ok(())
             }
@@ -1040,7 +1030,7 @@ impl Statement {
             StmtInner::ConditionalJump {
                 false_target_idx, ..
             } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *false_target_idx = value;
                 Ok(())
             }
@@ -1053,7 +1043,7 @@ impl Statement {
     fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::SideEffectStatement { expr, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *expr = Arc::new(value);
                 Ok(())
             }
@@ -1064,7 +1054,7 @@ impl Statement {
     fn set_ret_exprs(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::Return { ret_exprs } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *ret_exprs = value;
                 Ok(())
             }
@@ -1077,7 +1067,7 @@ impl Statement {
     fn set_ret_expr(&mut self, value: Option<AilExpression>) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::SideEffectStatement { ret_expr, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *ret_expr = value.map(Arc::new);
                 Ok(())
             }
@@ -1088,7 +1078,7 @@ impl Statement {
     fn set_fp_ret_expr(&mut self, value: Option<AilExpression>) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::SideEffectStatement { fp_ret_expr, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *fp_ret_expr = value.map(Arc::new);
                 Ok(())
             }
@@ -1101,7 +1091,7 @@ impl Statement {
     fn set_dst(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::Assignment { dst, .. } | StmtInner::WeakAssignment { dst, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *dst = Arc::new(value);
                 Ok(())
             }
@@ -1112,7 +1102,7 @@ impl Statement {
     fn set_src(&mut self, value: AilExpression) -> PyResult<()> {
         match &mut self.stmt.inner {
             StmtInner::Assignment { src, .. } | StmtInner::WeakAssignment { src, .. } => {
-                self.stmt.header.cached_hash.clear();
+                self.stmt.header.cached_hash.take();
                 *src = Arc::new(value);
                 Ok(())
             }
@@ -1155,7 +1145,7 @@ impl Statement {
                 )));
             }
         }
-        self.stmt.header.cached_hash.clear();
+        self.stmt.header.cached_hash.take();
         Ok(())
     }
 
@@ -1224,7 +1214,6 @@ impl Statement {
 
     #[staticmethod]
     #[pyo3(signature = (idx, addr, data, size, endness, guard=None, **kwargs))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_store(
         idx: i64,
         addr: AilExpression,
@@ -1267,7 +1256,6 @@ impl Statement {
         idx, condition, true_target, false_target, *,
         true_target_idx=0, false_target_idx=0, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
     fn _new_conditional_jump(
         idx: i64,
         condition: AilExpression,
@@ -1330,7 +1318,7 @@ impl Statement {
     #[pyo3(signature = (
         idx, addr, data_lo, data_hi, expd_lo, expd_hi, old_lo, old_hi, endness, **kwargs
     ))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _new_cas(
         idx: i64,
         addr: AilExpression,
@@ -1426,15 +1414,8 @@ impl Statement {
         self.stmt.kind().as_str()
     }
 
-    /// Cached ``Py<int>`` form of the kind tag. Pre-materialized at
-    /// construction; access is a single ``clone_ref``.
-    #[getter]
-    fn pykind(&self, py: Python<'_>) -> Py<pyo3::types::PyAny> {
-        self.pykind.clone_ref(py)
-    }
-
-    fn clear_hash(&self) {
-        self.stmt.header.cached_hash.clear();
+    fn clear_hash(&mut self) {
+        self.stmt.header.cached_hash.take();
     }
 
     /// True once a peephole-optimization pass has run this statement to fixpoint, letting later
@@ -1755,7 +1736,7 @@ impl Statement {
 
     /// Assignment/WeakAssignment/Store/CJump/SES/Return/CAS/Dirty depth
     #[getter]
-    fn depth(&self) -> PyResult<u32> {
+    pub fn depth(&self) -> PyResult<u32> {
         match &self.stmt.inner {
             StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
                 Ok(dst.header.depth.max(src.header.depth) + 1)
@@ -1784,7 +1765,9 @@ impl Statement {
                 CFGTarget::Expr(e) => e.header.depth + 1,
                 CFGTarget::Symbol(_) => 1,
             }),
-            StmtInner::IncompleteSwitchCaseHeadStatement { .. } => Ok(1),
+            StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable, ..
+            } => Ok(switch_variable.header.depth + 1),
             _ => Err(PyAttributeError::new_err("no 'depth' on this Statement")),
         }
     }
@@ -1875,7 +1858,6 @@ impl Statement {
 
     /// ``deep_copy(manager)`` -- recursive clone with fresh idx.
     fn deep_copy(&self, manager: &Bound<'_, PyAny>) -> PyResult<AilStatement> {
-        // Untyped: copy.deepcopy passes _DeepcopyManager, not a Manager.
         self.stmt.deep_copy_ail_stmt(manager)
     }
 
@@ -1883,17 +1865,8 @@ impl Statement {
         self.copy()
     }
 
-    fn __deepcopy__<'py>(slf: Bound<'py, Self>, memo: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let helper = py
-            .import("angr.ailment._deepcopy")?
-            .getattr("deepcopy_via_deep_copy")?;
-        Ok(helper.call1((slf, memo))?.unbind())
-    }
-
     /// Python ``pickle`` protocol via ``to_bytes`` / ``from_bytes``.
     /// Same lossy-field caveat as ``Expression.__reduce__``.
-    #[allow(clippy::type_complexity)]
     fn __reduce__<'py>(
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {

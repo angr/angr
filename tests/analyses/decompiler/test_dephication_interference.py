@@ -14,7 +14,7 @@ import networkx
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return
 from angr.analyses.decompiler.clinic import Clinic
@@ -119,6 +119,21 @@ class TestDephicationInterference(unittest.TestCase):
         if not all_findings:
             assert False, "Did not find any expression of the form !vvar & vvar. Maybe the decompilation is incorrect?"
 
+    def test_phi_destination_that_is_its_own_source(self):
+        # lf_skip of sdiff (diffutils) at -O2: the loop counter is `v2 = Phi(v1, v3, v2)`, where v3 = v2 - 1 on one
+        # path and v2 is kept on the other. v2 is still live after v3 is defined, because the loop exits when v2 is
+        # 1. The two used to share one variable, so the exit test read the decremented counter.
+        bin_path = os.path.join(test_location, "x86_64", "decbench", "diffutils_sdiff_O2_noinline_stripped")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x404C70, window=0x80)
+        dec = proj.analyses.Decompiler(cfg.functions[0x404C70], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+
+        m = re.search(r"(v\d+) = (v\d+) - 1;\s+if \((v\d+) == 1\)", dec.codegen.text)
+        assert m is not None, dec.codegen.text
+        assert m.group(1) != m.group(2)
+        assert m.group(3) == m.group(2)
+
 
 class TestDephicationWithoutPhi(unittest.TestCase):
     """Liveness and the (quadratic) interference graph are only needed when there is something to coalesce."""
@@ -150,7 +165,7 @@ class TestDephicationWithoutPhi(unittest.TestCase):
             0x400004,
             4,
             statements=[
-                Assignment(0, v(2), BinaryOp(0, "Add", [v(1), Const(0, 1, 64)], bits=64), ins_addr=0x400004),
+                Assignment(0, v(2), BinaryOp(0, BinaryOpKind.Add, [v(1), Const(0, 1, 64)], bits=64), ins_addr=0x400004),
                 Return(1, [v(2)], ins_addr=0x400005),
             ],
         )

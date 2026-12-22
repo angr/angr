@@ -7,6 +7,7 @@ from collections import defaultdict
 from angr.ailment import AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     DirtyExpression,
@@ -17,10 +18,12 @@ from angr.ailment.expression import (
     Register,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
 )
 from angr.ailment.statement import Assignment, Statement, Store
 from angr.ailment.tagged_object import TagDict
+from angr.utils.endness import ail_const_to_be
 from angr.utils.ssa import phi_assignment_get_src
 
 from .optimization_pass import OptimizationPass
@@ -46,6 +49,27 @@ class MemoryAccessFinder(AILBlockViewer):
         return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
 
 
+class NonStackAccessFinder(AILBlockViewer):
+    """
+    Determines if an expression may access memory other than the stack, or have side effects.
+    """
+
+    def __init__(self, is_stack_addr):
+        super().__init__()
+        self.found = False
+        self._is_stack_addr = is_stack_addr
+
+    def _handle_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+        if self.found:
+            return None
+        if isinstance(expr, (Call, DirtyExpression, MultiStatementExpression)) or (
+            isinstance(expr, Load) and not self._is_stack_addr(expr.addr)
+        ):
+            self.found = True
+            return None
+        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+
+
 class VVarValueUseCounter(AILBlockViewer):
     """
     Counts value uses of virtual variables. Taking the address of a virtual variable is not a value use.
@@ -64,7 +88,7 @@ class VVarValueUseCounter(AILBlockViewer):
         self._handle_expr(1, stmt.src, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -80,6 +104,71 @@ class InlinedStringCopySimplifierBase(OptimizationPass):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._vvar_value_uses: dict[int, int] | None = None
+
+    @staticmethod
+    def _is_global_store(stmt) -> bool:
+        return isinstance(stmt, Store) and stmt.guard is None and isinstance(stmt.addr, Const) and stmt.addr.is_int
+
+    @staticmethod
+    def _is_stack_addr(addr) -> bool:
+        if (
+            isinstance(addr, BinaryOp)
+            and addr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
+            and isinstance(addr.operands[1], Const)
+        ):
+            addr = addr.operands[0]
+        return isinstance(addr, StackBaseOffset) or (
+            isinstance(addr, UnaryOp)
+            and addr.op == UnaryOpKind.Reference
+            and isinstance(addr.operand, VirtualVariable)
+            and addr.operand.was_stack
+        )
+
+    def _is_global_independent(self, stmt) -> bool:
+        """
+        Returns True if a statement only accesses the stack or registers. It neither reads nor clobbers a global.
+        """
+        if isinstance(stmt, Store) and self._is_stack_addr(stmt.addr):
+            data = stmt.data
+        elif isinstance(stmt, Assignment) and isinstance(stmt.dst, (VirtualVariable, Register)):
+            data = stmt.src
+        else:
+            return False
+        finder = NonStackAccessFinder(self._is_stack_addr)
+        finder.walk_expression(data)
+        return not finder.found
+
+    def _collect_global_constant_stores(self, statements, starting_stmt_idx):
+        """
+        Collect stores to concrete addresses, keyed by address. Stack writes and statements that do not touch memory
+        in between are skipped: they neither read nor clobber a global.
+        """
+        r = {}
+        covered = set()
+        for idx in range(starting_stmt_idx, len(statements)):
+            stmt = statements[idx]
+            if stmt is None:
+                continue
+            if self._is_global_store(stmt):
+                offset = stmt.addr.value_int
+                endness = self.project.arch.memory_endness
+                value = (
+                    ail_const_to_be(stmt.data, endness)
+                    if isinstance(stmt.data, Const) and stmt.data.is_int and stmt.endness == endness
+                    else None
+                )
+            elif self._is_global_independent(stmt):
+                continue
+            else:
+                break
+            written = range(offset, offset + stmt.size)
+            if any(o in covered for o in written):
+                break
+            r[offset] = idx, value
+            if value is None:
+                break
+            covered.update(written)
+        return r
 
     @staticmethod
     def _int_const_views(statements) -> tuple[list, dict[int, tuple[Statement, Statement]]]:
@@ -205,21 +294,21 @@ class InlinedStringCopySimplifierBase(OptimizationPass):
 
     def _stack_vvar_ref(self, vvar: VirtualVariable, offset: int) -> Expression:
         bits = self.project.arch.bits
-        ref = UnaryOp(self.manager.next_atom(), "Reference", vvar, bits=bits, extra_def=True)
+        ref = UnaryOp(self.manager.next_atom(), UnaryOpKind.Reference, vvar, bits=bits, extra_def=True)
         if offset == vvar.stack_offset:
             return ref
         delta = Const(self.manager.next_atom(), offset - vvar.stack_offset, bits)
-        return BinaryOp(self.manager.next_atom(), "Add", [ref, delta], bits=bits)
+        return BinaryOp(self.manager.next_atom(), BinaryOpKind.Add, [ref, delta], bits=bits)
 
     @staticmethod
     def _extra_def_vvar(dst: Expression) -> VirtualVariable | None:
         """
         The stack variable that a string copy to `dst` defines, if any.
         """
-        if isinstance(dst, BinaryOp) and dst.op == "Add" and isinstance(dst.operands[1], Const):
+        if isinstance(dst, BinaryOp) and dst.op == BinaryOpKind.Add and isinstance(dst.operands[1], Const):
             dst = dst.operands[0]
         if dst.tags.get("extra_def", False):
-            assert isinstance(dst, UnaryOp) and dst.op == "Reference"
+            assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference
             assert isinstance(dst.operand, VirtualVariable)
             return dst.operand
         return None

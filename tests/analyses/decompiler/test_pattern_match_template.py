@@ -8,6 +8,7 @@ import os
 import unittest
 
 import angr
+from angr.ailment.expression import BinaryOpKind
 from angr.analyses.decompiler.known_patterns import (
     PAny,
     PAnyStmt,
@@ -52,7 +53,7 @@ class TestShapeOf(unittest.TestCase):
     """A concrete node renders to the one shape the tokenizer would give its statement."""
 
     def test_assignment(self):
-        node = PAssign(PVVar(), PBinOp("Add", (PVVar(), PConst(value=4))))
+        node = PAssign(PVVar(), PBinOp(BinaryOpKind.Add, (PVVar(), PConst(value=4))))
         assert shape_of(node) == "Asn(V,Add(V,C))"
 
     def test_store_and_load_carry_sizes(self):
@@ -73,14 +74,17 @@ class TestShapeOf(unittest.TestCase):
     def test_wildcards_have_no_single_shape(self):
         assert shape_of(PAssign(PVVar(), PAny())) is None
         assert shape_of(PStore(PVVar(), PVVar())) is None, "an unsized store stands for every size"
-        assert shape_of(PAssign(PVVar(), PBinOp(frozenset({"Add", "Sub"}), (PVVar(), PVVar())))) is None
+        assert (
+            shape_of(PAssign(PVVar(), PBinOp(frozenset({BinaryOpKind.Add, BinaryOpKind.Sub}), (PVVar(), PVVar()))))
+            is None
+        )
         assert shape_of(PCondJump(PVVar())) is None, "branch directions are not part of the pattern"
         assert shape_of(PAnyStmt()) is None
 
     def test_depth_cut_matches_the_tokenizer(self):
         deep = PVVar()
         for _ in range(6):
-            deep = PBinOp("Add", (deep, PConst()))
+            deep = PBinOp(BinaryOpKind.Add, (deep, PConst()))
         shape = shape_of(PAssign(PVVar(), deep))
         assert shape is not None
         assert "?" in shape, "past the tokenizer's depth the rendering is cut to ?"
@@ -88,17 +92,17 @@ class TestShapeOf(unittest.TestCase):
 
 class TestMatchShape(unittest.TestCase):
     def test_exact(self):
-        node = PAssign(PVVar(), PBinOp("Add", (PVVar(), PConst())))
+        node = PAssign(PVVar(), PBinOp(BinaryOpKind.Add, (PVVar(), PConst())))
         assert _fit(node, "Asn(V,Add(V,C))") is Fit.EXACT
         assert _fit(node, "Asn(VR,Add(VS,C))") is Fit.EXACT, "a categorized stream still fits"
 
     def test_operator_class_gives_partial_credit(self):
-        node = PAssign(PVVar(), PBinOp("Add", (PVVar(), PConst())))
+        node = PAssign(PVVar(), PBinOp(BinaryOpKind.Add, (PVVar(), PConst())))
         assert _fit(node, "Asn(V,Sub(V,C))") is Fit.KLASS
         assert _fit(node, "Asn(V,Shl(V,C))") is Fit.NONE
 
     def test_operator_sets(self):
-        node = PAssign(PVVar(), PBinOp(frozenset({"Shl", "Shr"}), (PVVar(), PConst())))
+        node = PAssign(PVVar(), PBinOp(frozenset({BinaryOpKind.Shl, BinaryOpKind.Shr}), (PVVar(), PConst())))
         assert _fit(node, "Asn(V,Shr(V,C))") is Fit.EXACT
         assert _fit(node, "Asn(V,Sar(V,C))") is Fit.KLASS
         assert _fit(node, "Asn(V,Add(V,C))") is Fit.NONE
@@ -114,11 +118,14 @@ class TestMatchShape(unittest.TestCase):
         assert _fit(PCondJump(PAny()), "CJfb(CmpEQ(V,C))") is Fit.EXACT
 
     def test_cut_off_token_fits_any_subtree(self):
-        node = PAssign(PVVar(), PBinOp("Add", (PLoad(PVVar(), size=8), PConst())))
+        node = PAssign(PVVar(), PBinOp(BinaryOpKind.Add, (PLoad(PVVar(), size=8), PConst())))
         assert _fit(node, "Asn(V,Add(?,C))") is Fit.EXACT
 
     def test_choice_takes_its_best_alternative(self):
-        node = PAssign(PVVar(), PChoice(PBinOp("Shl", (PVVar(), PConst())), PBinOp("Add", (PVVar(), PConst()))))
+        node = PAssign(
+            PVVar(),
+            PChoice(PBinOp(BinaryOpKind.Shl, (PVVar(), PConst())), PBinOp(BinaryOpKind.Add, (PVVar(), PConst()))),
+        )
         assert _fit(node, "Asn(V,Sub(V,C))") is Fit.KLASS
 
     def test_calls(self):

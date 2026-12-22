@@ -12,6 +12,7 @@ import pyvex
 
 import angr
 from angr import ailment, claripy
+from angr.ailment.expression import BinaryOpKind
 from angr.analyses.typehoon.typevars import AddN, DerivedTypeVariable, SubN, TypeVariable, TypeVariableManager
 from angr.analyses.variable_recovery.engine_ail import SimEngineVRAIL
 from angr.analyses.variable_recovery.engine_base import RichR
@@ -499,7 +500,7 @@ class TestPointerOffsetLabels(unittest.TestCase):
 
     WRAPPED_NEG_24 = 0xFFFF_FFFF_FFFF_FFE8
 
-    def _ail_labels(self, op: str, value: int, bits: int = 64):
+    def _ail_labels(self, op: BinaryOpKind, value: int, bits: int = 64):
         engine: Any = object.__new__(SimEngineVRAIL)
         engine.tv_manager = TypeVariableManager(0x400000)
         ptr_typevar = TypeVariable(name="ptr")
@@ -509,7 +510,7 @@ class TestPointerOffsetLabels(unittest.TestCase):
         )
         expr = ailment.Expr.BinaryOp(0, op, [ailment.Expr.Const(0, 0, bits), ailment.Expr.Const(1, value, bits)], False)
 
-        result = engine._handle_binop_Add(expr) if op == "Add" else engine._handle_binop_Sub(expr)
+        result = engine._handle_binop_Add(expr) if op == BinaryOpKind.Add else engine._handle_binop_Sub(expr)
         assert isinstance(result.typevar, DerivedTypeVariable)
         assert result.typevar.type_var is ptr_typevar
         return result.typevar.labels
@@ -532,22 +533,22 @@ class TestPointerOffsetLabels(unittest.TestCase):
         return result.typevar.labels
 
     def test_ail_add_of_a_wrapped_negative_constant_becomes_subn(self):
-        (label,) = self._ail_labels("Add", self.WRAPPED_NEG_24)
+        (label,) = self._ail_labels(BinaryOpKind.Add, self.WRAPPED_NEG_24)
         assert isinstance(label, SubN)
         assert label.n == 24
 
     def test_ail_sub_of_a_wrapped_negative_constant_becomes_addn(self):
-        (label,) = self._ail_labels("Sub", self.WRAPPED_NEG_24)
+        (label,) = self._ail_labels(BinaryOpKind.Sub, self.WRAPPED_NEG_24)
         assert isinstance(label, AddN)
         assert label.n == 24
 
     def test_ail_add_of_a_positive_constant_is_unchanged(self):
-        (label,) = self._ail_labels("Add", 24)
+        (label,) = self._ail_labels(BinaryOpKind.Add, 24)
         assert isinstance(label, AddN)
         assert label.n == 24
 
     def test_ail_add_of_a_wrapped_negative_32bit_constant_becomes_subn(self):
-        (label,) = self._ail_labels("Add", 0xFFFF_FFF8, bits=32)
+        (label,) = self._ail_labels(BinaryOpKind.Add, 0xFFFF_FFF8, bits=32)
         assert isinstance(label, SubN)
         assert label.n == 8
 

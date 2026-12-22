@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import struct
 
-from angr.ailment.expression import BinaryOp, Const, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -39,31 +39,31 @@ class FPExactIdentities(PeepholeOptimizationExprBase):
 
     NAME = "Fold value-exact floating-point identities"
     expr_classes = (BinaryOp,)
+    expr_ops = (BinaryOpKind.MulF, BinaryOpKind.AddF)
 
     def optimize(self, expr: BinaryOp, **kwargs):
-        if not expr.floating_point or len(expr.operands) != 2:
+        if len(expr.operands) != 2:
             return None
         lhs, rhs = expr.operands
         bits = expr.bits
 
-        if expr.op == "Mul":
+        if expr.op == BinaryOpKind.MulF:
             if _is_fp_one(rhs, bits) and lhs.bits == bits:
                 return lhs
             if _is_fp_one(lhs, bits) and rhs.bits == bits:
                 return rhs
             return None
 
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.AddF:
             for one, inner in ((rhs, lhs), (lhs, rhs)):
                 if (
                     _is_fp_one(one, bits)
                     and isinstance(inner, BinaryOp)
-                    and inner.op == "Sub"
-                    and inner.floating_point
+                    and inner.op == BinaryOpKind.SubF
                     and inner.bits == bits
                     and _is_fp_one(inner.operands[1], bits)
                     and isinstance(inner.operands[0], UnaryOp)
-                    and inner.operands[0].op == "Exp2"
+                    and inner.operands[0].op == UnaryOpKind.Exp2
                     and inner.operands[0].bits == bits
                 ):
                     return inner.operands[0]

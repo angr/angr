@@ -222,13 +222,13 @@ pub struct Tags {
     /// ``None`` and ``Some(empty)`` are equivalent; mutators keep it normalized
     /// to ``None`` when empty so derived ``PartialEq`` stays consistent.
     #[serde(with = "extras_serde")]
-    #[allow(clippy::box_collection)] // Boxed to reduce the memory footprint
+    // Boxed to reduce the memory footprint
     pub extras: Option<Box<HashMap<TagKey, TagExtra>>>,
 }
 
 /// Serde adapter: encodes ``extras`` as a plain map so the postcard wire
 /// format is identical to the previous inline ``HashMap`` field.
-#[allow(clippy::box_collection)]
+#[expect(clippy::box_collection)]
 mod extras_serde {
     use super::{TagExtra, TagKey};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};

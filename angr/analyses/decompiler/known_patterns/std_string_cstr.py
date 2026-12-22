@@ -36,6 +36,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import INTEL
 from .dsl import (
     PAssign,
@@ -94,10 +96,16 @@ def _build_string_cstr(ctx: PatternContext) -> KnownPattern:
                         (
                             PCondJump(
                                 PChoice(
-                                    PBinOp("CmpLT", (cap_load, PConst(_SSO_BUF_SIZE))),
-                                    PBinOp("CmpLE", (cap_load, PConst(_SSO_BUF_SIZE - 1))),
-                                    PBinOp("CmpGE", (cap_load, PConst(_SSO_BUF_SIZE))),
-                                    PBinOp("CmpGT", (cap_load, PConst(_SSO_BUF_SIZE - 1))),
+                                    *(
+                                        PBinOp(op, (cap_load, PConst(bound)), signed=signed)
+                                        for signed in (False, True)
+                                        for op, bound in (
+                                            (BinaryOpKind.CmpLT, _SSO_BUF_SIZE),
+                                            (BinaryOpKind.CmpLE, _SSO_BUF_SIZE - 1),
+                                            (BinaryOpKind.CmpGE, _SSO_BUF_SIZE),
+                                            (BinaryOpKind.CmpGT, _SSO_BUF_SIZE - 1),
+                                        )
+                                    )
                                 )
                             ),
                         )

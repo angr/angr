@@ -8,6 +8,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import networkx
+from networkx.classes.reportviews import (
+    DiDegreeView,
+    InDegreeView,
+    InEdgeView,
+    NodeView,
+    OutDegreeView,
+    OutEdgeView,
+)
 
 from angr.utils.graph import GraphUtils
 from angr.utils.hashing import stable_hash
@@ -57,12 +65,14 @@ class OverlayManager[T: RegionBound]:
     __slots__ = (
         "_adj_epoch",
         "_node_version",
+        "_overlays_with_views",
         "_owner",
         "_undo_log",
         "_version",
         "expose_loop_head_backedges",
         "graph",
         "root",
+        "touched_nodes",
     )
 
     def __init__(self, graph: networkx.DiGraph[T], expose_loop_head_backedges: bool = False):
@@ -78,6 +88,11 @@ class OverlayManager[T: RegionBound]:
         self._node_version: dict[Tx[T], int] = {}
         self._adj_epoch: int = 0
         self._undo_log: list[Callable[[], None]] | None = None
+        # Records every touched node. None to disable touched-node logging.
+        self.touched_nodes: set[Tx[T]] | None = None
+
+        # Overlays that have cached views.
+        self._overlays_with_views: list[RegionOverlay[T]] = []
 
         # NOTE: this is the only callsite w/ head=None. If we can add a head param to this constructor we can clean up
         self.root = RegionOverlay(self, None, cyclic=False)
@@ -85,9 +100,24 @@ class OverlayManager[T: RegionBound]:
         self.root._members = set(graph)
         self._owner: dict[Tx[T], RegionOverlay[T]] = dict.fromkeys(graph, self.root)
 
+    def drop_view_caches(self) -> None:
+        """
+        Drop the cached views of all overlays.
+        A cached view and its overlay refer to each other.
+        """
+        for overlay in self._overlays_with_views:
+            for rog in overlay._rog_cache.values():
+                rog._drop_caches()
+            overlay._rog_cache.clear()
+        self._overlays_with_views.clear()
+
     @property
     def version(self) -> int:
         return self._version
+
+    @property
+    def adj_epoch(self) -> int:
+        return self._adj_epoch
 
     def owner_of(self, node: Tx[T]) -> RegionOverlay[T] | None:
         return self._owner.get(node)
@@ -102,9 +132,14 @@ class OverlayManager[T: RegionBound]:
         which bumps _adj_epoch to clear everything instead."""
         nv = self._node_version
         nv[node] = nv.get(node, 0) + 1
+        touched_nodes = self.touched_nodes
+        if touched_nodes is not None:
+            touched_nodes.add(node)
         o = self._owner.get(node)
         while o is not None:
             nv[o] = nv.get(o, 0) + 1
+            if touched_nodes is not None:
+                touched_nodes.add(o)
             o = o.parent
 
     def _bump_epoch(self) -> None:
@@ -569,6 +604,8 @@ class RegionOverlay[T: RegionBound]:
         rog = self._rog_cache.get(key)
         if rog is None:
             rog = RegionOverlayGraph(self, full=full, include_marked=include_marked)
+            if not self._rog_cache:
+                self._mgr._overlays_with_views.append(self)
             self._rog_cache[key] = rog
         return rog
 
@@ -1399,174 +1436,27 @@ class RegionOverlay[T: RegionBound]:
 _PARANOID_ADJ_CHECK = bool(os.environ.get("ANGR_PARANOID_ADJ"))
 
 
-class _OverlayNodeAtlas[T: RegionBound](Mapping[Tx[T], dict[str, Any]]):
-    """Lazy node mapping of a RegionOverlayGraph: the overlay's view nodes, attributes from the complete graph."""
-
-    __slots__ = ("_rog",)
-
-    def __init__(self, rog: RegionOverlayGraph[T]):
-        self._rog = rog
-
-    def __len__(self):
-        return len(self._rog._node_set())
-
-    def __iter__(self):
-        return iter(self._rog._node_set())
-
-    def __contains__(self, n):
-        try:
-            return n in self._rog._node_set()
-        except TypeError:
-            return False
-
-    def __getitem__(self, n):
-        if n not in self._rog._node_set():
-            raise KeyError(n)
-        shared = self._rog.overlay.manager.graph
-        return shared.nodes[n] if n in shared else {}
-
-
-class _OverlayAdjInner[T: RegionBound](Mapping[Tx[T], dict[str, Any]]):
-    """Adjacency of one view node: target -> edge data, derived on construction from the overlay."""
-
-    __slots__ = ("_d",)
-
-    def __init__(self, rog: RegionOverlayGraph[T], n, pred: bool):
-        overlay = rog.overlay
-        it = overlay._iter_view_in_edges(n, rog.full) if pred else overlay._iter_view_out_edges(n, rog.full)
-        if pred:
-            self._d = {t: data for t, data in it if rog._pair_visible(t, n)}
-        else:
-            self._d = {t: data for t, data in it if rog._pair_visible(n, t)}
-
-    def __len__(self):
-        return len(self._d)
-
-    def __iter__(self):
-        return iter(self._d)
-
-    def __contains__(self, n):
-        return n in self._d
-
-    def __getitem__(self, n):
-        return self._d[n]
-
-
-class _OverlayAdjAtlas[T: RegionBound](Mapping[Tx[T], _OverlayAdjInner[T]]):
-    """Outer adjacency mapping of a RegionOverlayGraph: view node -> _OverlayAdjInner."""
-
-    __slots__ = ("_cache", "_epoch", "_pred", "_rog", "_succ_cache", "_succ_version")
-
-    def __init__(self, rog: RegionOverlayGraph[T], pred: bool):
-        self._rog = rog
-        self._pred = pred
-        # Phoenix queries the same node's adjacency repeatedly (.successors/.predecessors/.in_degree/.out_degree/
-        # .has_edge all route through here); cache the derived _OverlayAdjInner per node, keyed by that node's
-        # topology version so an unrelated mutation does not evict it. _epoch tracks the manager's coarse epoch
-        # (bumped by lifecycle ops / rollback) and forces a full clear when it changes.
-        self._cache: dict[Tx[T], tuple[int, _OverlayAdjInner]] = {}
-        self._epoch: int | None = None
-        # successor-node adjacency cache: a successor's view adjacency depends on the whole region's successor
-        # set and view state, not just on that node, so it cannot be keyed by the node's own version. Key the
-        # whole cache by the manager's global version instead (bumped by every mutation and view-state change,
-        # the same invariant _node_set relies on): reads between two mutations -- dominator fixpoints, SAILR's
-        # per-edge in_degree queries -- hit the cache, and any mutation drops it wholesale.
-        self._succ_cache: dict[Tx[T], _OverlayAdjInner] = {}
-        self._succ_version: int | None = None
-
-    def __len__(self):
-        return len(self._rog._node_set())
-
-    def __iter__(self):
-        return iter(self._rog._node_set())
-
-    def __contains__(self, n):
-        try:
-            return n in self._rog._node_set()
-        except TypeError:
-            return False
-
-    def __getitem__(self, n):
-        if n not in self._rog._node_set():
-            raise KeyError(n)
-        overlay = self._rog.overlay
-        # Member nodes are cached per node version: their view-adjacency is a function of graph.adj[n] (plus
-        # this overlay's own visibility state), all of which bump n's node version when they change, so the
-        # cached order and keyset stay correct. Non-member (successor) nodes are cached in _succ_cache, keyed
-        # by the manager's global version (see __init__).
-        if n not in overlay.members:
-            mgr = overlay.manager
-            if self._succ_version != mgr.version:
-                self._succ_cache.clear()
-                self._succ_version = mgr.version
-            succ_inner = self._succ_cache.get(n)
-            if succ_inner is None:
-                succ_inner = _OverlayAdjInner(self._rog, n, self._pred)
-                self._succ_cache[n] = succ_inner
-            elif _PARANOID_ADJ_CHECK:
-                fresh = _OverlayAdjInner(self._rog, n, self._pred)
-                # order-sensitive: Phoenix structuring depends on neighbor iteration order, not just the set
-                assert list(fresh._d.items()) == list(succ_inner._d.items()), (
-                    f"stale adjacency for successor node {n!r} (pred={self._pred}) in overlay {overlay!r}: "
-                    f"a mutation changed its neighbors (or their order) without bumping the manager version"
-                )
-            return succ_inner
-        mgr = overlay.manager
-        if self._epoch != mgr._adj_epoch:
-            self._cache.clear()
-            self._epoch = mgr._adj_epoch
-        nv = mgr._node_version.get(n, 0)
-        entry = self._cache.get(n)
-        if entry is None or entry[0] != nv:
-            inner = _OverlayAdjInner(self._rog, n, self._pred)
-            self._cache[n] = (nv, inner)
-            return inner
-        if _PARANOID_ADJ_CHECK:
-            fresh = _OverlayAdjInner(self._rog, n, self._pred)
-            # order-sensitive: Phoenix structuring depends on neighbor iteration order, not just the set
-            assert list(fresh._d.items()) == list(entry[1]._d.items()), (
-                f"stale adjacency for node {n!r} (pred={self._pred}) in overlay {overlay!r}: "
-                f"a mutation changed its neighbors (or their order) without bumping its node version"
-            )
-        return entry[1]
-
-
-class RegionOverlayGraph[T: RegionBound](networkx.DiGraph[Tx[T]] if TYPE_CHECKING else networkx.DiGraph):
+class _OverlayViewState[T: RegionBound]:
     """
-    A read-only, networkx-compatible view of a RegionOverlay that stores no copy of the region's subgraph: all
-    queries traverse the original complete graph through the overlay's membership. Compatible with every networkx
-    algorithm and DiGraph read method because the graph's storage mappings are replaced with lazy atlases.
-
-    - ``full`` selects the with-successors view (the old graph_with_successors) over the member view.
-    - Edges marked through RegionOverlay.mark_edge (e.g. cyclic_refinement_outgoing) are filtered out by
-      default; pass ``all_edges=True`` to the query methods, or use with_all_edges(), to include them.
-    - to_acyclic() derives a view with additional edges blacklisted (e.g. the region head's in-edges), replacing
-      the acyclic graph copies that structuring used to make.
+    The view settings and the node caches of a RegionOverlayGraph.
+    The storage mappings of the graph use this object, so that they do not refer to the graph.
     """
+
+    __slots__ = ("_ns_cache", "_sn_cache", "blacklisted_edges", "full", "include_marked", "overlay")
 
     def __init__(
         self,
         overlay: RegionOverlay[T],
-        full: bool = False,
-        include_marked: bool = False,
-        blacklisted_edges: frozenset[tuple[Tx[T], Tx[T]]] = frozenset(),
+        full: bool,
+        include_marked: bool,
+        blacklisted_edges: frozenset[tuple[Tx[T], Tx[T]]],
     ):
-        super().__init__()
         self.overlay = overlay
         self.full = full
         self.include_marked = include_marked
-        self.blacklisted_edges = frozenset(blacklisted_edges)
+        self.blacklisted_edges = blacklisted_edges
         self._ns_cache: tuple[int, frozenset] | None = None
         self._sn_cache: tuple[int, tuple] | None = None
-        # replace the graph's storage with lazy atlases; assigning _adj also assigns _succ
-        self._adj = _OverlayAdjAtlas(self, pred=False)
-        self._pred = _OverlayAdjAtlas(self, pred=True)
-        self._node = _OverlayNodeAtlas(self)
-        networkx.freeze(self)
-
-    #
-    # internals
-    #
 
     def _node_set(self) -> frozenset[Tx[T]]:
         version = self.overlay.manager.version
@@ -1602,6 +1492,224 @@ class RegionOverlayGraph[T: RegionBound](networkx.DiGraph[Tx[T]] if TYPE_CHECKIN
         if (src, dst) in self.blacklisted_edges:
             return False
         return not (self.full and (src, dst) in self.overlay._hidden_full)
+
+
+class _OverlayNodeAtlas[T: RegionBound](Mapping[Tx[T], dict[str, Any]]):
+    """Lazy node mapping of a RegionOverlayGraph: the overlay's view nodes, attributes from the complete graph."""
+
+    __slots__ = ("_view",)
+
+    def __init__(self, view: _OverlayViewState[T]):
+        self._view = view
+
+    def __len__(self):
+        return len(self._view._node_set())
+
+    def __iter__(self):
+        return iter(self._view._node_set())
+
+    def __contains__(self, n):
+        try:
+            return n in self._view._node_set()
+        except TypeError:
+            return False
+
+    def __getitem__(self, n):
+        if n not in self._view._node_set():
+            raise KeyError(n)
+        shared = self._view.overlay.manager.graph
+        return shared.nodes[n] if n in shared else {}
+
+
+class _OverlayAdjInner[T: RegionBound](Mapping[Tx[T], dict[str, Any]]):
+    """Adjacency of one view node: target -> edge data, derived on construction from the overlay."""
+
+    __slots__ = ("_d",)
+
+    def __init__(self, view: _OverlayViewState[T], n, pred: bool):
+        overlay = view.overlay
+        it = overlay._iter_view_in_edges(n, view.full) if pred else overlay._iter_view_out_edges(n, view.full)
+        if pred:
+            self._d = {t: data for t, data in it if view._pair_visible(t, n)}
+        else:
+            self._d = {t: data for t, data in it if view._pair_visible(n, t)}
+
+    def __len__(self):
+        return len(self._d)
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __contains__(self, n):
+        return n in self._d
+
+    def __getitem__(self, n):
+        return self._d[n]
+
+
+class _OverlayAdjAtlas[T: RegionBound](Mapping[Tx[T], _OverlayAdjInner[T]]):
+    """Outer adjacency mapping of a RegionOverlayGraph: view node -> _OverlayAdjInner."""
+
+    __slots__ = ("_cache", "_epoch", "_pred", "_succ_cache", "_succ_version", "_view")
+
+    def __init__(self, view: _OverlayViewState[T], pred: bool):
+        self._view = view
+        self._pred = pred
+        # Phoenix queries the same node's adjacency repeatedly (.successors/.predecessors/.in_degree/.out_degree/
+        # .has_edge all route through here); cache the derived _OverlayAdjInner per node, keyed by that node's
+        # topology version so an unrelated mutation does not evict it. _epoch tracks the manager's coarse epoch
+        # (bumped by lifecycle ops / rollback) and forces a full clear when it changes.
+        self._cache: dict[Tx[T], tuple[int, _OverlayAdjInner]] = {}
+        self._epoch: int | None = None
+        # successor-node adjacency cache: a successor's view adjacency depends on the whole region's successor
+        # set and view state, not just on that node, so it cannot be keyed by the node's own version. Key the
+        # whole cache by the manager's global version instead (bumped by every mutation and view-state change,
+        # the same invariant _node_set relies on): reads between two mutations -- dominator fixpoints, SAILR's
+        # per-edge in_degree queries -- hit the cache, and any mutation drops it wholesale.
+        self._succ_cache: dict[Tx[T], _OverlayAdjInner] = {}
+        self._succ_version: int | None = None
+
+    def __len__(self):
+        return len(self._view._node_set())
+
+    def __iter__(self):
+        return iter(self._view._node_set())
+
+    def __contains__(self, n):
+        try:
+            return n in self._view._node_set()
+        except TypeError:
+            return False
+
+    def __getitem__(self, n):
+        if n not in self._view._node_set():
+            raise KeyError(n)
+        overlay = self._view.overlay
+        # Member nodes are cached per node version: their view-adjacency is a function of graph.adj[n] (plus
+        # this overlay's own visibility state), all of which bump n's node version when they change, so the
+        # cached order and keyset stay correct. Non-member (successor) nodes are cached in _succ_cache, keyed
+        # by the manager's global version (see __init__).
+        if n not in overlay.members:
+            mgr = overlay.manager
+            if self._succ_version != mgr.version:
+                self._succ_cache.clear()
+                self._succ_version = mgr.version
+            succ_inner = self._succ_cache.get(n)
+            if succ_inner is None:
+                succ_inner = _OverlayAdjInner(self._view, n, self._pred)
+                self._succ_cache[n] = succ_inner
+            elif _PARANOID_ADJ_CHECK:
+                fresh = _OverlayAdjInner(self._view, n, self._pred)
+                # order-sensitive: Phoenix structuring depends on neighbor iteration order, not just the set
+                assert list(fresh._d.items()) == list(succ_inner._d.items()), (
+                    f"stale adjacency for successor node {n!r} (pred={self._pred}) in overlay {overlay!r}: "
+                    f"a mutation changed its neighbors (or their order) without bumping the manager version"
+                )
+            return succ_inner
+        mgr = overlay.manager
+        if self._epoch != mgr._adj_epoch:
+            self._cache.clear()
+            self._epoch = mgr._adj_epoch
+        nv = mgr._node_version.get(n, 0)
+        entry = self._cache.get(n)
+        if entry is None or entry[0] != nv:
+            inner = _OverlayAdjInner(self._view, n, self._pred)
+            self._cache[n] = (nv, inner)
+            return inner
+        if _PARANOID_ADJ_CHECK:
+            fresh = _OverlayAdjInner(self._view, n, self._pred)
+            # order-sensitive: Phoenix structuring depends on neighbor iteration order, not just the set
+            assert list(fresh._d.items()) == list(entry[1]._d.items()), (
+                f"stale adjacency for node {n!r} (pred={self._pred}) in overlay {overlay!r}: "
+                f"a mutation changed its neighbors (or their order) without bumping its node version"
+            )
+        return entry[1]
+
+
+class RegionOverlayGraph[T: RegionBound](networkx.DiGraph[Tx[T]] if TYPE_CHECKING else networkx.DiGraph):
+    """
+    A read-only, networkx-compatible view of a RegionOverlay that stores no copy of the region's subgraph: all
+    queries traverse the original complete graph through the overlay's membership. Compatible with every networkx
+    algorithm and DiGraph read method because the graph's storage mappings are replaced with lazy atlases.
+
+    - ``full`` selects the with-successors view (the old graph_with_successors) over the member view.
+    - Edges marked through RegionOverlay.mark_edge (e.g. cyclic_refinement_outgoing) are filtered out by
+      default; pass ``all_edges=True`` to the query methods, or use with_all_edges(), to include them.
+    - to_acyclic() derives a view with additional edges blacklisted (e.g. the region head's in-edges), replacing
+      the acyclic graph copies that structuring used to make.
+    """
+
+    def __init__(
+        self,
+        overlay: RegionOverlay[T],
+        full: bool = False,
+        include_marked: bool = False,
+        blacklisted_edges: frozenset[tuple[Tx[T], Tx[T]]] = frozenset(),
+    ):
+        super().__init__()
+        self.overlay = overlay
+        self.full = full
+        self.include_marked = include_marked
+        self.blacklisted_edges = frozenset(blacklisted_edges)
+        self._view = _OverlayViewState(overlay, full, include_marked, self.blacklisted_edges)
+        # replace the graph's storage with lazy atlases; assigning _adj also assigns _succ
+        succ_atlas = _OverlayAdjAtlas(self._view, pred=False)
+        pred_atlas = _OverlayAdjAtlas(self._view, pred=True)
+        self._adj_atlases = (succ_atlas, pred_atlas)
+        self._adj = succ_atlas
+        self._pred = pred_atlas
+        self._node = _OverlayNodeAtlas(self._view)
+        networkx.freeze(self)
+
+    #
+    # internals
+    #
+
+    def _drop_caches(self) -> None:
+        for atlas in self._adj_atlases:
+            atlas._cache.clear()
+            atlas._succ_cache.clear()
+        self._view._ns_cache = None
+        self._view._sn_cache = None
+
+    def _node_set(self) -> frozenset[Tx[T]]:
+        return self._view._node_set()
+
+    def _sorted_nodes(self) -> tuple[Tx[T], ...]:
+        return self._view._sorted_nodes()
+
+    def _pair_visible(self, src: Tx[T], dst: Tx[T]) -> bool:
+        return self._view._pair_visible(src, dst)
+
+    # networkx caches these views on the graph, and the views refer to the graph. We create them on demand instead.
+
+    @property
+    def nodes(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return NodeView(self)
+
+    @property
+    def edges(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return OutEdgeView(self)
+
+    @property
+    def out_edges(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return OutEdgeView(self)
+
+    @property
+    def in_edges(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return InEdgeView(self)
+
+    @property
+    def degree(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return DiDegreeView(self)
+
+    @property
+    def in_degree(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return InDegreeView(self)
+
+    @property
+    def out_degree(self):  # type: ignore[reportIncompatibleVariableOverride]
+        return OutDegreeView(self)
 
     def _variant(self, fullgraph: bool | None, all_edges: bool | None = None) -> RegionOverlayGraph[T]:
         full = self.full if fullgraph is None else fullgraph

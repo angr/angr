@@ -2,7 +2,9 @@
 # pylint: disable=missing-class-docstring,no-self-use,protected-access
 from __future__ import annotations
 
+import gc
 import os
+import weakref
 from collections import defaultdict
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +14,14 @@ import archinfo
 
 import angr
 from angr import ailment, claripy
-from angr.ailment.expression import BinaryOp, UnaryOp, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.analyses.decompiler.optimization_passes.engine_base import SimplifierAILEngine, SimplifierAILState
 from angr.analyses.decompiler.optimization_passes.inlined_string_transformation_simplifier import (
     InlinedStringTransformationAILEngine,
@@ -71,12 +80,35 @@ class TestLightEngine(TestCase):
         with self.assertRaises(TypeError):
             assert TestEngine2(project)
 
+    def test_ail_handler_tables_are_per_class(self):
+        class AddEngine(SimplifierAILEngine):
+            @ail_binop_handler
+            def _handle_binop_Add(self, expr):
+                return "add"
+
+        project: Any = SimpleNamespace(arch=archinfo.ArchAMD64())
+        gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            engine, other = AddEngine(project), AddEngine(project)
+            assert engine._binop_handlers is other._binop_handlers
+            assert engine._binop_handlers is not SimplifierAILEngine(project)._binop_handlers
+            add = BinaryOp(2, BinaryOpKind.Add, [ailment.Expr.Const(0, 1, 32), ailment.Expr.Const(1, 2, 32)])
+            assert engine._expr(add) == "add"
+            # the engine does not have bound-method cycles, so it dies by refcount
+            ref = weakref.ref(engine)
+            del engine
+            assert ref() is None
+        finally:
+            if gc_enabled:
+                gc.enable()
+
     def test_ail_abs_unop_dispatch(self):
         arch = archinfo.ArchAMD64()
         engine = SimplifierAILEngine(SimpleNamespace(arch=arch))  # pyright: ignore[reportArgumentType]
         operand = ailment.Expr.Const(0, 1.0, 32)  # pyright: ignore[reportArgumentType]
 
-        abs_expr = ailment.Expr.UnaryOp(1, "Abs", operand)
+        abs_expr = ailment.Expr.UnaryOp(1, ailment.Expr.UnaryOpKind.Abs, operand)
         assert engine._handle_expr_UnaryOp(abs_expr) is abs_expr
 
     def test_inlined_string_abs_visits_operand(self):
@@ -84,7 +116,7 @@ class TestLightEngine(TestCase):
         seen = []
         engine._expr = seen.append
         operand = ailment.Expr.Const(0, 1.0, 32)  # pyright: ignore[reportArgumentType]
-        abs_expr = ailment.Expr.UnaryOp(1, "Abs", operand)
+        abs_expr = ailment.Expr.UnaryOp(1, ailment.Expr.UnaryOpKind.Abs, operand)
 
         engine._handle_unop_Abs(abs_expr)
 
@@ -96,7 +128,7 @@ class TestLightEngine(TestCase):
         engine._expr = lambda expr: (seen.append(expr), MultiValues(claripy.BVV(0, expr.bits)))[1]
         engine.state = SimpleNamespace(top=lambda bits: claripy.BVS("rda_abs_top", bits))
         operand = ailment.Expr.Const(0, 0, 32)
-        abs_expr = ailment.Expr.UnaryOp(1, "Abs", operand)
+        abs_expr = ailment.Expr.UnaryOp(1, ailment.Expr.UnaryOpKind.Abs, operand)
 
         result = engine._handle_unop_Abs(abs_expr)
 
@@ -147,7 +179,7 @@ class TestLightEngine(TestCase):
         )[1]
         engine.state = SimpleNamespace(top=lambda bits: claripy.BVS("vr_abs_top", bits))
         operand = ailment.Expr.Const(0, 0, 32)
-        abs_expr = ailment.Expr.UnaryOp(1, "Abs", operand)
+        abs_expr = ailment.Expr.UnaryOp(1, ailment.Expr.UnaryOpKind.Abs, operand)
 
         result = engine._handle_unop_Abs(abs_expr)
 
@@ -183,7 +215,7 @@ class TestLightEngine(TestCase):
         seen = []
         engine._expr_noconst = lambda expr: (seen.append(expr), provenance)[1]
         operand = ailment.Expr.Const(0, 0, 32)
-        abs_expr = ailment.Expr.UnaryOp(1, "Abs", operand)
+        abs_expr = ailment.Expr.UnaryOp(1, ailment.Expr.UnaryOpKind.Abs, operand)
 
         result = engine._handle_unop_Abs(abs_expr)
 
@@ -275,8 +307,8 @@ class TestUnknownAILOperations(TestCase):
         engine = SimplifierAILEngine(proj)
         engine.state = SimplifierAILState(proj.arch)
         vvar = VirtualVariable(0, 1, 128, VirtualVariableCategory.REGISTER, oident=16)
-        binop = BinaryOp(1, "PermOrZeroV", [vvar, vvar], False, bits=128)
-        unop = UnaryOp(2, "SomethingNew", vvar, bits=128)
+        binop = BinaryOp(1, BinaryOpKind.PermOrZeroV, [vvar, vvar], False, bits=128)
+        unop = UnaryOp(2, UnaryOpKind.PopCount, vvar, bits=128)
         assert engine._handle_expr_BinaryOp(binop) in (None, binop)
         assert engine._handle_expr_UnaryOp(unop) in (None, unop)
 

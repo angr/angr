@@ -800,6 +800,122 @@ class ShrBoundsConstraintHook:
         return claripy.ULE(value_expr, bound) if is_le else claripy.UGT(value_expr, bound)
 
 
+class BitCountHook:
+    """
+    Hook for tmp writes of trailing-zero counts and leading-zero counts.
+
+    angr lowers CtzNat and ClzNat to a chain of conditions over every bit of the operand, so the VSA result of `bsf`
+    on a nonzero 16-bit mask is [0, 64]. This hook only counts the bits below the maximum value of the operand, so
+    that the count of a nonzero 16-bit mask is at most 15.
+
+    `bsf r, r` and `bsr r, r` are lifted to `ITE(x != 0, count(x), x)`, and VSA joins both arms. This hook uses 0 as
+    the result of a zero operand, so that the result is not the range of the operand.
+    """
+
+    CTZ = frozenset({"Iop_CtzNat32", "Iop_CtzNat64"})
+    CLZ = frozenset({"Iop_ClzNat32", "Iop_ClzNat64"})
+    CMP_NE = frozenset(
+        {"Iop_CmpNE32", "Iop_CmpNE64", "Iop_ExpCmpNE32", "Iop_ExpCmpNE64", "Iop_CasCmpNE32", "Iop_CasCmpNE64"}
+    )
+    # The key in `state.globals` for the width of a bit count whose operand is not bounded in the slice
+    UNBOUNDED_COUNT_WIDTH = "jumptable_unbounded_count_width"
+
+    def __init__(self, b: Blade):
+        # A dict of (block address, tmp) -> (is ctz, operand tmp) for the bit counts in the slice
+        self.counts: dict[tuple[int, int], tuple[bool, int]] = {}
+        # A dict of (block address, tmp) -> (operand tmp, count tmp) for each `ITE(x != 0, count(x), x)` in the slice
+        self.zero_arms: dict[tuple[int, int], tuple[int, int]] = {}
+        for block_addr, stmt_idx in b.slice.nodes():
+            if stmt_idx == DEFAULT_STATEMENT:
+                continue
+            stmts = b.get_block(block_addr).vex.statements
+            stmt = stmts[stmt_idx]
+            if not isinstance(stmt, pyvex.IRStmt.WrTmp):
+                continue
+            if (
+                isinstance(stmt.data, pyvex.IRExpr.Unop)
+                and stmt.data.op in self.CTZ | self.CLZ
+                and isinstance(stmt.data.args[0], pyvex.IRExpr.RdTmp)
+            ):
+                self.counts[(block_addr, stmt.tmp)] = (stmt.data.op in self.CTZ, stmt.data.args[0].tmp)
+            elif (
+                isinstance(stmt.data, pyvex.IRExpr.ITE)
+                and isinstance(stmt.data.cond, pyvex.IRExpr.RdTmp)
+                and isinstance(stmt.data.iftrue, pyvex.IRExpr.RdTmp)
+                and isinstance(stmt.data.iffalse, pyvex.IRExpr.RdTmp)
+                and self._is_count_of(stmts[:stmt_idx], stmt.data.iftrue.tmp, stmt.data.iffalse.tmp)
+                and self._is_nonzero_test_of(stmts[:stmt_idx], stmt.data.cond.tmp, stmt.data.iffalse.tmp)
+            ):
+                self.zero_arms[(block_addr, stmt.tmp)] = (stmt.data.iffalse.tmp, stmt.data.iftrue.tmp)
+
+    @staticmethod
+    def _definition(stmts, tmp: int):
+        """
+        Find the expression that a tmp is set to in `stmts`, following copies of tmps.
+        """
+        for stmt in reversed(stmts):
+            if isinstance(stmt, pyvex.IRStmt.WrTmp) and stmt.tmp == tmp:
+                if not isinstance(stmt.data, pyvex.IRExpr.RdTmp):
+                    return stmt.data
+                tmp = stmt.data.tmp
+        return None
+
+    def _is_count_of(self, stmts, tmp: int, operand: int) -> bool:
+        data = self._definition(stmts, tmp)
+        return (
+            isinstance(data, pyvex.IRExpr.Unop)
+            and data.op in self.CTZ | self.CLZ
+            and isinstance(data.args[0], pyvex.IRExpr.RdTmp)
+            and data.args[0].tmp == operand
+        )
+
+    def _is_nonzero_test_of(self, stmts, tmp: int, operand: int) -> bool:
+        data = self._definition(stmts, tmp)
+        return (
+            isinstance(data, pyvex.IRExpr.Binop)
+            and data.op in self.CMP_NE
+            and isinstance(data.args[0], pyvex.IRExpr.RdTmp)
+            and data.args[0].tmp == operand
+            and isinstance(data.args[1], pyvex.IRExpr.Const)
+            and data.args[1].con.value == 0
+        )
+
+    def hook(self, state):
+        key = (state.scratch.bbl_addr, state.inspect.attrs.tmp_write_num)
+        zero_arm = self.zero_arms.get(key)
+        if zero_arm is not None:
+            x = state.scratch.tmp_expr(zero_arm[0])
+            y = state.scratch.tmp_expr(zero_arm[1])
+            if y.op == "If" and y.args[0].op == "__eq__" and y.args[0].args[0].hash() == x.hash():
+                # This hook wrote the count as `If(x == 0, width, count)`, and we take the arm of a nonzero operand
+                y = y.args[2]
+            state.inspect.attrs.tmp_write_expr = claripy.If(x == 0, claripy.BVV(0, x.size()), y)
+            return
+        count = self.counts.get(key)
+        if count is None:
+            return
+        is_ctz, operand = count
+        x = state.scratch.tmp_expr(operand)
+        width = x.size()
+        k = state.solver.max(x).bit_length()
+        if k >= width:
+            # The count is in [0, width], which only reflects the size of the register, so we record the width
+            state.globals[self.UNBOUNDED_COUNT_WIDTH] = max(width, state.globals.get(self.UNBOUNDED_COUNT_WIDTH, 0))
+            return
+        if k == 0:
+            return
+        # A nonzero operand below 2**k has a set bit below bit k
+        if is_ctz:
+            r = claripy.BVV(k - 1, width)
+            for bit in reversed(range(k - 1)):
+                r = claripy.If(x[bit] == 1, claripy.BVV(bit, width), r)
+        else:
+            r = claripy.BVV(width - 1, width)
+            for bit in range(1, k):
+                r = claripy.If(x[bit] == 1, claripy.BVV(width - bit - 1, width), r)
+        state.inspect.attrs.tmp_write_expr = claripy.If(x == 0, claripy.BVV(width, width), r)
+
+
 class RegisterInitializerHook:
     """
     Hook for register init.
@@ -1106,7 +1222,8 @@ class JumpTableResolver(IndirectJumpResolver):
         # more sanity checks
 
         # for a typical jump table, the current block has only one predecessor, and the predecessor to the current
-        # block has two successors
+        # block has two successors. the predecessor can also be a loop that jumps to itself and to the current block,
+        # like `sub rdx, 0x80; jae loop`
         # for a typical vtable call (or jump if at the end of a function), the block as two predecessors that form a
         # diamond shape
         curr_node = func.get_node(addr)
@@ -1143,8 +1260,9 @@ class JumpTableResolver(IndirectJumpResolver):
         if func_graph_complete and not is_arm and not potential_call_table and pred_endaddrs and not niche_index:
             # on ARM you can do a single-block jump table...
             if len(pred_endaddrs) == 1:
-                pred_succs = [succ for succ in preds[0].successors() if succ.addr != preds[0].addr]
-                if len(pred_succs) != 2:
+                all_pred_succs = preds[0].successors()
+                pred_succs = [succ for succ in all_pred_succs if succ.addr != preds[0].addr]
+                if len(pred_succs) != 2 and not (len(pred_succs) == 1 and len(all_pred_succs) == 2):
                     l.debug("Expect two successors to the single predecessor, found %d.", len(pred_succs))
                     needs_block_local_bound = True
             elif len(pred_endaddrs) == 2 and len(preds) == 2 and all(p in func.graph for p in preds):
@@ -1231,6 +1349,7 @@ class JumpTableResolver(IndirectJumpResolver):
 
         # Get all sources
         sources = [n_ for n_ in b.slice.nodes() if b.slice.in_degree(n_) == 0]
+        bit_counts = BitCountHook(b)
 
         # pylint: disable=too-many-nested-blocks
         for block_addr, _ in sources:
@@ -1248,6 +1367,10 @@ class JumpTableResolver(IndirectJumpResolver):
             # rewrite folded bound-check constraints (Shr(x, k) == 0) into forms that VSA can narrow x with
             shr_bounds_bp = BP(when=BP_BEFORE, enabled=True, action=ShrBoundsConstraintHook.hook)
             start_state.inspect.add_breakpoint("constraints", shr_bounds_bp)
+            if bit_counts.counts:
+                # We only count the bits that the operands of Ctz and Clz can set
+                bit_count_bp = BP(when=BP_BEFORE, enabled=True, action=bit_counts.hook)
+                start_state.inspect.add_breakpoint("tmp_write", bit_count_bp)
 
             # constant value manager
             if cv_manager is not None:
@@ -1316,6 +1439,17 @@ class JumpTableResolver(IndirectJumpResolver):
                         jt2_size,
                         entries_guessed,
                     ) = ret
+                    count_width = r.globals.get(BitCountHook.UNBOUNDED_COUNT_WIDTH, None)
+                    if count_width is not None and len(all_targets) > count_width:
+                        # Only the size of the register bounds this table, so we do not accept the table
+                        l.debug(
+                            "Jump table at %#x has %d targets and is only bounded by a bit count of a %d-bit "
+                            "operand. Try the next state.",
+                            addr,
+                            len(all_targets),
+                            count_width,
+                        )
+                        continue
                     if sort == "jumptable":
                         ij_type = IndirectJumpType.Jumptable_AddressLoadedFromMemory
                     elif sort == "vtable":
@@ -2130,6 +2264,10 @@ class JumpTableResolver(IndirectJumpResolver):
 
         state = all_states[0]  # Just take the first state
         self._cached_memread_addrs.clear()  # clear the cache to save some memory (and avoid confusion when debugging)
+        count_width = state.globals.get(BitCountHook.UNBOUNDED_COUNT_WIDTH, None)
+        if count_width is not None:
+            # A bit count in the block of the jump is executed on this state, so we copy the width to `r` for the caller
+            r.globals[BitCountHook.UNBOUNDED_COUNT_WIDTH] = count_width
 
         # Parse the memory load statement and get the memory address of where the jump table is stored
         jumptable_addr = self._parse_load_statement(load_stmt, state)

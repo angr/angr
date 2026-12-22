@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard, cast
 import capstone
 import networkx
 import pyvex
+from archinfo.arch_arm import is_arm_arch
 
 from angr import ailment
-from angr.ailment import AILBlockRewriter, Assignment, Block, Statement
+from angr.ailment import AILBlockRewriter, Assignment, BinaryOpKind, Block, Statement, UnaryOpKind
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     Array,
@@ -42,7 +43,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.analyses.decompiler.optimization_pass_registry import name_to_pass, pass_to_name
 from angr.analyses.s_liveness import SLivenessAnalysis
-from angr.analyses.s_reaching_definitions import SReachingDefinitions
+from angr.analyses.s_reaching_definitions import SReachingDefinitions, VVarLocator
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
 from angr.analyses.stack_pointer_tracker import OffsetVal, Register, StackPointerTracker
 from angr.analyses.typehoon import Typehoon
@@ -118,6 +119,7 @@ from angr.utils.ail_serialization import (
     simvar_to_bytes_polymorphic,
 )
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import is_phi_assignment
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
@@ -125,6 +127,7 @@ from angr.utils.vex import block_branch_ins_addr
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
+from .arm_system_registers import rewrite_system_register_accesses
 from .cross_function_type_inference import CrossFunctionTypeInference
 from .decompilation_options import DEFAULT_MAX_AIL_STATEMENTS
 from .edits.cache import restore_user_edits, snapshot_user_edits
@@ -253,12 +256,12 @@ class ComboRegReferenceWalker(AILBlockRewriter):
                 if reg_vvar.reg_offset == expr.reg_offset:
                     break
                 offset += reg_vvar.size
-            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), "Reference", combo_reg)
+            addr = ailment.Expr.UnaryOp(self._ail_manager.next_atom(), ailment.Expr.UnaryOpKind.Reference, combo_reg)
             if offset != 0:
                 offset_expr = ailment.Expr.Const(self._ail_manager.next_atom(), offset, self.project.arch.bits)
                 addr = ailment.Expr.BinaryOp(
                     self._ail_manager.next_atom(),
-                    "Add",
+                    ailment.Expr.BinaryOpKind.Add,
                     (addr, offset_expr),
                     bits=addr.bits,
                 )
@@ -269,6 +272,55 @@ class ComboRegReferenceWalker(AILBlockRewriter):
                 self.project.arch.memory_endness,
             )
         return expr
+
+
+class OuterTmpInliner(AILBlockRewriter):
+    """
+    Replace the tmps that statements before index `first` define with their definitions, so that the statements from
+    index `first` can form a block of their own. We only replace a tmp whose definition is register arithmetic and
+    whose registers are not overwritten before the use. `failed` is True if a tmp could not be replaced.
+    """
+
+    def __init__(self, statements: list[Statement], first: int):
+        super().__init__()
+        self._defs: dict[int, tuple[int, Expression]] = {}
+        self._reg_writes: list[tuple[int, int, int]] = []
+        self.failed = False
+        for idx, stmt in enumerate(statements):
+            if not isinstance(stmt, Assignment):
+                continue
+            if isinstance(stmt.dst, Tmp):
+                if idx < first:
+                    self._defs[stmt.dst.tmp_idx] = idx, stmt.src
+            elif isinstance(stmt.dst, AILRegister):
+                self._reg_writes.append((idx, stmt.dst.reg_offset, stmt.dst.size))
+
+    def _inlinable(self, expr: Expression, def_idx: int, use_idx: int) -> bool:
+        if isinstance(expr, ailment.Expr.Const):
+            return True
+        if isinstance(expr, AILRegister):
+            return not any(
+                def_idx < idx < use_idx and off < expr.reg_offset + expr.size and expr.reg_offset < off + size
+                for idx, off, size in self._reg_writes
+            )
+        if isinstance(expr, Tmp):
+            if expr.tmp_idx not in self._defs:
+                return False
+            inner_idx, inner = self._defs[expr.tmp_idx]
+            return self._inlinable(inner, inner_idx, use_idx)
+        if isinstance(expr, ailment.Expr.BinaryOp):
+            return all(self._inlinable(operand, def_idx, use_idx) for operand in expr.operands)
+        if isinstance(expr, (ailment.Expr.UnaryOp, ailment.Expr.Convert)):
+            return self._inlinable(expr.operand, def_idx, use_idx)
+        return False
+
+    def _handle_Tmp(self, expr_idx: int, expr: Tmp, stmt_idx: int, stmt: Statement | None, block: Block | None):
+        if expr.tmp_idx not in self._defs:
+            return expr
+        if not self._inlinable(expr, stmt_idx, stmt_idx):
+            self.failed = True
+            return expr
+        return self._defs[expr.tmp_idx][1]
 
 
 class _VLABufferBinder(AILBlockViewer):
@@ -596,8 +648,6 @@ class Clinic(Analysis, Serializable):
         self._inline_functions = inline_functions or set()
         self._inlined_counts = {} if inlined_counts is None else inlined_counts
         self._inlining_parents = inlining_parents or set()
-        # net x87 stack effect per callee, shared by the IRegisterResolver passes
-        self._x87_callee_deltas: dict[int, int | None] = {}
         # st(0) register offset after each call (by call instruction address), filled by IRegisterResolver
         self._x87_call_st0: dict[int, int] = {}
         # ftop right before each call (by call instruction address), filled by IRegisterResolver
@@ -676,6 +726,11 @@ class Clinic(Analysis, Serializable):
     #
     # Public methods
     #
+
+    @property
+    def ail_manager(self) -> ailment.Manager:
+        """The AIL manager that owns the AIL graphs of this Clinic."""
+        return self._ail_manager
 
     def block(self, addr, size):
         """
@@ -803,6 +858,10 @@ class Clinic(Analysis, Serializable):
         self._update_progress(22.0, text="Optimizing fresh ailment graph")
         _, ail_graph = self._run_simplification_passes(ail_graph, OptimizationPassStage.AFTER_AIL_GRAPH_CREATION)
 
+        for block in ail_graph:
+            self._lower_guarded_memory_accesses(block)
+        if is_arm_arch(self.project.arch):
+            self._rewrite_thumb_skip_exits(ail_graph)
         if self._rewrite_ites_to_diamonds:
             self._rewrite_ite_expressions(ail_graph)
 
@@ -825,6 +884,7 @@ class Clinic(Analysis, Serializable):
         # ITE-to-diamond rewriting and other fixups above re-lift blocks from VEX, which can reintroduce raw
         # IRegisters. Resolve them again now, while index registers (x87 ftop) are still plain registers.
         ail_graph = self._rewrite_indirect_register_accesses(ail_graph)
+        rewrite_system_register_accesses(self.project, self.function, ail_graph, self._ail_manager)
 
         return self._apply_callsite_prototype_and_calling_convention(ail_graph)
 
@@ -1227,7 +1287,10 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(49.0, text="Running simplifications 1.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_SSA_LEVEL1_TRANSFORMATION,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # register save area has been removed at this point - we should no longer use callee-saved registers in RDA
@@ -1257,6 +1320,7 @@ class Clinic(Analysis, Serializable):
             stack_pointer_tracker=self._spt,
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_SINGLE_BLOCK_SIMPLIFICATION,
+            simplify_changed_blocks=True,
         )
 
         # Make call-sites again so we may identify variadic function arguments
@@ -1284,7 +1348,9 @@ class Clinic(Analysis, Serializable):
         # Run simplification passes
         self._update_progress(47.0, text="Running simplifications 2")
         simplified, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION
+            self._ail_graph,
+            stage=OptimizationPassStage.BEFORE_SSA_LEVEL1_TRANSFORMATION,
+            simplify_changed_blocks=True,
         )
 
         # If the call above reached a fixed point and no optimization pass has touched the graph since, simplifying
@@ -1315,13 +1381,16 @@ class Clinic(Analysis, Serializable):
         self._ail_graph = self._rewrite_windows_chkstk_call(self._ail_graph)
 
         self._update_progress(52.0, text="Updating function call stack argument vvars")
-        rd = self._compute_reaching_definitions(func_args=self.func_args)
-        self._stackarg_offset_manager.update_stackoff_vvars(rd)
+        locator = VVarLocator.from_project(self.project, self._ail_graph, self.func_args)
+        self._stackarg_offset_manager.update_stackoff_vvars(locator)
 
         # Run simplification passes
         self._update_progress(53.0, text="Running simplifications 2.5")
         _, self._ail_graph = self._run_simplification_passes(
-            self._ail_graph, stage=OptimizationPassStage.AFTER_MAKING_CALLSITES, arg_vvars=self.arg_vvars
+            self._ail_graph,
+            stage=OptimizationPassStage.AFTER_MAKING_CALLSITES,
+            arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the second time
@@ -1345,6 +1414,7 @@ class Clinic(Analysis, Serializable):
             stack_items=self.stack_items,
             stage=OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
             arg_vvars=self.arg_vvars,
+            simplify_changed_blocks=True,
         )
 
         # Simplify the entire function for the third time.
@@ -1397,9 +1467,7 @@ class Clinic(Analysis, Serializable):
 
         # Recover variables on AIL blocks
         self._update_progress(80.0, text="Recovering variables")
-        self._recover_and_link_variables(
-            self._ail_graph, self.arg_list, self.arg_vvars, self.vvar_to_vvar, self._type_hints
-        )
+        self._recover_and_link_variables(self._ail_graph, self.arg_vvars, self.vvar_to_vvar, self._type_hints)
 
         self._ail_graph = self._fix_combo_reg_references(self._ail_graph)
 
@@ -1657,13 +1725,13 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue
 
-            # case 3: the callee is a PLT function
-            if target_func.is_plt:
+            # case 3: the callee is a PLT function or a Go stack-growth stub
+            if target_func.is_plt or is_go_stack_growth_function(self.project, target_func):
                 cc = self.project.analyses.CallingConvention(
                     target_func,
                     fail_fast=self._fail_fast,  # type: ignore
@@ -1676,7 +1744,7 @@ class Clinic(Analysis, Serializable):
                         target_func.set_prototype(
                             self.flavor,
                             cc.prototype,
-                            source=PrototypeSource.SIMPROC if cc.proto_from_symbol else PrototypeSource.CCA_LOW,
+                            source=cc.prototype_source,
                         )
                         target_func.prototype_libname = cc.prototype_libname
                     continue
@@ -1771,6 +1839,8 @@ class Clinic(Analysis, Serializable):
                 # it, and this is one function, so asking them is cheap
                 analyze_callsites=True,
                 flavor=self.flavor,
+                # Clinic still reads the graphs of this function, so we keep them
+                clear_func_graphs=False,
             )
 
             new_proto = self.function.get_prototype(self.flavor)
@@ -2116,8 +2186,6 @@ class Clinic(Analysis, Serializable):
         Returns ``None`` when the block was produced in a way the direct re-lift can't faithfully reproduce, e.g.,
         patched/self-modifying memory, the P-code engine, or a non-VEX/ARM-thumb edge case.
         """
-        if "vex" not in ailment.available_converters:
-            return None
         engine = self.project.factory.default_engine
         # Bail if the engine would instead read from patched/self-modifying state, or isn't VEX.
         if getattr(engine, "selfmodifying_code", False):
@@ -2693,6 +2761,7 @@ class Clinic(Analysis, Serializable):
             arg_vvars=arg_vvars,
             avoid_vvar_ids=preserve_vvar_ids,
             remove_dead_assignments=remove_dead_assignments,
+            keep_referenced_arg_copies=self.flavor != Flavors.GO_FLAVOR,
         )
         # cache the simplifier's RDA analysis
         self.reaching_definitions = simp._reaching_definitions
@@ -2722,11 +2791,18 @@ class Clinic(Analysis, Serializable):
         stage: OptimizationPassStage = OptimizationPassStage.AFTER_GLOBAL_SIMPLIFICATION,
         stack_items: dict[int, StackItem] | None = None,
         stack_pointer_tracker=None,
+        simplify_changed_blocks: bool = False,
         **kwargs,
     ) -> tuple[bool, networkx.DiGraph]:
         """
+        :param simplify_changed_blocks: Simplify the blocks that each pass changed. Only use it once all blocks
+                                        have been simplified.
         :return: A tuple of (any simplifications were made and the graph was changed, the resulting AIL graph).
         """
+
+        stmts_before: dict[ailment.Address, list[ailment.Statement]] | None = None
+        if simplify_changed_blocks:
+            stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
 
         addr_and_idx_to_blocks: dict[ailment.Address, ailment.Block] = {}
         addr_to_blocks: dict[int, set[ailment.Block]] = defaultdict(set)
@@ -2782,10 +2858,44 @@ class Clinic(Analysis, Serializable):
                 ail_graph = a.out_graph
                 self.vvar_id_start = a.vvar_id_start
                 simplified = True
+                if stmts_before is not None:
+                    changed_blocks = self._blocks_with_changed_statements(ail_graph, stmts_before)
+                    if changed_blocks:
+                        self._simplify_blocks(
+                            ail_graph,
+                            stack_pointer_tracker=self._spt,
+                            preserve_vvar_ids=self._preserve_vvar_ids,
+                            type_hints=self._type_hints,
+                            only_blocks=changed_blocks,
+                        )
+                        addr_and_idx_to_blocks.clear()
+                        addr_to_blocks.clear()
+                        AILGraphWalker(ail_graph, _updatedict_handler).walk()
+                    stmts_before = {(block.addr, block.idx): list(block.statements) for block in ail_graph}
             if stack_items is not None and a.stack_items:
                 stack_items.update(a.stack_items)
 
         return simplified, ail_graph
+
+    @staticmethod
+    def _blocks_with_changed_statements(
+        ail_graph: networkx.DiGraph, stmts_before: dict[ailment.Address, list[ailment.Statement]]
+    ) -> set[ailment.Address]:
+        """
+        Find the blocks that are new or whose statements are no longer the same objects as in `stmts_before`.
+        """
+
+        changed: set[ailment.Address] = set()
+        for block in ail_graph:
+            key = block.addr, block.idx
+            before = stmts_before.get(key)
+            if (
+                before is None
+                or len(before) != len(block.statements)
+                or any(a is not b for a, b in zip(before, block.statements))
+            ):
+                changed.add(key)
+        return changed
 
     @timethis
     def _create_function_argument_vvars(self, arg_list) -> dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]]:
@@ -2877,6 +2987,7 @@ class Clinic(Analysis, Serializable):
             ail_manager=self._ail_manager,
             ssa_tmps=True,
             ssa_stackvars=True,
+            stack_pointer_tracker=self._spt,
             func_args=func_args,
             vvar_id_start=self.vvar_id_start,
             flavor=self.flavor,
@@ -3052,8 +3163,11 @@ class Clinic(Analysis, Serializable):
         Simplify all function call statements.
         """
 
-        # Computing reaching definitions
-        rd = self._compute_reaching_definitions(func_args=func_args) if func_args is not None else None
+        rd = (
+            self._compute_reaching_definitions(func_args=func_args, use_callee_saved_regs_at_return=False)
+            if func_args is not None
+            else None
+        )
 
         stackarg_offset_manager = StackArgOffsetManager(self.project.arch.bits)
         removed_vvar_ids = set()
@@ -3364,10 +3478,15 @@ class Clinic(Analysis, Serializable):
             return
 
         existing_proto = self.function.get_prototype(self.flavor)
+        # the arguments may be declared while the return type is a guess
+        args_declared = existing_proto is not None and self.function.is_prototype_args_groundtruth_for(self.flavor)
 
         variables = self.kb.dec_variables[self.function.addr]
         func_args: list[SimType] = []
         for idx, arg in enumerate(arg_list):
+            if args_declared and existing_proto is not None and idx < len(existing_proto.args):
+                func_args.append(existing_proto.args[idx])
+                continue
             func_arg = None
             arg_ty = variables.get_variable_type(arg)
             if arg_ty is not None and not type_fits_variable(arg_ty, arg, self.project.arch):
@@ -3414,7 +3533,7 @@ class Clinic(Analysis, Serializable):
         # the CC sees two separate int args instead of one double.  Merge adjacent
         # 4-byte int stack args into doubles when they are passed together to
         # callees expecting double parameters.
-        if self.project.arch.name == "X86":
+        if self.project.arch.name == "X86" and not args_declared:
             func_args, arg_list = self._merge_adjacent_stack_args_to_doubles(func_args, arg_list)
 
         returnty = variables.get_variable_type(self.func_ret_var)
@@ -3665,7 +3784,6 @@ class Clinic(Analysis, Serializable):
     def _recover_and_link_variables(
         self,
         ail_graph,
-        arg_list: list,
         arg_vvars: dict[int, tuple[ailment.Expr.VirtualVariable, SimVariable]],
         vvar2vvar: dict[int, int],
         type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]],
@@ -3678,17 +3796,16 @@ class Clinic(Analysis, Serializable):
         tmp_kb = KnowledgeBase(self.project)
         tmp_kb.functions = self.kb.functions
         tmp_kb.register_plugin("variables", self.kb.dec_variables)
+        tmp_kb.register_plugin("labels", self.kb.labels)
         stack_region_vars = self._seed_stack_regions(vvar2vvar, ail_graph, arg_vvars)
         cfti = CrossFunctionTypeInference(self.project, self.kb, self.function, self.flavor)
         cfti.populate_global_variables(tmp_kb.variables.get_global_manager(self.flavor))
-        vr = self.project.analyses.VariableRecoveryFast(
+        vr = self.project.analyses.VariableRecoverySSA(
             self.function,  # pylint:disable=unused-variable
             fail_fast=self._fail_fast,  # type: ignore
             func_graph=ail_graph,
             entry_node_addr=self.entry_node_addr,
             kb=tmp_kb,  # type: ignore
-            track_sp=False,
-            func_args=arg_list,
             func_ret_var=self.func_ret_var,
             unify_variables=False,
             func_arg_vvars=arg_vvars,
@@ -3749,7 +3866,7 @@ class Clinic(Analysis, Serializable):
                     # decompiler's own earlier guess back would freeze it across re-decompilations). A guessed
                     # prototype still contributes its stack-passed FP argument types, whose widths the CC read
                     # reliably from the load size.
-                    if self.function.is_prototype_groundtruth_for(self.flavor) or (
+                    if self.function.is_prototype_args_groundtruth_for(self.flavor) or (
                         isinstance(arg_type, (SimTypeFloat, SimTypeDouble)) and not is_fp_reg_arg
                     ):
                         for tv in vr.var_to_typevars[variable]:
@@ -4160,7 +4277,7 @@ class Clinic(Analysis, Serializable):
                 self._set_expr_variable(expr, var, offset)
             else:
                 for operand in expr.operands:
-                    if expr.floating_point and isinstance(operand, ailment.Expr.Const):
+                    if expr.op in ailment.Expr.FLOAT_OPS and isinstance(operand, ailment.Expr.Const):
                         # floating point constants aren't addresses
                         continue
                     self._link_variables_on_expr(variable_manager, global_variables, block, stmt_idx, stmt, operand)
@@ -4552,7 +4669,7 @@ class Clinic(Analysis, Serializable):
         """Check if an expression tree (resolving Tmps) contains a CmpF operation."""
         if isinstance(expr, ailment.Expr.Tmp) and tmp_defs is not None:
             expr = Clinic._resolve_tmp(expr, tmp_defs, depth=depth)
-        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == "CmpF":
+        if isinstance(expr, ailment.Expr.BinaryOp) and expr.op == BinaryOpKind.CmpF:
             return True
         if isinstance(expr, ailment.Expr.BinaryOp):
             return any(Clinic._expr_contains_cmpf(op, tmp_defs, depth - 1) for op in expr.operands)
@@ -4567,9 +4684,9 @@ class Clinic(Analysis, Serializable):
         """Check if an ITE's condition derives from a CmpF operation.
 
         CMOV instructions emitted by GCC for floating-point equality checks use
-        bit extractions from CmpF results as the condition.  The X87CmpF peephole
-        optimization can simplify these ITE expressions into CmpEQ, but only if
-        they remain as ITE expressions (not converted to diamond control flow).
+        bit extractions from CmpF results as the condition.  X87StatusWordSimplifier
+        can simplify these ITE expressions into CmpEQ, but only if they remain as
+        ITE expressions (not converted to diamond control flow).
         """
         if tmp_defs is None:
             return False
@@ -4602,7 +4719,7 @@ class Clinic(Analysis, Serializable):
         e = Clinic._resolve_tmp(expr, tmp_defs) if tmp_defs is not None else expr
         if isinstance(e, ailment.Expr.Register) and lo <= e.reg_offset < hi:
             return True
-        if isinstance(e, ailment.Expr.BinaryOp) and e.op.startswith("Cmp"):
+        if isinstance(e, ailment.Expr.BinaryOp) and e.op in ailment.Expr.COMPARISON_OPS:
             return any(Clinic._expr_reads_fptag(op, tmp_defs, arch) for op in e.operands)
         return False
 
@@ -4629,12 +4746,86 @@ class Clinic(Analysis, Serializable):
                     continue
                 cond = ite.cond
                 if arms == (0, 1):
-                    cond = ailment.Expr.UnaryOp(cond.idx, "Not", cond, bits=1, **cond.tags)
+                    cond = ailment.Expr.UnaryOp(cond.idx, ailment.Expr.UnaryOpKind.Not, cond, bits=1, **cond.tags)
                 conv = ailment.Expr.Convert(ite.idx, 1, ite.bits, False, cond, **ite.tags)
                 stmts[i] = ailment.Stmt.Assignment(stmt.idx, stmt.dst, conv, **stmt.tags)
                 changed = True
             if changed:
                 block.statements = stmts
+
+    def _lower_guarded_memory_accesses(self, block: ailment.Block) -> None:
+        """
+        Rewrite guarded loads and guarded stores into ITE expressions. VEX lifts conditional load and store
+        instructions of ARM into guarded loads and stores, and the rest of the decompiler does not read the guards.
+        """
+        for idx, stmt in enumerate(block.statements):
+            if isinstance(stmt, ailment.Stmt.Store) and stmt.guard is not None:
+                old_value = ailment.Expr.Load(
+                    self._ail_manager.next_atom(), stmt.addr, stmt.size, stmt.endness, **stmt.tags
+                )
+                data = ailment.Expr.ITE(self._ail_manager.next_atom(), stmt.guard, stmt.data, old_value, **stmt.tags)
+                block.statements[idx] = ailment.Stmt.Store(
+                    stmt.idx, stmt.addr, data, stmt.size, stmt.endness, **stmt.tags
+                )
+            elif isinstance(stmt, Assignment):
+                src = stmt.src
+                load = src.operand if isinstance(src, ailment.Expr.Convert) else src
+                if not (isinstance(load, ailment.Expr.Load) and load.guard is not None and load.alt is not None):
+                    continue
+                value: Expression = ailment.Expr.Load(load.idx, load.addr, load.size, load.endness, **stmt.tags)
+                if isinstance(src, ailment.Expr.Convert):
+                    value = ailment.Expr.Convert(src.idx, src.from_bits, src.to_bits, src.is_signed, value, **stmt.tags)
+                ite = ailment.Expr.ITE(self._ail_manager.next_atom(), load.guard, value, load.alt, **stmt.tags)
+                block.statements[idx] = Assignment(stmt.idx, stmt.dst, ite, **stmt.tags)
+
+    def _rewrite_thumb_skip_exits(self, ail_graph) -> None:
+        """
+        VEX lifts a conditional THUMB instruction that it cannot express with ITE expressions, such as `vldrgt`,
+        into a conditional exit to the next instruction. The next instruction is in the same block when the CFG does
+        not split the block there, and then the exit has no target block. We rewrite the register writes that the exit
+        skips into ITE expressions and remove the exit.
+        """
+        for block in ail_graph:
+            block_end = block.addr + block.original_size
+            idx = 0
+            while idx < len(block.statements) - 1:
+                stmt = block.statements[idx]
+                idx += 1
+                if not (
+                    isinstance(stmt, ailment.Stmt.ConditionalJump)
+                    and isinstance(stmt.true_target, ailment.Expr.Const)
+                    and block.addr & 1
+                ):
+                    continue
+                ins_addr = stmt.tags["ins_addr"]
+                target = stmt.true_target.value
+                if not ins_addr < target < block_end:
+                    continue
+                # the skipped statements are the remaining statements of this instruction
+                end = idx
+                while end < len(block.statements) and block.statements[end].tags["ins_addr"] == ins_addr:
+                    end += 1
+                if end == len(block.statements) or block.statements[end].tags["ins_addr"] != target:
+                    continue
+                skipped = block.statements[idx:end]
+                if not all(
+                    isinstance(s, Assignment) and isinstance(s.dst, (Tmp, ailment.Expr.Register)) for s in skipped
+                ):
+                    continue
+                new_stmts = []
+                for s in skipped:
+                    assert isinstance(s, Assignment)
+                    if isinstance(s.dst, ailment.Expr.Register):
+                        old_value = ailment.Expr.Register(
+                            self._ail_manager.next_atom(), s.dst.reg_offset, s.dst.bits, **s.dst.tags
+                        )
+                        ite = ailment.Expr.ITE(
+                            self._ail_manager.next_atom(), stmt.condition, old_value, s.src, **s.tags
+                        )
+                        s = Assignment(s.idx, s.dst, ite, **s.tags)
+                    new_stmts.append(s)
+                block.statements = block.statements[: idx - 1] + new_stmts + block.statements[end:]
+                idx -= 1
 
     def _rewrite_ite_expressions(self, ail_graph):
         cfg = self._cfg
@@ -4680,26 +4871,233 @@ class Clinic(Analysis, Serializable):
             if ite_ins_addrs:
                 block_addr = block.addr
                 for ite_ins_addr in ite_ins_addrs:
-                    block_addr = self._create_triangle_for_ite_expression(ail_graph, block_addr, ite_ins_addr)
+                    if ite_ins_addr < block_addr:
+                        # already part of the arms of the previous triangle
+                        continue
+                    block_addr = self._create_triangle_for_ite_expression(
+                        ail_graph, block_addr, ite_ins_addr, block.addr
+                    )
                     if block_addr is None or block_addr >= block.addr + block.original_size:
                         break
         # a triangle relifts its head from the binary, which brings a folded ITE back
         self._fold_bool_ites(ail_graph)
 
-    def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int):
+    def _is_it_predicated(self, ctx_addr: int, ins_addr: int) -> bool:
+        """
+        Whether the THUMB instruction at ins_addr is predicated by an IT instruction. Capstone tracks the IT state
+        only within one disassembly run, so we disassemble from ctx_addr, the start of the enclosing block.
+        """
+        if not (is_arm_arch(self.project.arch) and ins_addr & 1) or ins_addr < ctx_addr:
+            return False
+        block = self.project.factory.block(ctx_addr, size=ins_addr - ctx_addr + 2)
+        for insn in block.capstone.insns:
+            if insn.address == ins_addr:
+                return insn.insn.cc not in (capstone.arm.ARM_CC_AL, capstone.arm.ARM_CC_INVALID)
+        return False
+
+    def _lift_with_context(self, ctx_addr: int, end: int) -> ailment.Block | None:
+        vex_block = self.project.factory.block(ctx_addr, size=end - ctx_addr, cross_insn_opt=False)
+        if vex_block.size != end - ctx_addr:
+            return None
+        full = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+        self._lower_guarded_memory_accesses(full)
+        return full
+
+    def _relift_range(
+        self, ctx_addr: int, start: int, end: int, take_true: bool | None = None, all_related: bool = False
+    ) -> ailment.Block | None:
+        """
+        Lift [start, end) into an AIL block. A THUMB instruction that is lifted without its IT instruction loses its
+        condition, so we lift THUMB code from `ctx_addr`, which is the start of the enclosing block, and drop the
+        statements before `start`. With take_true, select the arm of the ITEs (see _select_ite_arms).
+        """
+        if not (is_arm_arch(self.project.arch) and start & 1):
+            vex_block = self.project.factory.block(start, size=end - start, cross_insn_opt=False)
+            block = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
+            self._lower_guarded_memory_accesses(block)
+            if take_true is not None and not self._select_ite_arms(block, take_true, all_related):
+                return None
+            return block
+
+        full = self._lift_with_context(ctx_addr, end)
+        if full is None:
+            return None
+        first = next((i for i, stmt in enumerate(full.statements) if stmt.tags["ins_addr"] >= start), None)
+        if first is None:
+            return None
+        if take_true is not None:
+            # select before inlining: the conditions of later IT instructions read registers that the earlier ones
+            # overwrite, so they cannot be moved into a block of their own
+            if not self._select_ite_arms(full, take_true, all_related, start_idx=first):
+                return None
+            self._remove_unused_tmp_defs(full, first)
+        inliner = OuterTmpInliner(full.statements, first)
+        stmts = [
+            inliner.walk_statement(stmt, None, first + i)
+            for i, stmt in enumerate(full.statements[first:])
+            if not self._is_repeated_register_write(full.statements, first + i)
+        ]
+        if inliner.failed:
+            return None
+        return ailment.Block(start, end - start, statements=stmts)
+
+    @staticmethod
+    def _remove_unused_tmp_defs(block: ailment.Block, first: int) -> None:
+        """
+        Remove the tmp definitions from index `first` on that no statement uses, such as the conditions of the ITEs
+        that _select_ite_arms resolved.
+        """
+        used: set[int] = set()
+
+        class _TmpUses(AILBlockViewer):
+            def _handle_Tmp(self, expr_idx, expr, stmt_idx, stmt, block):  # pylint:disable=unused-argument
+                used.add(expr.tmp_idx)
+
+        viewer = _TmpUses()
+        stmts = list(block.statements)
+        while True:
+            used.clear()
+            for idx, stmt in enumerate(stmts):
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, Tmp):
+                    viewer._handle_expr(0, stmt.src, idx, stmt, None)
+                else:
+                    viewer.walk_statement(stmt, None, idx)
+            kept = [
+                stmt
+                for idx, stmt in enumerate(stmts)
+                if idx < first
+                or not (isinstance(stmt, Assignment) and isinstance(stmt.dst, Tmp) and stmt.dst.tmp_idx not in used)
+            ]
+            if len(kept) == len(stmts):
+                break
+            stmts = kept
+        block.statements = stmts
+
+    @staticmethod
+    def _is_repeated_register_write(statements: list[Statement], idx: int) -> bool:
+        """
+        Whether statements[idx] writes a register with the tmp that the previous write to the register used. VEX
+        repeats the flag thunk of the last flag-setting instruction in every IT-predicated instruction.
+        """
+        stmt = statements[idx]
+        if not (isinstance(stmt, Assignment) and isinstance(stmt.dst, AILRegister) and isinstance(stmt.src, Tmp)):
+            return False
+        for prev in reversed(statements[:idx]):
+            if isinstance(prev, Assignment) and isinstance(prev.dst, AILRegister):
+                dst = prev.dst
+                if dst.reg_offset == stmt.dst.reg_offset and dst.size == stmt.dst.size:
+                    return isinstance(prev.src, Tmp) and prev.src.tmp_idx == stmt.src.tmp_idx
+                if (
+                    dst.reg_offset < stmt.dst.reg_offset + stmt.dst.size
+                    and stmt.dst.reg_offset < dst.reg_offset + dst.size
+                ):
+                    return False
+        return False
+
+    @staticmethod
+    def _same_condition(ref: Expression, cond: Expression) -> bool | None:
+        """
+        True if cond is the comparison ref, False if it is the negation of ref, None if the two are unrelated.
+        """
+        if not (isinstance(ref, ailment.Expr.BinaryOp) and isinstance(cond, ailment.Expr.BinaryOp)):
+            return None
+        negated_op = ailment.Expr.BinaryOp.COMPARISON_NEGATION.get(ref.op)
+        if negated_op is None or not all(a.likes(b) for a, b in zip(ref.operands, cond.operands)):
+            return None
+        if cond.op == ref.op:
+            return True
+        return False if cond.op == negated_op else None
+
+    @staticmethod
+    def _ite_condition(ite: ailment.Expr.ITE, tmp_defs: dict[int, Expression]) -> Expression:
+        return Clinic._resolve_tmp(ite.cond, tmp_defs)
+
+    def _it_arms_end(self, ctx_addr: int, ite_ins_addr: int, first_insn_end: int, block_end: int) -> int:
+        """
+        Find the end of the run of THUMB instructions after ite_ins_addr that are predicated on the condition of the
+        ITE at ite_ins_addr or on its negation.
+        """
+        block = self._lift_with_context(ctx_addr, block_end)
+        if block is None:
+            return first_insn_end
+        tmp_defs = BlockDefs(block.statements).tmps
+        conds_by_insn: dict[int, list[Expression]] = {}
+        for stmt in block.statements:
+            if stmt.tags["ins_addr"] < ite_ins_addr:
+                continue
+            conds = conds_by_insn.setdefault(stmt.tags["ins_addr"], [])
+            if isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
+                conds.append(self._ite_condition(stmt.src, tmp_defs))
+            elif isinstance(stmt, ailment.Stmt.Store) and isinstance(stmt.data, ailment.Expr.ITE):
+                conds.append(self._ite_condition(stmt.data, tmp_defs))
+        ref = None
+        for ins_addr, conds in conds_by_insn.items():
+            if ins_addr == ite_ins_addr:
+                if not conds:
+                    return first_insn_end
+                ref = conds[0]
+            elif ref is None or len(conds) != 1 or self._same_condition(ref, conds[0]) is None:
+                return ins_addr
+        return block_end
+
+    def _select_ite_arms(self, block: ailment.Block, take_true: bool, all_related: bool, start_idx: int = 0) -> bool:
+        """
+        Replace the first ITE of the block with its true or false value. With all_related, do the same for the later
+        ITEs on the same or the negated condition.
+        """
+        tmp_defs = BlockDefs(block.statements).tmps
+        ref = None
+        dropped: set[int] = set()
+        for idx, stmt in enumerate(block.statements):
+            if idx < start_idx:
+                continue
+            if isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
+                ite = stmt.src
+            elif isinstance(stmt, ailment.Stmt.Store) and isinstance(stmt.data, ailment.Expr.ITE) and ref is not None:
+                # a conditional store, see _lower_guarded_memory_accesses
+                ite = stmt.data
+            else:
+                continue
+            cond = self._ite_condition(ite, tmp_defs)
+            if ref is None:
+                ref = cond
+                same = True
+            elif not all_related:
+                break
+            else:
+                same = self._same_condition(ref, cond)
+                if same is None:
+                    continue
+            value = ite.iftrue if same == take_true else ite.iffalse
+            if isinstance(stmt, Assignment):
+                block.statements[idx] = Assignment(stmt.idx, stmt.dst, value, **stmt.tags)
+            elif isinstance(value, ailment.Expr.Load) and value.addr.likes(stmt.addr):
+                # the store writes the old value back in this arm
+                dropped.add(idx)
+            else:
+                block.statements[idx] = ailment.Stmt.Store(
+                    stmt.idx, stmt.addr, value, stmt.size, stmt.endness, **stmt.tags
+                )
+        if dropped:
+            block.statements = [stmt for idx, stmt in enumerate(block.statements) if idx not in dropped]
+        return ref is not None
+
+    def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int, ctx_addr: int):
         ite_insn_only_block = self.project.factory.block(ite_ins_addr, num_inst=1)
         ite_insn_size = ite_insn_only_block.size
         assert ite_insn_size is not None
-        if ite_insn_size <= 2:  # we need an address for true_block and another address for false_block
+        if ite_insn_size < 2:  # the arms take their addresses from inside the instruction
+            return None
+        if ite_insn_size == 2 and not self._is_it_predicated(ctx_addr, ite_ins_addr):
+            # other 2-byte THUMB instructions with ITEs (shifts by a register) are better left as expressions
             return None
         if ite_insn_only_block.vex.exit_statements:
             return None
 
         # relift the head and the ITE instruction
-        new_head = self.project.factory.block(
-            block_addr, size=ite_ins_addr - block_addr + ite_insn_size, cross_insn_opt=False
-        )
-        new_head_ail = ailment.IRSBConverter.convert(new_head.vex, self._ail_manager)
+        new_head_ail = self._relift_range(ctx_addr, block_addr, ite_ins_addr + ite_insn_size)
+        if new_head_ail is None:
+            return None
         # remove all statements between the ITE expression and the very end of the block. Earlier instructions in
         # the head may keep ITEs of their own (x87 fptag checks), so match on the instruction address.
         ite_expr_stmt_idx = None
@@ -4722,6 +5120,11 @@ class Clinic(Analysis, Serializable):
         # build the conditional jump
         true_block_addr = ite_ins_addr + 1
         false_block_addr = ite_ins_addr + 2
+        false_target_kwargs = {}
+        if ite_insn_size == 2:
+            # ite_ins_addr + 2 is the next instruction, so both arms use the address inside this instruction
+            false_block_addr = true_block_addr
+            false_target_kwargs["false_target_idx"] = 1
         cond_jump_stmt = ailment.Stmt.ConditionalJump(
             ite_expr_stmt.idx,
             ite_expr.cond,
@@ -4731,64 +5134,43 @@ class Clinic(Analysis, Serializable):
             ailment.Expr.Const(
                 self._ail_manager.next_atom(), false_block_addr, self.project.arch.bits, **ite_expr_stmt.tags
             ),
+            **false_target_kwargs,
             **ite_expr_stmt.tags,
         )
         new_head_ail.statements.append(cond_jump_stmt)
 
-        # build the true block
-        true_block = self.project.factory.block(ite_ins_addr, num_inst=1)
-        true_block_ail = ailment.IRSBConverter.convert(true_block.vex, self._ail_manager)
-        true_block_ail.addr = true_block_addr
-
-        ite_expr_stmt_idx = None
-        ite_expr_stmt = None
-        for idx, stmt in enumerate(true_block_ail.statements):
-            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
-                ite_expr_stmt_idx = idx
-                ite_expr_stmt = stmt
-                break
-        if ite_expr_stmt_idx is None:
-            return None
-        assert ite_expr_stmt is not None and isinstance(ite_expr_stmt.src, ailment.Expr.ITE)
-
-        true_block_ail.statements[ite_expr_stmt_idx] = ailment.Stmt.Assignment(
-            ite_expr_stmt.idx, ite_expr_stmt.dst, ite_expr_stmt.src.iftrue, **ite_expr_stmt.tags
-        )
-
-        # build the false block
-        false_block = self.project.factory.block(ite_ins_addr, num_inst=1, cross_insn_opt=False)
-        false_block_ail = ailment.IRSBConverter.convert(false_block.vex, self._ail_manager)
-        false_block_ail.addr = false_block_addr
-
-        ite_expr_stmt_idx = None
-        ite_expr_stmt = None
-        for idx, stmt in enumerate(false_block_ail.statements):
-            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
-                ite_expr_stmt_idx = idx
-                ite_expr_stmt = stmt
-                break
-        if ite_expr_stmt_idx is None:
-            return None
-        assert ite_expr_stmt is not None and isinstance(ite_expr_stmt.src, ailment.Expr.ITE)
-
-        false_block_ail.statements[ite_expr_stmt_idx] = ailment.Stmt.Assignment(
-            ite_expr_stmt.idx, ite_expr_stmt.dst, ite_expr_stmt.src.iffalse, **ite_expr_stmt.tags
-        )
-
         original_block = next(iter(b for b in ail_graph if b.addr == block_addr))
+        original_block_end = block_addr + original_block.original_size
+        arms_end = ite_ins_addr + ite_insn_size
+        in_thumb = is_arm_arch(self.project.arch) and bool(ite_ins_addr & 1)
+        if in_thumb:
+            # the following instructions of the same IT block belong to the two arms as well
+            arms_end = self._it_arms_end(ctx_addr, ite_ins_addr, arms_end, original_block_end)
+
+        # build the true block and the false block
+        true_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end, take_true=True, all_related=in_thumb)
+        false_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end, take_true=False, all_related=in_thumb)
+        if true_block_ail is None or false_block_ail is None:
+            return None
+        if ite_insn_size == 2 and not any(
+            isinstance(stmt, ailment.Stmt.Store) for stmt in true_block_ail.statements + false_block_ail.statements
+        ):
+            # register writes alone are better left as ITEs, which later become ternary or boolean expressions
+            return None
+        true_block_ail.addr = true_block_addr
+        false_block_ail.addr = false_block_addr
+        if false_target_kwargs:
+            false_block_ail.idx = false_target_kwargs["false_target_idx"]
 
         original_block_in_edges = list(ail_graph.in_edges(original_block, data=True))
         original_block_out_edges = list(ail_graph.out_edges(original_block, data=True))
 
         # build the target block if the target block does not exist in the current function
-        end_block_addr = ite_ins_addr + ite_insn_size
-        if block_addr < end_block_addr < block_addr + original_block.original_size:
-            end_block = self.project.factory.block(
-                ite_ins_addr + ite_insn_size,
-                size=block_addr + original_block.original_size - (ite_ins_addr + ite_insn_size),
-                cross_insn_opt=False,
-            )
-            end_block_ail = ailment.IRSBConverter.convert(end_block.vex, self._ail_manager)
+        end_block_addr = arms_end
+        if block_addr < end_block_addr < original_block_end:
+            end_block_ail = self._relift_range(ctx_addr, end_block_addr, original_block_end)
+            if end_block_ail is None:
+                return None
         else:
             try:
                 end_block_ail = next(iter(b for b in ail_graph if b.addr == end_block_addr))
@@ -4803,7 +5185,7 @@ class Clinic(Analysis, Serializable):
             if (  # pylint:disable=no-member
                 isinstance(stmt, ailment.Stmt.Assignment)
                 and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                and stmt.src.op == "Sar"
+                and stmt.src.op == BinaryOpKind.Sar
             ):
                 return None
 
@@ -5049,6 +5431,7 @@ class Clinic(Analysis, Serializable):
             last_cmp_stmt_0 is not None
             and last_cmp_stmt_1 is not None
             and last_cmp_stmt_0.src.op == last_cmp_stmt_1.src.op
+            and last_cmp_stmt_0.src.signed == last_cmp_stmt_1.src.signed
             and last_cmp_stmt_0.src.operands[1].likes(last_cmp_stmt_1.src.operands[1])
         )
 
@@ -5327,7 +5710,7 @@ class Clinic(Analysis, Serializable):
 
     @staticmethod
     def _collect_externs(ail_graph, kb, variable_map: VariableMap, flavor: str | None):
-        global_vars = kb.dec_variables.get_global_manager(flavor).get_variables()
+        global_manager = kb.dec_variables.get_global_manager(flavor)
         walker = ailment.AILBlockRewriter()
         variables = set()
 
@@ -5342,13 +5725,13 @@ class Clinic(Analysis, Serializable):
                 variable_map.variable(expr),
                 variable_map.reference_variable(expr),
             ]:
-                if v and v in global_vars:
+                if v and global_manager.has_variable(v):
                     variables.add(v)
             return ailment.AILBlockRewriter._handle_expr(walker, expr_idx, expr, stmt_idx, stmt, block)
 
         def handle_Store(stmt_idx: int, stmt: ailment.statement.Store, block: ailment.Block | None):
             store_var = variable_map.variable(stmt)
-            if store_var and store_var in global_vars:
+            if store_var and global_manager.has_variable(store_var):
                 variables.add(store_var)
             return ailment.AILBlockRewriter._handle_Store(walker, stmt_idx, stmt, block)
 
@@ -5369,7 +5752,6 @@ class Clinic(Analysis, Serializable):
                 self.kb,
                 self.function,
                 ail_graph,
-                callee_deltas=self._x87_callee_deltas,
                 call_st0=self._x87_call_st0,
                 call_ftop=self._x87_call_ftop,
             ).resolve()
@@ -5484,7 +5866,7 @@ class Clinic(Analysis, Serializable):
     def parse_variable_addr(self, addr: ailment.Expr.Expression) -> tuple[Any, Any]:
         if isinstance(addr, ailment.Expr.Const):
             return addr, 0
-        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == "Add":
+        if isinstance(addr, ailment.Expr.BinaryOp) and addr.op == BinaryOpKind.Add:
             op0, op1 = addr.operands
             if (
                 isinstance(op0, ailment.Expr.Const)
@@ -5832,7 +6214,7 @@ class Clinic(Analysis, Serializable):
                         and (
                             isinstance(last_stmt, ailment.Stmt.ConditionalJump)
                             and isinstance(last_stmt.condition, ailment.Expr.BinaryOp)
-                            and last_stmt.condition.op == "CmpEQ"
+                            and last_stmt.condition.op == BinaryOpKind.CmpEQ
                             and isinstance(last_stmt.condition.operands[0], ailment.Expr.StackBaseOffset)
                             and last_stmt.condition.operands[0].offset == -0x1000
                             and isinstance(last_stmt.condition.operands[1], ailment.Expr.Register)
@@ -5845,7 +6227,7 @@ class Clinic(Analysis, Serializable):
                         alloca_node = node
                         sp_equal_to = ailment.Expr.BinaryOp(
                             self._ail_manager.next_atom(),
-                            "Sub",
+                            ailment.Expr.BinaryOpKind.Sub,
                             [
                                 ailment.Expr.Register(
                                     self._ail_manager.next_atom(),
@@ -5897,7 +6279,7 @@ class Clinic(Analysis, Serializable):
             return True
         return (
             isinstance(expr, ailment.Expr.UnaryOp)
-            and expr.op == "Reference"
+            and expr.op == UnaryOpKind.Reference
             and isinstance(expr.operand, ailment.Expr.VirtualVariable)
             and expr.operand.was_stack
         )
@@ -5975,7 +6357,7 @@ class Clinic(Analysis, Serializable):
                     isinstance(stmt, ailment.Stmt.Assignment)
                     and self._is_sp_vvar(stmt.dst)
                     and isinstance(stmt.src, ailment.Expr.BinaryOp)
-                    and stmt.src.op == "Sub"
+                    and stmt.src.op == BinaryOpKind.Sub
                     and self._vla_is_stack_ref(stmt.src.operands[0])
                     and not isinstance(stmt.src.operands[1], ailment.Expr.Const)
                 ):
@@ -6006,7 +6388,7 @@ class Clinic(Analysis, Serializable):
                         ref = src.varid
                     elif (
                         isinstance(src, ailment.Expr.BinaryOp)
-                        and src.op in ("Add", "Sub")
+                        and src.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
                         and isinstance(src.operands[0], ailment.Expr.VirtualVariable)
                         and isinstance(src.operands[1], ailment.Expr.Const)
                     ):
@@ -6159,7 +6541,7 @@ class Clinic(Analysis, Serializable):
 
                         if t is not None:
                             arg_type = t
-                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == "Reference":
+                    elif isinstance(arg_expr, ailment.Expr.UnaryOp) and arg_expr.op == UnaryOpKind.Reference:
                         # &a; the type becomes a pointer to type(a)
                         inner = arg_expr.operand
                         v = self.variable_map.variable(inner)
@@ -6206,7 +6588,7 @@ class Clinic(Analysis, Serializable):
             if not self.kb.functions.contains_addr(func_addr):
                 continue
             func = self.kb.functions.get_by_addr(func_addr)
-            if func.is_prototype_groundtruth_for(self.flavor):
+            if func.is_prototype_args_groundtruth_for(self.flavor):
                 # already has a "good" prototype; don't overwrite it
                 continue
             func_proto = func.get_prototype(self.flavor)
@@ -6262,15 +6644,19 @@ class Clinic(Analysis, Serializable):
                 ).with_arch(self.project.arch)
                 func.set_prototype(self.flavor, new_type, source=PrototypeSource.CALLSITE_DECOMPILER)
 
-    def _compute_reaching_definitions(self, func_args=None) -> SRDAModel:
+    def _compute_reaching_definitions(
+        self, func_args=None, use_callee_saved_regs_at_return: bool | None = None
+    ) -> SRDAModel:
         # Computing reaching definitions
         # TODO: Refactor this into a method of the upcoming AILFunctionGraph class.
+        if use_callee_saved_regs_at_return is None:
+            use_callee_saved_regs_at_return = not self._register_save_areas_removed
         return SReachingDefinitions(
             self.project,
             subject=self.function,
             func_graph=self._ail_graph,
             func_args=func_args if func_args is not None else self.func_args,
-            use_callee_saved_regs_at_return=not self._register_save_areas_removed,
+            use_callee_saved_regs_at_return=use_callee_saved_regs_at_return,
         ).model
 
     def resolve_peephole_optimizations(self) -> None:

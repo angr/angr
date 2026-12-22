@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import uuid
 import weakref
 from collections import defaultdict
@@ -121,14 +122,59 @@ class RuntimeDbForkCondom:
         if self.rtdb is None:
             return
         try:
+            # The threads that held transactions or were growing the map do not exist in the child process
+            self.rtdb._init_txn_gate()
             self.rtdb.reopen_lmdb()
         except ReferenceError:
             self.rtdb = None
 
 
+class RuntimeDbTransaction:
+    """
+    A context manager of an LMDB transaction that tells its RuntimeDb when the transaction is closed.
+    """
+
+    __slots__ = ("_rtdb", "_tid", "_txn", "_write")
+
+    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction, tid: int, write: bool):
+        self._rtdb = rtdb
+        self._txn = txn
+        # The id of the thread that began the transaction
+        self._tid = tid
+        self._write = write
+
+    def __enter__(self) -> lmdb.Transaction:
+        return self._txn.__enter__()
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return self._txn.__exit__(exc_type, exc_value, traceback)
+        finally:
+            # This is a copy of `_txn_closed()`. Remember to update both when you change one of them.
+            rtdb = self._rtdb
+            tid = self._tid
+            counts = rtdb._open_txns_by_thread
+            with rtdb._txn_lock:
+                count = counts[tid] - 1
+                if count:
+                    counts[tid] = count
+                else:
+                    del counts[tid]
+                if rtdb._resizing:
+                    rtdb._txn_gate.notify_all()
+            if self._write:
+                rtdb._write_lock.release()
+
+
 class RuntimeDb(KnowledgeBasePlugin):
     """
     External storage-backed database for angr knowledge base plugins.
+
+    Every LMDB transaction must begin with `begin_txn()`. LMDB maps the file again when the map size changes, so
+    `increase_lmdb_map_size()` waits until the transactions of other threads are closed.
+
+    A thread must take the write lock before it begins a write transaction, because py-lmdb hangs when a write
+    transaction runs out of space while another thread waits to become the writer.
     """
 
     def __init__(self, kb: KnowledgeBase, lmdb_path: str | None = None) -> None:
@@ -141,6 +187,7 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._dbs: dict[str, Any] = {}
         self._condom = RuntimeDbForkCondom(self)
         self._pin_fd: int | None = None
+        self._init_txn_gate()
         _live_rtdbs[next(_rtdb_counter)] = self
 
     def __del__(self):
@@ -153,11 +200,24 @@ class RuntimeDb(KnowledgeBasePlugin):
         # - _condom, which holds a weakref.proxy and a registered fork callback
         # - _lmdb_path, which is the path for the currently opened LMDB
         # - _pin_fd, which is a process-local file descriptor
+        # - the transaction gate, which holds a lock and the transaction counts of this process
         #
         # Spilling dicts flush their data to memory before pickling, so dropping the
         # live LMDB state is safe: a fresh environment will be created lazily on next use.
         state = self.__dict__.copy()
-        for key in ("_lmdb_env", "_dbs", "_dbnames", "_condom", "_lmdb_path", "_pin_fd"):
+        for key in (
+            "_lmdb_env",
+            "_dbs",
+            "_dbnames",
+            "_condom",
+            "_lmdb_path",
+            "_pin_fd",
+            "_open_txns_by_thread",
+            "_txn_lock",
+            "_txn_gate",
+            "_resizing",
+            "_write_lock",
+        ):
             state.pop(key, None)
         return state
 
@@ -169,7 +229,20 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._dbnames = defaultdict(int)
         self._condom = RuntimeDbForkCondom(self)
         self._pin_fd = None
+        self._init_txn_gate()
         _live_rtdbs[next(_rtdb_counter)] = self
+
+    def _init_txn_gate(self) -> None:
+        # A dict of thread ids -> the numbers of open transactions of the threads
+        self._open_txns_by_thread: dict[int, int] = {}
+        # Guards the transaction counts and `_resizing`
+        self._txn_lock = threading.Lock()
+        # Notified when a transaction is closed during a pending growth, and when the map is grown
+        self._txn_gate = threading.Condition(self._txn_lock)
+        # True while a thread waits to grow the LMDB map or is growing it
+        self._resizing = False
+        # Held by the thread that has a write transaction
+        self._write_lock = threading.RLock()
 
     def _init_lmdb(self):
         if self._lmdb_env is not None:
@@ -191,7 +264,7 @@ class RuntimeDb(KnowledgeBasePlugin):
         if self._lmdb_env is not None:
             return None
 
-        main_binary_path = self._kb._project.loader.main_object.binary
+        main_binary_path = self._kb.project.loader.main_object.binary
         basename = os.path.basename(main_binary_path) if isinstance(main_binary_path, str) else "angr_proj"
 
         basedir = os.environ.get("RTDB_BASE")
@@ -355,8 +428,17 @@ class RuntimeDb(KnowledgeBasePlugin):
         Clean up LMDB resources.
         """
         if self._lmdb_env is not None:
-            self._lmdb_env.close()
-            self._lmdb_env = None
+            # We take the write lock so that we do not close the environment during a write transaction of another
+            # thread. We stop waiting after 5 seconds, because a thread may never finish its transaction.
+            locked = self._write_lock.acquire(timeout=5)
+            try:
+                env = self._lmdb_env
+                if env is not None:
+                    self._lmdb_env = None
+                    env.close()
+            finally:
+                if locked:
+                    self._write_lock.release()
 
         if self._lmdb_path is not None:
             self._release_lmdb_dir()
@@ -373,6 +455,9 @@ class RuntimeDb(KnowledgeBasePlugin):
         """
         Increase the LMDB map size. Returns False when there is no environment to grow (callers must not retry).
 
+        We wait until the transactions of other threads are closed. The calling thread must not have an open
+        transaction. If another thread grows the map in the meantime, we do not grow it again.
+
         Note that the old database handle *may* no longer be valid after a map size increase. rhelmot could reproduce
         the error "Database handle belongs to another environment." in nix + CPython 3.13.13. Reopening all databases
         after increasing LMDB map size solves this issue.
@@ -380,11 +465,25 @@ class RuntimeDb(KnowledgeBasePlugin):
         if self._lmdb_env is None:
             return False
 
-        delta = min(self._lmdb_mapsize, 1024 * 1024 * 256)
-        l.debug("Increasing LMDB map size by %d bytes", delta)
-        self._lmdb_mapsize += delta
-        self._lmdb_env.set_mapsize(self._lmdb_mapsize)
-        self.reopen_lmdb_databases()
+        with self._txn_gate:
+            if self._open_txns_by_thread.get(threading.get_ident(), 0) != 0:
+                raise RuntimeError("Cannot grow the LMDB map inside a transaction.")
+            if self._resizing:
+                while self._resizing:
+                    self._txn_gate.wait()
+                return True
+            self._resizing = True
+            try:
+                while self._open_txns_by_thread:
+                    self._txn_gate.wait()
+                delta = min(self._lmdb_mapsize, 1024 * 1024 * 256)
+                l.debug("Increasing LMDB map size by %d bytes", delta)
+                self._lmdb_mapsize += delta
+                self._lmdb_env.set_mapsize(self._lmdb_mapsize)
+                self.reopen_lmdb_databases()
+            finally:
+                self._resizing = False
+                self._txn_gate.notify_all()
         return True
 
     def reopen_lmdb(self):
@@ -415,21 +514,97 @@ class RuntimeDb(KnowledgeBasePlugin):
             db_name = self._get_unique_dbname(db_name)
         if db_name in self._dbs:
             return db_name
-        db = self._lmdb_env.open_db(db_name.encode())
+        # Opening a database is a write transaction
+        tid = self._txn_opening(True)
+        try:
+            db = self._lmdb_env.open_db(db_name.encode())
+        finally:
+            self._txn_closed(tid, True)
         self._dbs[db_name] = db
         return db_name
 
-    def begin_txn(self, db_name: str, write: bool = False):
-        db = self._dbs[db_name]
+    def begin_txn(self, db_name: str, write: bool = False) -> RuntimeDbTransaction:
+        """
+        Begin an LMDB transaction on a database. Use the result in a `with` statement, which yields the
+        `lmdb.Transaction` and closes the transaction at the end.
+
+        Do not wait for a lock inside a transaction. A thread that grows the LMDB map waits for every open
+        transaction while it holds its own locks.
+        """
         assert self._lmdb_env is not None
-        return self._lmdb_env.begin(db=db, write=write)
+        # This is a copy of `_txn_opening()`. Remember to update both when you change one of them.
+        tid = threading.get_ident()
+        counts = self._open_txns_by_thread
+        with self._txn_lock:
+            while self._resizing and tid not in counts:
+                self._txn_gate.wait()
+            counts[tid] = counts.get(tid, 0) + 1
+        try:
+            if write:
+                self._write_lock.acquire()
+        except BaseException:
+            # We do not hold the write lock when the wait is interrupted
+            self._txn_closed(tid, False)
+            raise
+        try:
+            txn = self._lmdb_env.begin(db=self._dbs[db_name], write=write)
+        except BaseException:
+            self._txn_closed(tid, write)
+            raise
+        return RuntimeDbTransaction(self, txn, tid, write)
+
+    def _txn_opening(self, write: bool) -> int:
+        """
+        Count a transaction that the calling thread is about to begin. This method waits while the LMDB map is growing,
+        and it waits for the write transaction of another thread if `write` is True.
+
+        :return: The id of the calling thread.
+        """
+        tid = threading.get_ident()
+        counts = self._open_txns_by_thread
+        with self._txn_lock:
+            # A thread with an open transaction does not wait, because the growing thread is waiting for this thread
+            while self._resizing and tid not in counts:
+                self._txn_gate.wait()
+            counts[tid] = counts.get(tid, 0) + 1
+        if write:
+            # We must take the write lock after we count the transaction. A thread that holds the write lock must not
+            # wait for a growing thread, because the growing thread may wait for a thread that waits for the write lock.
+            try:
+                self._write_lock.acquire()
+            except BaseException:
+                # We do not hold the write lock when the wait is interrupted
+                self._txn_closed(tid, False)
+                raise
+        return tid
+
+    def _txn_closed(self, tid: int, write: bool) -> None:
+        counts = self._open_txns_by_thread
+        with self._txn_lock:
+            count = counts[tid] - 1
+            if count:
+                counts[tid] = count
+            else:
+                del counts[tid]
+            if self._resizing:
+                self._txn_gate.notify_all()
+        if write:
+            self._write_lock.release()
 
     def drop_db(self, db_name: str) -> None:
         db = self._dbs[db_name]
         if self._lmdb_env is None:
             return
-        with self._lmdb_env.begin(write=True) as txn:
-            txn.drop(db)
+        tid = self._txn_opening(True)
+        try:
+            # Another thread may have closed the environment before we got the write lock
+            env = self._lmdb_env
+            if env is None:
+                return
+            with env.begin(write=True) as txn:
+                txn.drop(db)
+        finally:
+            self._txn_closed(tid, True)
         del self._dbs[db_name]
 
     def cleanup(self):

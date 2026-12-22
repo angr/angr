@@ -7,12 +7,14 @@ import networkx
 from archinfo import Endness
 
 import angr
-from angr.ailment import Block
+from angr.ailment import Block, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Insert,
+    Load,
     StackBaseOffset,
     UnaryOp,
     VirtualVariable,
@@ -73,6 +75,22 @@ def _inlined_wcsncpy(simplifier, idx: int, offset: int, data: bytes, count=None)
         args=[StackBaseOffset(idx + 3, 64, offset), string_const, count],
     )
     return SideEffectStatement(idx + 4, call)
+
+
+def _global_stores(idx: int, addr: int, data: bytes, interleave: bool = True):
+    """
+    Dword stores of data to addr, each followed by stack writes like those of a devirtualized handler.
+    """
+    stmts = []
+    for i in range(0, len(data), 4):
+        idx += 1
+        value = int.from_bytes(data[i : i + 4], "little")
+        stmts.append(Store(idx, Const(idx, addr + i, 64), Const(idx, value, 32), 4, "Iend_LE"))
+        if interleave:
+            stmts.append(Store(idx, StackBaseOffset(idx, 64, -8), Const(idx, value, 32), 4, "Iend_LE"))
+            load = Load(idx, StackBaseOffset(idx, 64, -16), 8, "Iend_LE")
+            stmts.append(Store(idx, StackBaseOffset(idx, 64, -24), load, 8, "Iend_LE"))
+    return stmts
 
 
 class _StackWriteBlockBuilder:
@@ -287,7 +305,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
     def test_strcpy_address_parser_rejects_float_offset(self):
         base = _register_vvar(0)
-        addr = BinaryOp(1, "Add", [base, _float_const(2, 4.0, 64)])
+        addr = BinaryOp(1, BinaryOpKind.Add, [base, _float_const(2, 4.0, 64)])
 
         assert InlinedStrcpySimplifier._get_delta(base, addr) is None
 
@@ -309,7 +327,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
             Store(0, base, Const(0, 0x41004200, 32), 4, "Iend_LE"),
             Store(
                 1,
-                BinaryOp(1, "Add", [base, Const(1, 4, 64)]),
+                BinaryOp(1, BinaryOpKind.Add, [base, Const(1, 4, 64)]),
                 _float_const(1),
                 4,
                 "Iend_LE",
@@ -320,7 +338,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
         statements[1] = Store(
             1,
-            BinaryOp(1, "Add", [base, _float_const(1, 4.0, 64)]),
+            BinaryOp(1, BinaryOpKind.Add, [base, _float_const(1, 4.0, 64)]),
             Const(1, 0x43004400, 32),
             4,
             "Iend_LE",
@@ -335,7 +353,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
             Store(0, base, Const(0, 0x41004200, 32), 4, "Iend_LE"),
             Store(
                 1,
-                BinaryOp(1, "Add", [base, Const(1, 4, 64)]),
+                BinaryOp(1, BinaryOpKind.Add, [base, Const(1, 4, 64)]),
                 Const(2, 0x43004400, 32),
                 4,
                 "Iend_LE",
@@ -404,7 +422,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         builder = _StackWriteBlockBuilder()
         data = "abcd".encode("utf-16le")
         vvars = builder.write_bytes(-108, data[:4])
-        builder.call("consume", UnaryOp(builder.manager.next_atom(), "Reference", vvars[0], bits=64))
+        builder.call("consume", UnaryOp(builder.manager.next_atom(), UnaryOpKind.Reference, vvars[0], bits=64))
         builder.write_bytes(-104, data[4:])
         simplifier, statements = builder.run()
 
@@ -503,7 +521,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         (stmt,) = statements
         dst = stmt.expr.args[0]
         # the call now defines the variable whose assignment it replaced
-        assert isinstance(dst, UnaryOp) and dst.op == "Reference" and dst.tags.get("extra_def", False)
+        assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference and dst.tags.get("extra_def", False)
         assert dst.operand.varid == vvars[0].varid
         assert stmt.tags["extra_defs"] == [vvars[0].varid]
 
@@ -589,7 +607,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         assert isinstance(stmt, SideEffectStatement) and stmt.expr.target == "strncpy"
         dst = stmt.expr.args[0]
         # a raw stack offset created after SSA is never turned into a stack variable
-        assert isinstance(dst, UnaryOp) and dst.op == "Reference" and dst.tags.get("extra_def", False)
+        assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference and dst.tags.get("extra_def", False)
         assert dst.operand.varid == vvars[0].varid
         assert stmt.tags["extra_defs"] == [vvars[0].varid]
 
@@ -734,6 +752,66 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         # nothing is appended after a terminator
         third = SideEffectStatement(4, simplifier._make_copy_call(StackBaseOffset(5, 64, -95), b"abcd", {}))
         assert simplifier._consolidate_strcpy_calls([merged, third]) is None
+
+
+class TestGlobalDestinations(unittest.TestCase):
+    def _run(self, cls, statements):
+        simplifier = _simplifier(cls)
+        block = simplifier._process_block(Block(0, 0, statements=statements))
+        return simplifier, block.statements if block is not None else statements
+
+    @staticmethod
+    def _global_calls(statements):
+        return [s for s in statements if isinstance(s, SideEffectStatement) and isinstance(s.expr.args[0], Const)]
+
+    def test_strcpy_folds_global_stores_across_stack_writes(self):
+        stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
+        simplifier, out = self._run(InlinedStrcpySimplifier, stmts)
+        (call,) = self._global_calls(out)
+        assert call.expr.target == "strcpy"
+        assert call.expr.args[0].value_int == 0x56BB0
+        assert simplifier._copied_bytes(call) == b"dispatchdrv.integrate.updrv.com\x00"
+
+    def _fold_across_stack_accesses(self, stack_addr):
+        data = b"dispatchdrv.integrate.updrv.com\x00"
+        stmts = []
+        for store in _global_stores(0, 0x56BB0, data, interleave=False):
+            stmts += [store, Store(100, stack_addr, Load(100, stack_addr, 8, "Iend_LE"), 8, "Iend_LE")]
+        simplifier, out = self._run(InlinedStrcpySimplifier, stmts)
+        (call,) = self._global_calls(out)
+        assert call.expr.args[0].value_int == 0x56BB0
+        assert simplifier._copied_bytes(call) == data
+
+    def test_strcpy_folds_global_stores_across_stack_variable_references(self):
+        self._fold_across_stack_accesses(UnaryOp(100, UnaryOpKind.Reference, _stack_vvar(100, -24, bits=64), bits=64))
+
+    def test_strcpy_folds_global_stores_across_offset_stack_variable_references(self):
+        ref = UnaryOp(100, UnaryOpKind.Reference, _stack_vvar(100, -24, bits=64), bits=64)
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub):
+            self._fold_across_stack_accesses(BinaryOp(101, op, [ref, Const(102, 8, 64)], bits=64))
+
+    def test_strcpy_does_not_hoist_global_stores_across_global_loads(self):
+        stmts = _global_stores(0, 0x1000, b"abcdABCD", interleave=False)
+        stmts.append(Store(9, StackBaseOffset(9, 64, -8), Load(9, Const(9, 0x1008, 64), 4, "Iend_LE"), 4, "Iend_LE"))
+        stmts += _global_stores(10, 0x1008, b"efghEFGH", interleave=False)
+        simplifier, out = self._run(InlinedStrcpySimplifier, stmts)
+        calls = [s for s in out if isinstance(s, SideEffectStatement)]
+        assert [simplifier._copied_bytes(c) for c in calls] == [b"abcdABCD", b"efghEFGH"]
+
+    def test_wcscpy_folds_global_stores_with_wide_terminator_store(self):
+        stmts = _global_stores(0, 0x68D98, "Explorer.exe".encode("utf-16le") + b"\x00" * 4)
+        simplifier, out = self._run(InlinedWcscpySimplifier, stmts)
+        (call,) = self._global_calls(out)
+        assert call.expr.target == "wcsncpy"
+        assert call.expr.args[0].value_int == 0x68D98
+        assert call.expr.args[2].value_int == 14
+        assert simplifier.kb.custom_strings[call.expr.args[1].value_int] == "Explorer.exe".encode("utf-16le")
+
+    def test_text_from_one_global_write_stays_a_store(self):
+        for cls in (InlinedStrcpySimplifier, InlinedWcscpySimplifier):
+            for data in (b"eliF", b"eliF\x00\x00\x00\x00", "Ex".encode("utf-16le") + b"\x00" * 4):
+                _, out = self._run(cls, _global_stores(0, 0x1000, data, interleave=False))
+                assert not any(isinstance(s, SideEffectStatement) for s in out)
 
 
 if __name__ == "__main__":

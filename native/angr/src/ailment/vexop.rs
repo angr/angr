@@ -10,7 +10,7 @@
 //! captured by introspection; regenerate/verify with the cross-check test
 //! `test_vexop_parity` (compares every VEX op against Python `vexop_to_simop`).
 
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -150,10 +150,6 @@ fn is_explicit_evex_family(name: &str) -> bool {
 /// Generic names with a `_op_generic_<name>` handler.
 const GENERIC_OPS: &[&str] = &[
     "CasCmpEQ",
-    "CasCmpGE",
-    "CasCmpGT",
-    "CasCmpLE",
-    "CasCmpLT",
     "CasCmpNE",
     "CatEvenLanes",
     "CatOddLanes",
@@ -251,52 +247,46 @@ struct Attrs {
     vector_count: Option<u32>,
 }
 
-fn op_attrs_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(concat!(
-            r"^Iop_",
-            r"(?P<generic_name>\D+?)??",
-            r"(?P<from_type>[IFDV])??",
-            r"(?P<from_signed>[US])??",
-            r"(?P<from_size>\d+)??",
-            r"(?P<from_signed_back>[US])??",
-            r"(",
-            r"(?P<from_side>HL|HI|L|LO|lo)??",
-            r"(?P<conversion>to|as)",
-            r"(?P<to_type>Int|I|F|D|V)??",
-            r"(?P<to_size>\d+)??",
-            r"(?P<to_signed>[US])??",
-            r")??",
-            r"(",
-            r"(?P<set_side>lo)",
-            r"(?P<set_size>\d+)",
-            r")??",
-            r"(?P<vector_info>\d+U?S?F?0?x\d+)??",
-            r"(?P<rounding_mode>_R[ZPNM]|_DEP)?$",
-        ))
-        .expect("OP_ATTRS_PATTERN must compile")
-    })
-}
+static OP_ATTRS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^Iop_",
+        r"(?P<generic_name>\D+?)??",
+        r"(?P<from_type>[IFDV])??",
+        r"(?P<from_signed>[US])??",
+        r"(?P<from_size>\d+)??",
+        r"(?P<from_signed_back>[US])??",
+        r"(",
+        r"(?P<from_side>HL|HI|L|LO|lo)??",
+        r"(?P<conversion>to|as)",
+        r"(?P<to_type>Int|I|F|D|V)??",
+        r"(?P<to_size>\d+)??",
+        r"(?P<to_signed>[US])??",
+        r")??",
+        r"(",
+        r"(?P<set_side>lo)",
+        r"(?P<set_size>\d+)",
+        r")??",
+        r"(?P<vector_info>\d+U?S?F?0?x\d+)??",
+        r"(?P<rounding_mode>_R[ZPNM]|_DEP)?$",
+    ))
+    .expect("OP_ATTRS_PATTERN must compile")
+});
 
-fn vector_info_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(concat!(
-            r"^(?P<vector_size>\d+)?",
-            r"(?P<vector_signed>[US])?",
-            r"(?P<vector_type>[FD])?",
-            r"(?P<vector_zero>0)?",
-            r"x",
-            r"(?P<vector_count>\d+)?$",
-        ))
-        .expect("vector_info pattern must compile")
-    })
-}
+static VECTOR_INFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?P<vector_size>\d+)?",
+        r"(?P<vector_signed>[US])?",
+        r"(?P<vector_type>[FD])?",
+        r"(?P<vector_zero>0)?",
+        r"x",
+        r"(?P<vector_count>\d+)?$",
+    ))
+    .expect("vector_info pattern must compile")
+});
 
 /// Mirror of `op_attrs(p)`. Returns `None` when the name doesn't match.
 fn op_attrs(name: &str) -> Option<Attrs> {
-    let caps = op_attrs_re().captures(name)?;
+    let caps = OP_ATTRS_RE.captures(name)?;
     let get = |g: &str| caps.name(g).map(|m| m.as_str().to_string());
 
     let mut a = Attrs {
@@ -325,7 +315,7 @@ fn op_attrs(name: &str) -> Option<Attrs> {
 
     // vector_info sub-parse
     if let Some(vi) = get("vector_info")
-        && let Some(vc) = vector_info_re().captures(&vi)
+        && let Some(vc) = VECTOR_INFO_RE.captures(&vi)
     {
         let vget = |g: &str| vc.name(g).map(|m| m.as_str().to_string());
         a.vector_size = vget("vector_size").and_then(|s| s.parse().ok());
@@ -501,15 +491,14 @@ pub fn op_name(op_int: u32) -> Option<&'static str> {
 /// Python-object fallback path, where ops arrive as strings.
 pub fn op_int_from_name(name: &str) -> Option<u32> {
     use std::collections::HashMap;
-    static REV: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
-    let map = REV.get_or_init(|| {
+    static REV: LazyLock<HashMap<&'static str, u32>> = LazyLock::new(|| {
         IROP_NAMES
             .iter()
             .enumerate()
             .map(|(i, n)| (*n, IOP_BASE + i as u32))
             .collect()
     });
-    map.get(name).copied()
+    REV.get(name).copied()
 }
 
 /// Explicit-attrs overrides keyed by op name (mirrors `explicit_attrs`).

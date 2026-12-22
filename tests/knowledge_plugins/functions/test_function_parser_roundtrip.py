@@ -78,13 +78,13 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         func = fm.function(addr=0x400664, create=True)
         src = proj.factory.snippet(0x400664)
         dst = proj.factory.snippet(0x40068E)
-        fm._add_node(0x400664, src)
-        fm._add_fakeret_to(0x400664, src, dst, confirmed=None)
+        fm.add_node(0x400664, src)
+        fm.add_fakeret_to(0x400664, src, dst, confirmed=None)
         # an unconfirmed fake-return edge to a block that is not part of the function
         src2 = proj.factory.snippet(0x400699)
         ext = proj.factory.snippet(0x4006AF)
-        fm._add_node(0x400664, src2)
-        fm._add_fakeret_to(0x400664, src2, ext, confirmed=False)
+        fm.add_node(0x400664, src2)
+        fm.add_fakeret_to(0x400664, src2, ext, confirmed=False)
         assert ext.addr not in func.block_addrs_set
 
         loaded = _roundtrip(func)
@@ -105,8 +105,8 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         hooked = fm.function(addr=puts_addr, create=True)
         hook_node = proj.factory.snippet(puts_addr)
         assert isinstance(hook_node, HookNode)
-        fm._add_node(puts_addr, hook_node)
-        fm._add_return_from(puts_addr, hook_node)
+        fm.add_node(puts_addr, hook_node)
+        fm.add_return_from(puts_addr, hook_node)
 
         loaded = _roundtrip(hooked)
         _assert_graph_equal(self, hooked, loaded)
@@ -117,11 +117,11 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         # a caller: call and syscall edges target FuncNodes, a tail jump targets the HookNode
         caller = fm.function(addr=0x400664, create=True)
         src = proj.factory.snippet(0x400664)
-        fm._add_call_to(0x400664, src, puts_addr, stmt_idx=-2, ins_addr=0x400689)
+        fm.add_call_to(0x400664, src, puts_addr, stmt_idx=-2, ins_addr=0x400689)
         src2 = proj.factory.snippet(0x400699)
-        fm._add_call_to(0x400664, src2, puts_addr, syscall=True, stmt_idx=-2, ins_addr=0x4006AA)
+        fm.add_call_to(0x400664, src2, puts_addr, syscall=True, stmt_idx=-2, ins_addr=0x4006AA)
         src3 = proj.factory.snippet(0x4006AF)
-        fm._add_outside_transition_to(0x400664, src3, puts_addr, to_function_addr=puts_addr, ins_addr=0x4006C3)
+        fm.add_outside_transition_to(0x400664, src3, puts_addr, to_function_addr=puts_addr, ins_addr=0x4006C3)
 
         loaded = _roundtrip(caller)
         _assert_graph_equal(self, caller, loaded)
@@ -139,9 +139,9 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         b0 = proj.factory.snippet(0x8411)
         b1 = proj.factory.snippet(0x8417)
         assert isinstance(b0, BlockNode) and b0.thumb and b1.thumb
-        fm._add_node(0x8411, b0)
-        fm._add_transition_to(0x8411, b0, b1, ins_addr=0x8415, stmt_idx=-2)
-        fm._add_return_from(0x8411, b1)
+        fm.add_node(0x8411, b0)
+        fm.add_transition_to(0x8411, b0, b1, ins_addr=0x8415, stmt_idx=-2)
+        fm.add_return_from(0x8411, b1)
 
         loaded = _roundtrip(func)
         _assert_graph_equal(self, func, loaded)
@@ -155,7 +155,7 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         func = fm.function(addr=0x400664, create=True)
         src = proj.factory.snippet(0x400664)
         ret = proj.factory.snippet(0x40068E)
-        fm._add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689, return_to_outside=True)
+        fm.add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689, return_to_outside=True)
         assert func.retout_sites == [src] and not func.has_return
 
         loaded = _roundtrip(func)
@@ -166,7 +166,7 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         self.assertEqual(loaded.transition_graph[src][ret]["outside"], True)
 
         # a block that is both a return site and a retout site keeps both roles
-        fm._add_return_from(0x400664, src)
+        fm.add_return_from(0x400664, src)
         loaded = _roundtrip(func)
         _assert_graph_equal(self, func, loaded)
         self.assertTrue(loaded.has_return)
@@ -179,9 +179,9 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         b0 = proj.factory.snippet(0x400664)
         b1 = proj.factory.snippet(0x40068E)
         b2 = proj.factory.snippet(0x400699)
-        fm._add_transition_to(0x400664, b0, b1)  # ins_addr=None, stmt_idx=None
-        fm._add_transition_to(0x400664, b1, b2, ins_addr=0, stmt_idx=0)
-        fm._add_call_to(0x400664, b2, 0x400550)  # stmt_idx=None, ins_addr=None on a call edge
+        fm.add_transition_to(0x400664, b0, b1)  # ins_addr=None, stmt_idx=None
+        fm.add_transition_to(0x400664, b1, b2, ins_addr=0, stmt_idx=0)
+        fm.add_call_to(0x400664, b2, 0x400550)  # stmt_idx=None, ins_addr=None on a call edge
 
         loaded = _roundtrip(func)
         _assert_graph_equal(self, func, loaded)
@@ -204,10 +204,10 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         func = fm.function(addr=0x400664, create=True)
         src = proj.factory.snippet(0x400664)
         ret = proj.factory.snippet(0x40068E)
-        fm._add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689)
-        fm._add_fakeret_to(0x400664, src, ret, confirmed=True)
-        fm._add_outside_transition_to(0x400664, ret, puts_addr, to_function_addr=puts_addr, ins_addr=0x400690)
-        fm._add_return_from(0x400664, ret)
+        fm.add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689)
+        fm.add_fakeret_to(0x400664, src, ret, confirmed=True)
+        fm.add_outside_transition_to(0x400664, ret, puts_addr, to_function_addr=puts_addr, ins_addr=0x400690)
+        fm.add_return_from(0x400664, ret)
 
         cmsg = AngrDbV1.serialize_function(func)
         assert not cmsg.graph_blob
@@ -230,24 +230,20 @@ class TestFunctionParserRoundtrip(unittest.TestCase):
         func = fm.function(addr=0x400664, create=True)
         src = proj.factory.snippet(0x400664)
         ret = proj.factory.snippet(0x40068E)
-        fm._add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689)
-        fm._add_fakeret_to(0x400664, src, ret, confirmed=True)
-        fm._add_outside_transition_to(0x400664, ret, puts_addr, to_function_addr=puts_addr, ins_addr=0x400690)
-        fm._add_return_from(0x400664, ret)
+        fm.add_call_to(0x400664, src, 0x400550, retn_node=ret, stmt_idx=-2, ins_addr=0x400689)
+        fm.add_fakeret_to(0x400664, src, ret, confirmed=True)
+        fm.add_outside_transition_to(0x400664, ret, puts_addr, to_function_addr=puts_addr, ins_addr=0x400690)
+        fm.add_return_from(0x400664, ret)
         src2 = proj.factory.snippet(0x400699)
         ext = proj.factory.snippet(0x4006AF)
-        fm._add_node(0x400664, src2)
-        fm._add_fakeret_to(0x400664, src2, ext, confirmed=False)
-        fm._add_call_to(0x400664, src2, 0x400550, retn_node=src, stmt_idx=-2, ins_addr=0x4006AA, return_to_outside=True)
+        fm.add_node(0x400664, src2)
+        fm.add_fakeret_to(0x400664, src2, ext, confirmed=False)
+        fm.add_call_to(0x400664, src2, 0x400550, retn_node=src, stmt_idx=-2, ins_addr=0x4006AA, return_to_outside=True)
 
         cmsg = AngrDbV1.serialize_function(func)
         assert not cmsg.graph_blob and cmsg.blocks and cmsg.graph.edges
         loaded = Function.parse_from_cmessage(cmsg, function_manager=fm, project=proj)
         _assert_graph_equal(self, func, loaded)
-        meta = Function.parse_from_cmessage(cmsg, function_manager=fm, project=proj, meta_only=True)
-        self.assertEqual(meta.block_addrs_set, func.block_addrs_set)
-        self.assertEqual(set(meta.retout_sites), set(func.retout_sites))
-        self.assertEqual(set(meta.ret_sites), set(func.ret_sites))
 
 
 if __name__ == "__main__":

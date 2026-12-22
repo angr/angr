@@ -32,9 +32,10 @@ import archinfo
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Expression, Extract, Insert, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, Extract, Insert, VirtualVariable
 from angr.ailment.statement import Assignment, Statement
-from angr.utils.ssa import get_vvar_uselocs
+from angr.utils.ail import has_call
+from angr.utils.ssa import get_dirty_exprs, get_vvar_uselocs
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -73,16 +74,24 @@ class InsertExtractReverter(OptimizationPass):
         for node in blocks:
             new_stmts = list(node.statements)
             node_changed = False
-            i = 0
-            while i < len(new_stmts) - 1:
-                s0, s1 = new_stmts[i], new_stmts[i + 1]
-                result = self._try_collapse(s0, s1, vvar_defs, use_counts, orphan_candidates, concat_whole)
+            j = 1
+            while j < len(new_stmts):
+                i = j - 1
+                if self._is_insert_assignment(new_stmts[j]):
+                    # Effect-free assignments, e.g., of the next half to a register, may separate the two Inserts
+                    while i > 0 and self._is_transparent(new_stmts[i]):
+                        i -= 1
+                result = self._try_collapse(
+                    new_stmts[i], new_stmts[j], vvar_defs, use_counts, orphan_candidates, concat_whole
+                )
                 if result is not None:
-                    new_stmts[i : i + 2] = result
+                    new_stmts[j : j + 1] = result
+                    del new_stmts[i]
                     changed = node_changed = True
-                    # Don't advance -- re-check at same position
+                    # Don't advance -- re-check at the same position
+                    j = max(i, 1)
                 else:
-                    i += 1
+                    j += 1
             if node_changed:
                 node.statements = new_stmts
 
@@ -98,6 +107,21 @@ class InsertExtractReverter(OptimizationPass):
                 if isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable):
                     vvar_defs[s.dst.varid] = (node, stmt_idx, s)
         return vvar_defs
+
+    @staticmethod
+    def _is_insert_assignment(stmt: Statement) -> bool:
+        return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and isinstance(stmt.src, Insert)
+
+    @staticmethod
+    def _is_transparent(stmt: Statement) -> bool:
+        """Check if an Insert value can move past `stmt`, an assignment to a vvar without memory accesses."""
+        return (
+            isinstance(stmt, Assignment)
+            and isinstance(stmt.dst, VirtualVariable)
+            and not isinstance(stmt.src, Insert)
+            and not has_call(stmt)
+            and not get_dirty_exprs(stmt)
+        )
 
     @staticmethod
     def _pure_copy_sources(expr) -> list[VirtualVariable] | None:
@@ -217,7 +241,9 @@ class InsertExtractReverter(OptimizationPass):
             high, low = hi_ins.value, lo_ins.value
         else:
             high, low = lo_ins.value, hi_ins.value
-        concat = BinaryOp(outer_insert.idx, "Concat", [high, low], False, bits=outer_insert.bits, **outer_insert.tags)
+        concat = BinaryOp(
+            outer_insert.idx, BinaryOpKind.Concat, [high, low], False, bits=outer_insert.bits, **outer_insert.tags
+        )
         return [Assignment(stmt1.idx, stmt1.dst, concat, **stmt1.tags)]
 
     @staticmethod
@@ -225,7 +251,7 @@ class InsertExtractReverter(OptimizationPass):
         """The vvars of an Insert base built by ssailification (a vvar, possibly widened with a Concat)."""
         if isinstance(expr, VirtualVariable):
             return [expr]
-        if isinstance(expr, BinaryOp) and expr.op == "Concat":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat:
             return [vvar for op in expr.operands for vvar in InsertExtractReverter._vvars_in(op)]
         return []
 

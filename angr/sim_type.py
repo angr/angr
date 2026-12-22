@@ -9,6 +9,7 @@ import re
 from collections import ChainMap, OrderedDict, defaultdict
 from collections.abc import Iterable, MutableMapping
 from functools import lru_cache
+from struct import unpack
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import cxxheaderparser.errors
@@ -1206,10 +1207,49 @@ class SimTypeArray(SimType):
             return []
         if self.elem_type.size is None:
             return None
+        if concrete and type(self.length) is int and self.length > 1:
+            values = self._extract_concrete(state, addr, self.length)
+            if values is not None:
+                return values
         return [
             self.elem_type.extract(state, addr + i * (self.elem_type.size // state.arch.byte_width), concrete)
             for i in range(self.length)
         ]
+
+    def _extract_concrete(self, state: SimState, addr, length: int) -> list[Any] | None:
+        # Only the built-in scalar types below have these exact extraction semantics.
+        # In particular, subclasses may implement bit fields or convert the result.
+        elem = self.elem_type
+        bits = elem.size
+        if bits is None:
+            return None
+        if type(elem) is SimTypeChar and bits == 8:
+            code = "c"
+        elif type(elem) in (SimTypeNum, SimTypeInt, SimTypeShort, SimTypeLong, SimTypeLongLong):
+            code = {8: "b", 16: "h", 32: "i", 64: "q"}.get(bits)
+            if code is None:
+                return None
+            if not cast(SimTypeNum | SimTypeInt, elem).signed:
+                code = code.upper()
+        elif type(elem) in (SimTypePointer, SimTypeReference) and bits in (32, 64):
+            code = "I" if bits == 32 else "Q"
+        else:
+            return None
+
+        bounds = _concrete_read_bounds(state, addr)
+        if bounds is None or state.arch.memory_endness not in (Endness.LE, Endness.BE):
+            return None
+        start, limit = bounds
+        size = length * (bits // 8)
+        if start + size > limit:
+            return None
+        data = state.memory.concrete_load(start, size)
+        if len(data) != size:
+            return None
+        if code in ("b", "B"):
+            return data.cast(code).tolist()
+        order = "<" if state.arch.memory_endness == Endness.LE else ">"
+        return list(unpack(f"{order}{length}{code}", data))
 
     def store(self, state, addr, value: list[StoreType]):
         if self.elem_type.size is None:
@@ -1227,6 +1267,31 @@ class SimTypeArray(SimType):
 
 
 SimTypeFixedSizeArray = SimTypeArray
+
+
+def _concrete_read_bounds(state: SimState, addr) -> tuple[int, int] | None:
+    """Return the concrete address and its wrap limit if individual loads have no observable effects."""
+    from angr.storage import DefaultMemory  # pylint: disable=import-outside-toplevel
+
+    memory = state.memory
+    if (
+        type(memory) is not DefaultMemory
+        or memory.id != "mem"
+        or state.supports_inspect
+        or angr.options.AUTO_REFS in state.options
+        or angr.options.MEMORY_CHUNK_INDIVIDUAL_READS in state.options
+        or state.arch.byte_width != 8
+        or memory.endness != Endness.BE
+    ):
+        return None
+
+    limit = 1 << state.arch.bits
+    if type(addr) is claripy.ast.BV and addr.op == "BVV" and not addr.annotations:
+        limit = min(limit, 1 << len(addr))
+        addr = addr.concrete_value
+    if type(addr) is not int or addr < 0:
+        return None
+    return addr, limit
 
 
 class SimTypeString(NamedTypeMixin, SimType):
@@ -1996,12 +2061,22 @@ class SimStruct(NamedTypeMixin, SimType):
         self._size_memo.remove(id(self))
         if not self._size_memo:
             self._size_memo = None
-        return last_off * self._arch.byte_width + last_type.size
+        size = last_off * self._arch.byte_width + last_type.size
+        # a type's size is always a multiple of its alignment: pad the end of the struct, like a C compiler does, so
+        # that arrays of this struct and fields following it in an enclosing struct land at the right offsets
+        align = self.alignment
+        if align is not NotImplemented and align > 0:
+            align_bits = align * self._arch.byte_width
+            size = (size + align_bits - 1) // align_bits * align_bits
+        return size
 
     @property
     def alignment(self):
         if self._align is not None:
             return self._align
+        if self._pack:
+            # a packed struct disregards the alignment of its fields
+            return 1
         if self._size_memo is None:
             self._size_memo = set()
         if id(self) in self._size_memo:
@@ -4703,22 +4778,39 @@ def normalize_cpp_function_name(name: str) -> str:
 
 
 @lru_cache(maxsize=32768)
-def _parse_cpp_decl(s: str) -> cxxheaderparser.simple.ParsedData | None:
+def _parse_cpp_decl(s: str) -> tuple[cxxheaderparser.simple.ParsedData | None, bool]:
     """
-    Run cxxheaderparser on a normalized C++ declaration and return its parse tree, or None if it cannot be parsed.
+    Run cxxheaderparser on a normalized C++ declaration and return its parse tree, or None if it cannot be parsed. The
+    second value is True if the declaration only parses with a placeholder return type.
 
     This method is cached to avoid re-parsing of the same declaration, which happens a lot during decompilation.
     """
     try:
-        return cxxheaderparser.simple.parse_string(s)
+        return cxxheaderparser.simple.parse_string(s), False
     except cxxheaderparser.errors.CxxParseError:
         # GCC-mangled (and thus, demangled) function names do not have return types encoded; let's try to prefix s with
         # "void" and try again
         try:
-            return cxxheaderparser.simple.parse_string("void " + s)
+            return cxxheaderparser.simple.parse_string("void " + s), True
         except cxxheaderparser.errors.CxxParseError:
             # if it still fails, we give up
-            return None
+            return None, False
+
+
+def cpp_decl_specifies_return_type(cpp_decl: str) -> bool:
+    """
+    Check if a C++ function declaration specifies the function return type.
+    The demangled Itanium name of a non-template function does not contain its return type. In these cases,
+    parse_cpp_file() returns a placeholder return type.
+    """
+    if cxxheaderparser is None:
+        raise ImportError("Please install cxxheaderparser to parse C++ definitions")
+
+    s = normalize_cpp_function_name(cpp_decl)
+    if s.startswith("int operator") and "int operator" not in cpp_decl:
+        # normalize_cpp_function_name() added the return type
+        return False
+    return not _parse_cpp_decl(s + "\n\n{}")[1]
 
 
 def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable=unused-argument
@@ -4735,7 +4827,7 @@ def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable
     # CppHeaderParser does not like missing function body
     s += "\n\n{}"
 
-    h = _parse_cpp_decl(s)
+    h, _ = _parse_cpp_decl(s)
 
     if h is None or not h.namespace:
         return None, None
@@ -4755,6 +4847,18 @@ def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable
             func_decls[func_name] = proto
 
     return func_decls, {}
+
+
+@lru_cache(maxsize=32768)
+def cpp_decl_specifies_arguments_only(cpp_decl: str) -> bool:
+    """
+    Check if a C++ function declaration specifies every argument of the function but not its return type.
+    This is the case for the demangled Itanium function name that is neither a member nor a template.
+    """
+    if cpp_decl_specifies_return_type(cpp_decl):
+        return False
+    parsed, _ = parse_cpp_file(cpp_decl)
+    return bool(parsed) and len(parsed) == 1 and not isinstance(next(iter(parsed.values())), SimTypeCppFunction)
 
 
 def mangled_long_double_as_double(proto: SimTypeFunction, arch: Arch) -> SimTypeFunction:

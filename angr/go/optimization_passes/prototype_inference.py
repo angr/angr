@@ -4,9 +4,11 @@ import logging
 from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, cast
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, UnaryOpKind
 from angr.ailment.expression import (
+    COMPARISON_OPS,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -215,7 +217,7 @@ class GoPrototypeInference(OptimizationPass):
             if not isinstance(last, ConditionalJump):
                 continue
             cond = last.condition
-            if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+            if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
                 continue
             for x, y in ((cond.operands[0], cond.operands[1]), (cond.operands[1], cond.operands[0])):
                 if not (isinstance(y, Const) and y.is_int and y.value_int):
@@ -341,7 +343,11 @@ class GoPrototypeInference(OptimizationPass):
         out = []
         for k in range(load.size // bytes_):
             const = Const(self.manager.next_atom(), off + k * bytes_, bits)
-            addr = const if base is None else BinaryOp(self.manager.next_atom(), "Add", [base, const], bits=bits)
+            addr = (
+                const
+                if base is None
+                else BinaryOp(self.manager.next_atom(), BinaryOpKind.Add, [base, const], bits=bits)
+            )
             out.append(Load(self.manager.next_atom(), addr, bytes_, load.endness, **load.tags))
         return out
 
@@ -355,7 +361,9 @@ class GoPrototypeInference(OptimizationPass):
     def _combo_piece_of(self, load: Load) -> list | None:
         """The register vvars a ``Load(&combo + off, size)`` covers."""
         addr, off = _addr_base_and_offset(load.addr)
-        if not (isinstance(addr, UnaryOp) and addr.op == "Reference" and isinstance(addr.operand, VirtualVariable)):
+        if not (
+            isinstance(addr, UnaryOp) and addr.op == UnaryOpKind.Reference and isinstance(addr.operand, VirtualVariable)
+        ):
             return None
         regs = addr.operand.reg_vvars
         bytes_ = self.project.arch.bytes
@@ -376,7 +384,7 @@ class GoPrototypeInference(OptimizationPass):
             if self._phi_operands(leaves[i]) is not None:
                 return self._classify_phi(leaves, i, depth)
         expr = self._values.resolve(leaves[i])
-        if isinstance(expr, BinaryOp) and expr.op == "Add":
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
             base = self._values.resolve(expr.operands[0])
             hit = self._values.combo_of.get(base.varid) if isinstance(base, VirtualVariable) else None
             if hit is not None:
@@ -468,7 +476,7 @@ class GoPrototypeInference(OptimizationPass):
         ids = [rv.varid for rv in combo.reg_vvars or []][word : word + 3]
         if len(ids) != 3 or i + 2 >= len(leaves):
             return None
-        for k, op in enumerate(("Add", "Sub", "Sub")):
+        for k, op in enumerate((BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Sub)):
             leaf = self._values.resolve(leaves[i + k])
             # the pointer advances by a masked amount (no advance past an empty slice), the lengths by a constant
             if isinstance(leaf, BinaryOp) and leaf.op == op and (k == 0 or isinstance(leaf.operands[1], Const)):
@@ -693,7 +701,7 @@ class GoPrototypeInference(OptimizationPass):
                 expr = expr.operand
             elif (
                 isinstance(expr, BinaryOp)
-                and expr.op == "And"
+                and expr.op == BinaryOpKind.And
                 and isinstance(expr.operands[1], Const)
                 and expr.operands[1].value_int in (0xFF, 0xFFFF, 0xFFFFFFFF)
             ):
@@ -941,7 +949,7 @@ class GoPrototypeInference(OptimizationPass):
 
     def _note_compare(self, cond: Expression, note_words) -> None:
         """``x == &go:itab.T,I``: the word compared is the itab of an ``I`` value, the next word its data."""
-        if not isinstance(cond, BinaryOp) or cond.op not in ("CmpEQ", "CmpNE"):
+        if not isinstance(cond, BinaryOp) or cond.op not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             return
         a, b = cond.operands
         for x, y in ((a, b), (b, a)):
@@ -971,10 +979,14 @@ class GoPrototypeInference(OptimizationPass):
         if isinstance(expr, Load):
             addr = expr.addr
             off = 0
-            if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[1], Const):
+            if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const):
                 off = addr.operands[1].value_int
                 addr = addr.operands[0]
-            if isinstance(addr, UnaryOp) and addr.op == "Reference" and isinstance(addr.operand, VirtualVariable):
+            if (
+                isinstance(addr, UnaryOp)
+                and addr.op == UnaryOpKind.Reference
+                and isinstance(addr.operand, VirtualVariable)
+            ):
                 combo = addr.operand
                 if combo.reg_vvars and off % bytes_ == 0 and expr.size % bytes_ == 0:
                     return combo.varid, off // bytes_, expr.size // bytes_
@@ -1190,7 +1202,7 @@ class _ResultEvidence(AILBlockViewer):
 
     def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         a, b = expr.operands
-        if expr.op in ("CmpEQ", "CmpNE"):
+        if expr.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             for x, y in ((a, b), (b, a)):
                 if not (isinstance(y, Const) and y.is_int):
                     continue
@@ -1203,7 +1215,7 @@ class _ResultEvidence(AILBlockViewer):
                     self.flags[w].add("itab")
                 elif go_type_name_at(self._pass.project, y.value_int) is not None:
                     self.flags[w].add("eface")
-        elif expr.op.startswith("Cmp") and not isinstance(a, Const) and not isinstance(b, Const):
+        elif expr.op in COMPARISON_OPS and not isinstance(a, Const) and not isinstance(b, Const):
             for x in (a, b):
                 w = self._piece(x, 1)
                 if w is not None:
@@ -1223,8 +1235,10 @@ class _ResultEvidence(AILBlockViewer):
 
     def _handle_ITE(self, expr_idx, expr, stmt_idx, stmt, block):
         cond = expr.cond
-        if isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE"):
-            nil_side, load_side = (expr.iftrue, expr.iffalse) if cond.op == "CmpEQ" else (expr.iffalse, expr.iftrue)
+        if isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
+            nil_side, load_side = (
+                (expr.iftrue, expr.iffalse) if cond.op == BinaryOpKind.CmpEQ else (expr.iffalse, expr.iftrue)
+            )
             if isinstance(nil_side, Const) and nil_side.is_int and nil_side.value_int == 0:
                 w = self._type_load(load_side)
                 if w is not None:
@@ -1337,9 +1351,9 @@ def _addr_base_and_offset(addr: Expression) -> tuple[Expression | None, int]:
     """``base + k`` -> (base, k); ``Const c`` -> (None, c)."""
     if isinstance(addr, Const):
         return None, addr.value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[1], Const):
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const):
         return addr.operands[0], addr.operands[1].value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[0], Const):
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[0], Const):
         return addr.operands[1], addr.operands[0].value_int
     return addr, 0
 

@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 from typing import cast
 
-from angr.ailment import AILBlockViewer, Block
+from angr.ailment import AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import (
     BinaryOp,
     Call,
@@ -24,7 +24,16 @@ from angr.utils.ail import find_call
 
 l = logging.getLogger(__name__)
 
-_HASH_COMPARES = frozenset({"CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"})
+_HASH_COMPARES = frozenset(
+    {
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+    }
+)
 # runtime calls whose first argument is a descriptor starting with an inline cache the caller probes first
 _CACHED_DISPATCH = frozenset({"runtime.interfaceSwitch", "runtime.typeAssert"})
 
@@ -205,7 +214,7 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
         addr = expr.addr
         if (
             isinstance(addr, BinaryOp)
-            and addr.op == "Add"
+            and addr.op == BinaryOpKind.Add
             and isinstance(addr.operands[0], VirtualVariable)
             and isinstance(addr.operands[1], Const)
             and addr.operands[1].value == 2 * self._ws
@@ -238,7 +247,7 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
             addr = src.addr
             if (
                 isinstance(addr, BinaryOp)
-                and addr.op == "Add"
+                and addr.op == BinaryOpKind.Add
                 and isinstance(addr.operands[0], VirtualVariable)
                 and isinstance(addr.operands[1], Const)
                 and addr.operands[1].value == 2 * self._ws
@@ -304,7 +313,7 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
 
     @staticmethod
     def _descriptor_compare(cond: Expression, type_word: VirtualVariable) -> int | None:
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         for a, b in ((cond.operands[0], cond.operands[1]), (cond.operands[1], cond.operands[0])):
             if isinstance(a, VirtualVariable) and a.varid == type_word.varid and isinstance(b, Const):
@@ -315,7 +324,7 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
     def _fail_side(jump: ConditionalJump) -> tuple[Const, int]:
         """The target a failed descriptor test takes: the false one for ``==``, the true one for ``!=``."""
         # leaves are descriptor tests: an == or != comparison
-        if cast(BinaryOp, jump.condition).op == "CmpNE":
+        if cast(BinaryOp, jump.condition).op == BinaryOpKind.CmpNE:
             return jump.true_target, jump.true_target_idx
         return jump.false_target, jump.false_target_idx
 
@@ -463,7 +472,7 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
             # the edge to drop is the direct one (a jump-only block in between becomes unreachable)
             old = self._block_by_addr_and_idx.get((fail.value, fail_idx)) if isinstance(fail, Const) else None
             nxt_const = Const(0, nxt.addr, self.project.arch.bits)
-            if cast(BinaryOp, jump.condition).op == "CmpNE":
+            if cast(BinaryOp, jump.condition).op == BinaryOpKind.CmpNE:
                 leaf.statements[-1] = ConditionalJump(
                     jump.idx,
                     jump.condition,
@@ -539,14 +548,14 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
 
     def _check_key(self, cond: Expression) -> tuple[int, int, bool] | None:
         """(varid, descriptor, equal?) for ``v ==/!= descriptor``."""
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         for a, b in ((cond.operands[0], cond.operands[1]), (cond.operands[1], cond.operands[0])):
             if isinstance(a, VirtualVariable) and isinstance(b, Const) and isinstance(b.value, int):
                 go_types = self.kb.go_types
                 if go_types.itab_at(b.value) is None and go_types.name_at(b.value) is None:
                     return None
-                return a.varid, b.value, cond.op == "CmpEQ"
+                return a.varid, b.value, cond.op == BinaryOpKind.CmpEQ
         return None
 
     def _known_outcome(self, block: Block, key: tuple[int, int, bool]) -> bool | None:

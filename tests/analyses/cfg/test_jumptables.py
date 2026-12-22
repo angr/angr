@@ -3563,5 +3563,151 @@ class TestJumpTableResolverArmComputedJumps(unittest.TestCase):
             assert node is not None and node.function_address == 0x400000
 
 
+class TestJumpTableResolverTruncatedBounds(unittest.TestCase):
+    def test_bound_on_the_low_half_of_a_register(self):
+        # `main` has `add eax, 0x83; cmp eax, 0x113; ja default; movsxd rax, [rbx + rax*4]; add rax, rbx; jmp rax`.
+        # The bound is on eax, and the table is indexed with rax.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "ls_ubuntu_2004"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x404DA0, 0x4067C0)])
+        ij = cfg.indirect_jumps[0x40507A]
+        assert ij.jumptable_addr == 0x418158
+        assert len(ij.resolved_targets) == 276
+
+
+class TestJumpTableResolverMovedBounds(unittest.TestCase):
+    def test_index_that_is_one_less_than_the_checked_value(self):
+        # The code is `addiu v1, v0, -1; sltiu v0, v1, 0x28; beqz v0, default`, and v1 indexes a table of 40 entries
+        proj = angr.Project(os.path.join(test_location, "mipsel", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x45700C, 0x4593A0)])
+        jump = cfg.indirect_jumps[0x4571C4]
+        assert jump.jumptable_addr == 0x479D80
+        assert len(jump.jumptable_entries) == 40
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
+class TestJumpTableResolverBitCounts(unittest.TestCase):
+    def test_table_indexed_by_the_lowest_set_bit_of_a_byte_mask(self):
+        # The function at 0x49cb90 has `pmovmskb edx, xmm1; shr rdx, cl; test rdx, rdx; jne 0x49ce10`.
+        # 0x49ce10: add rsi, rcx; bsf rdx, rdx; lea r11, [rip + 0xdb942]; movsxd rcx, [r11 + rdx*4];
+        #           lea rcx, [r11 + rcx]; jmp rcx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x49CB90, 0x49D1C0)])
+
+        # The mask has 16 bits, so its lowest set bit is one of bits 0 to 15
+        jump = cfg.indirect_jumps[0x49CE10]
+        assert jump.jumptable_addr == 0x578760
+        assert len(jump.jumptable_entries) == 16
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+        # 0x49ce50: bsf rdx, rdx; add rsi, rcx; add rdx, 0x10; sub rdx, rcx; lea r11, [rip + 0xdb8fb];
+        #           movsxd rcx, [r11 + rdx*4]; lea rcx, [r11 + rcx]; jmp rcx
+        # rcx is `rsi & 0xf`, so the index is between 1 and 31
+        jump = cfg.indirect_jumps[0x49CE50]
+        assert jump.jumptable_addr == 0x578764
+        assert len(jump.jumptable_entries) == 31
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+    def test_table_indexed_up_to_the_lowest_set_bit_of_a_mask_from_three_blocks_back(self):
+        # 0x49d1f4: pmovmskb edx, xmm1; shr rdx, cl; mov r10, 0x11; sub r10, rcx; cmp r8, r10; jbe 0x49d6e0
+        # 0x49d6e0: test rdx, rdx; jne 0x49d654
+        # 0x49d654: add rsi, rcx; bsf rdx, rdx; cmp rdx, r8; jb 0x49d5e0
+        # 0x49d660: lea r11, [rip + 0xdb1f9]; movsxd rcx, [r11 + r8*4]; lea rcx, [r11 + rcx]; jmp rcx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x49D1C0, 0x49E850)])
+
+        # r8 is at most the lowest set bit of a 16-bit mask. The two blocks before the jump do not show the width of
+        # the mask, and we must not accept a table of 65 entries from the 64-bit register there.
+        jump = cfg.indirect_jumps[0x49D660]
+        assert jump.jumptable_addr == 0x578860
+        assert len(jump.jumptable_entries) == 16
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+    def test_table_indexed_up_to_the_lowest_set_bit_of_a_mask_that_may_be_zero(self):
+        # 0x49e159: pmovmskb edx, xmm0; movdqu [rdi + 0x20], xmm6; lea rdi, [rdi + rcx + 0x10];
+        #           lea rsi, [rsi + rcx + 0x10]; bsf rdx, rdx; cmp rdx, r8; jb 0x49d5e0
+        # 0x49e179: lea r11, [rip + 0xda6e0]; movsxd rcx, [r11 + r8*4]; lea rcx, [r11 + rcx]; jmp rcx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x49D1C0, 0x49E850)])
+
+        # `bsf rdx, rdx` leaves a zero mask in rdx, so r8 is at most the lowest set bit of a 16-bit mask, or 0. It
+        # is not bounded by the mask itself.
+        jump = cfg.indirect_jumps[0x49E179]
+        assert jump.jumptable_addr == 0x578860
+        assert len(jump.jumptable_entries) == 16
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
+class TestJumpTableResolverLoopPredecessor(unittest.TestCase):
+    def test_table_after_a_loop_that_checks_the_index(self):
+        # The function at 0x54aaf0 has a loop from 0x54be50 to 0x54bedb.
+        # 0x54becc: sub rdx, 0x80; lea rdi, [rdi - 0x80]; lea rsi, [rsi - 0x80]; jae 0x54be50
+        # 0x54bee1: movdqu [r8], xmm0; add rdx, 0x80; sub rdi, rdx; sub rsi, rdx; lea r11, [rip + 0x3b136];
+        #           movsxd rdx, [r11 + rdx*4]; lea rdx, [r11 + rdx]; jmp rdx
+        proj = angr.Project(os.path.join(test_location, "x86_64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x54AAF0, 0x54D5B0)])
+
+        # The only predecessor of the jump is the loop, and the condition of the loop bounds rdx
+        jump = cfg.indirect_jumps[0x54BEE1]
+        assert jump.jumptable_addr == 0x587030
+        assert len(jump.jumptable_entries) == 128
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
+class TestJumpTableResolverConstantsFarFromJump(unittest.TestCase):
+    def test_index_that_is_overwritten_far_from_the_function_start(self):
+        # `config_parse` has `xor ebx, ebx` at 0x414103 and `mov bl, [rbp]` at 0x4141bc.
+        # 0x414216: cmp bl, 8; jle 0x41483b
+        # 0x41421f: lea eax, [rbx - 9]; cmp al, 0x23; ja 0x41483b
+        # 0x41422a: lea rdi, [rip + 0x35b73]; movzx eax, al; movsxd rax, [rdi + rax*4]; add rax, rdi; jmp rax
+        proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "lighttpd"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x414072, 0x414C01)])
+
+        # rbx must not be 0 at the bounds check
+        jump = cfg.indirect_jumps[0x41422A]
+        assert jump.jumptable_addr == 0x449DA4
+        assert len(jump.jumptable_entries) == 36
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+    def test_table_base_that_is_loaded_far_from_the_function_start(self):
+        # `main` has `lea r14, [rip - 0x2303]` at 0x4094c8.
+        # 0x4095fa: cmp eax, 0x87; ja 0x409e88
+        # 0x409605: mov eax, eax; movsxd rax, [r14 + rax*4]; add rax, r14; jmp rax
+        proj = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "sort.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x409240, 0x40A57D)])
+
+        jump = cfg.indirect_jumps[0x409605]
+        assert jump.jumptable_addr == 0x4071CC
+        assert len(jump.jumptable_entries) == 136
+        assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+
+class TestJumpTableResolverTableBaseFarFromJump(unittest.TestCase):
+    """
+    Each function of `table_base_far_from_jump` loads the base of a 4-entry jump table into rbx, runs six conditional
+    blocks, the code under test and six more conditional blocks, and then jumps through the table.
+    """
+
+    def _targets(self, func_name: str) -> set[int]:
+        proj = angr.Project(os.path.join(test_location, "x86_64", "table_base_far_from_jump"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        func = proj.kb.functions[func_name]
+        (jump,) = (ij for ij in cfg.indirect_jumps.values() if ij.func_addr == func.addr)
+        return set(jump.resolved_targets)
+
+    def test_table_base_that_is_exchanged_with_another_register(self):
+        # xchg rbx, rdx
+        assert not self._targets("base_exchanged")
+
+    def test_table_base_that_is_overwritten_on_one_path(self):
+        # test edx, edx; je skip; lea rbx, [rip + base_kept_table]; skip:
+        assert not self._targets("base_overwritten_on_one_path")
+
+    def test_table_base_that_is_not_overwritten(self):
+        assert len(self._targets("base_kept")) == 4
+        # test edx, edx; je skip; lea rbx, [rip + base_reloaded_on_one_path_table]; skip:
+        assert len(self._targets("base_reloaded_on_one_path")) == 4
+        # call helper, which does not change rbx
+        assert len(self._targets("base_kept_across_call")) == 4
+
+
 if __name__ == "__main__":
     unittest.main()

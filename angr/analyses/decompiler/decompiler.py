@@ -1,18 +1,18 @@
 # pylint:disable=unused-import,protected-access
 from __future__ import annotations
 
+import enum
 import logging
+import warnings
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import networkx
-from cle import SymbolType
 
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.cfg import CFGFast
-from angr.analyses.s_propagator import sprop_cache_scope
 from angr.analyses.typehoon.typehoon import Typehoon
 from angr.analyses.typehoon.typevars import TypeVariableManager
 from angr.enums import Flavors
@@ -20,10 +20,12 @@ from angr.errors import AngrAIError, AngrDecompilationComplexityError
 from angr.go.optimization_passes import get_go_optimization_passes
 from angr.go.typehoon.typehoon import GoTypehoon
 from angr.knowledge_plugins.functions.function import Function
+from angr.knowledge_plugins.variables.data_symbols import data_symbol_table
 from angr.rust.optimization_passes import get_rust_optimization_passes
 from angr.rust.typehoon.typehoon import RustTypehoon
-from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils import timethis
+from angr.utils.garbage_collection import large_young_generation
 from angr.utils.loader import is_in_readonly_section, is_in_readonly_segment
 
 from .ailgraph_walker import AILGraphWalker
@@ -45,6 +47,7 @@ from .notes import DecompilationNote
 from .optimization_passes.optimization_pass import OptimizationPassStage
 from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
+from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder
 from .sequence_walker import SequenceWalker
 from .structured_codegen import DummyStructuredCodeGenerator
 from .structured_codegen.c import CStructuredCodeGenerator
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint, TypeVariable
     from angr.knowledge_plugins.cfg.cfg_model import CFGModel
 
+    from .optimization_passes.expr_op_swapper import OpDescriptor
     from .peephole_optimizations import PeepholeOptimizationExprBase, PeepholeOptimizationStmtBase
     from .structured_codegen.base import BaseStructuredCodeGenerator
 
@@ -118,6 +122,17 @@ class ConstantCollector(SequenceWalker):
         return super()._handle_ConditionalBreak(node, **kwargs)
 
 
+class DecompilationStage(enum.IntEnum):
+    """
+    The stages of Decompiler.
+    """
+
+    CLINIC = 0
+    REGION_SIMPLIFICATION = 1
+    STRUCTURING = 2
+    CODEGEN = 3
+
+
 class Decompiler(Analysis):
     """
     The decompiler analysis.
@@ -148,6 +163,13 @@ class Decompiler(Analysis):
     The optimization passes come from ``preset`` (a name or a DecompilationPreset), or from an explicit
     ``optimization_passes`` list when no preset is given. ``disable_opts`` drops individual passes from the
     preset's list, which is how a caller asks for "this preset, minus that one pass" without restating it.
+
+    `end_stage` is the last stage that the decompiler runs. `region_identifier` is None when the decompiler stops
+    after `CLINIC`. `seq_node` is None when the decompiler stops before `STRUCTURING`, and `codegen` is None when the
+    decompiler stops before `CODEGEN`.
+
+    `generate_code` is deprecated. `generate_code=False` is the same as
+    `end_stage=DecompilationStage.REGION_SIMPLIFICATION`.
     """
 
     def __init__(
@@ -165,14 +187,14 @@ class Decompiler(Analysis):
         expr_comments=None,
         stmt_comments=None,
         ite_exprs=None,
-        binop_operators=None,
+        binop_operators: dict[OpDescriptor, ailment.BinaryOpKind] | None = None,
         decompile=True,
         regen_clinic=False,
         inline_functions=None,
         desired_variables=None,
         update_memory_data: bool = True,
         want_full_graph: bool = False,
-        generate_code: bool = True,
+        generate_code: bool | None = None,
         use_cache: bool = True,
         update_cache: bool = True,
         expr_collapse_depth: int = 16,
@@ -186,22 +208,16 @@ class Decompiler(Analysis):
         codegen_cls=CStructuredCodeGenerator,
         save_unoptimized_graph: bool = False,
         go_sigs_rerun: bool = True,
+        end_stage: DecompilationStage = DecompilationStage.CODEGEN,
     ):
         if not isinstance(func, Function):
             func = self.kb.functions[func]
         self.func: Function = func
-        if self.func.evicted:
-            l.warning(
-                "The Function instance %r has been evicted. Pass in a non-evicted Function instance or the "
-                "function address instead to avoid unexpected decompilation output caused by using out-dated "
-                "data.",
-                func,
-            )
 
         self._flavor = flavor
 
         if cfg is None:
-            cfg = self.func._function_manager._kb.cfgs.get_most_accurate()
+            cfg = self.func._function_manager.kb.cfgs.get_most_accurate()
         self._cfg = cfg.model if isinstance(cfg, CFGFast) else cfg
         self._options = self._parse_options(options) if options else []
         self.options_by_class: defaultdict[str, list[tuple[DecompilationOption, Any]]] = defaultdict(list)
@@ -241,7 +257,11 @@ class Decompiler(Analysis):
         self._regen_clinic = regen_clinic
         self._update_memory_data = update_memory_data
         self._want_full_graph = want_full_graph
-        self._generate_code = generate_code
+        if generate_code is not None:
+            warnings.warn("Use end_stage instead of generate_code", DeprecationWarning, stacklevel=3)
+            if not generate_code:
+                end_stage = min(end_stage, DecompilationStage.REGION_SIMPLIFICATION)
+        self._end_stage = DecompilationStage(end_stage)
         self._inline_functions = frozenset(inline_functions) if inline_functions else set()
         self._desired_variables = frozenset(desired_variables) if desired_variables else set()
         self._static_vvars = static_vvars if static_vvars is not None else {}
@@ -293,6 +313,8 @@ class Decompiler(Analysis):
         self.seq_node: SequenceNode | None = None
         # addresses of the regions whose final structuring failed (see RecursiveStructurer.structuring_failures)
         self.structuring_failures: list[int] = []
+        # The performance counters of the last decompilation
+        self.perf_counters: defaultdict[str, int] = defaultdict(int)
         self.unoptimized_ail_graph: networkx.DiGraph | None = None
         self.ail_graph: networkx.DiGraph | None = None
         self.vvar_id_start = None
@@ -311,11 +333,6 @@ class Decompiler(Analysis):
         self._expose_loop_head_backedges = False
         self._force_single_loop_entry = False
         self._recursive_structurer_params = {}
-
-        # cache of reusable AILBlockWalker instances that are shared by all SPropagator instances created during
-        # decompilation. Owned here so all walkers are released when this Decompiler instance is garbage-collected.
-        # SPropagator picks up this cache (see walker_cache_scope).
-        self._sprop_walker_cache: dict = {}
 
         self._codegen_cls = CStructuredCodeGenerator
         self._typehoon_cls = Typehoon
@@ -415,7 +432,7 @@ class Decompiler(Analysis):
                 resolve_pattern_selection(o.convert(v) if o.convert is not None else v)
 
     def _decompile_with_cache(self):
-        with sprop_cache_scope(self._sprop_walker_cache):
+        with large_young_generation():
             self._decompile()
 
     def _reuse_cached_decompilation(self, cache, clinic, codegen) -> None:
@@ -635,47 +652,53 @@ class Decompiler(Analysis):
             self.unoptimized_ail_graph = (
                 clinic.unoptimized_graph if clinic.unoptimized_graph is not None else clinic.copy_graph()
             )
-        cond_proc = ConditionProcessor(self.project.arch, clinic._ail_manager)
+        cond_proc = None
+        if self._end_stage >= DecompilationStage.REGION_SIMPLIFICATION:
+            cond_proc = ConditionProcessor(self.project.arch, clinic.ail_manager)
 
-        clinic.graph = self._run_graph_simplification_passes(
-            clinic.graph,
-            clinic.reaching_definitions,
-            ite_exprs=ite_exprs,
-        )
+            clinic.graph = self._run_graph_simplification_passes(
+                clinic.graph,
+                clinic.reaching_definitions,
+                ite_exprs=ite_exprs,
+            )
 
-        # recover regions, delay updating when we have optimizations that may update regions themselves
-        delay_graph_updates = any(
-            pass_.STAGE == OptimizationPassStage.DURING_REGION_IDENTIFICATION for pass_ in self._optimization_passes
-        )
-        self.region_identifier = self._recover_regions(clinic.graph, cond_proc, update_graph=not delay_graph_updates)
+            # recover regions, delay updating when we have optimizations that may update regions themselves
+            delay_graph_updates = any(
+                pass_.STAGE == OptimizationPassStage.DURING_REGION_IDENTIFICATION for pass_ in self._optimization_passes
+            )
+            self.region_identifier = self._recover_regions(
+                clinic.graph, cond_proc, update_graph=not delay_graph_updates
+            )
 
-        self._update_progress(73.0, text="Running region-simplification passes")
+            self._update_progress(73.0, text="Running region-simplification passes")
 
-        # run optimizations that may require re-RegionIdentification
-        clinic.graph, self.region_identifier = self._run_region_simplification_passes(
-            clinic.graph,
-            self.region_identifier,
-            clinic.reaching_definitions,
-            ite_exprs=ite_exprs,
-            arg_vvars=set(clinic.arg_vvars) if clinic.arg_vvars is not None else set(),
-            edges_to_remove=clinic.edges_to_remove,
-        )
+            # run optimizations that may require re-RegionIdentification
+            clinic.graph, self.region_identifier = self._run_region_simplification_passes(
+                clinic.graph,
+                self.region_identifier,
+                clinic.reaching_definitions,
+                ite_exprs=ite_exprs,
+                arg_vvars=set(clinic.arg_vvars) if clinic.arg_vvars is not None else set(),
+                edges_to_remove=clinic.edges_to_remove,
+            )
 
-        if not self._want_full_graph:
-            # finally (no more graph-based simplifications will run in the future),
-            # we can remove the edges that should be removed!
-            remove_edges_in_ailgraph(clinic.graph, clinic.edges_to_remove)
+            if not self._want_full_graph:
+                # finally (no more graph-based simplifications will run in the future),
+                # we can remove the edges that should be removed!
+                remove_edges_in_ailgraph(clinic.graph, clinic.edges_to_remove)
 
-        # save the graph before structuring happens (for AIL view)
-        clinic.cc_graph = clinic.copy_graph()
+            # save the graph before structuring happens (for AIL view)
+            clinic.cc_graph = clinic.copy_graph()
 
         codegen = None
         seq_node = None
         # in the event that the decompiler is used without code generation as the target, we should avoid all
         # heavy analysis that is used only for the purpose of code generation
         # we also do not want to run structurer if clinic stopped before variable recovery
-        if self._generate_code and (
-            self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES
+        if (
+            cond_proc is not None
+            and self._end_stage >= DecompilationStage.STRUCTURING
+            and (self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES)
         ):
             self._update_progress(75.0, text="Structuring code")
 
@@ -684,10 +707,11 @@ class Decompiler(Analysis):
                 self.region_identifier.region,
                 cond_proc=cond_proc,
                 func=self.func,
-                ail_manager=clinic._ail_manager,
+                ail_manager=clinic.ail_manager,
                 **self._recursive_structurer_params,
             )
             self.structuring_failures = rs.structuring_failures
+            self.perf_counters.update(rs.perf_counters)
             self._update_progress(80.0, text="Simplifying regions")
 
             if rs.result is None:
@@ -705,7 +729,7 @@ class Decompiler(Analysis):
                 s = self.project.analyses.RegionSimplifier(
                     self.func,
                     rs.result,
-                    self.clinic._ail_manager,
+                    self.clinic.ail_manager,
                     arg_vvars=set(self.clinic.arg_vvars)
                     if self.clinic is not None and self.clinic.arg_vvars is not None
                     else set(),
@@ -726,12 +750,13 @@ class Decompiler(Analysis):
 
             # rewrite the sequence node to remove phi expressions
             seq_node = self.transform_seqnode_from_ssa(seq_node)
+            ConditionalUpdateUnfolder(seq_node, clinic._ail_manager)
 
             # update memory data
             if self._cfg is not None and self._update_memory_data:
                 self.find_data_references_and_update_memory_data(seq_node)
 
-            if self._clinic_end_stage is None or self._clinic_end_stage >= ClinicStage.RECOVER_VARIABLES:
+            if self._end_stage >= DecompilationStage.CODEGEN:
                 self._update_progress(85.0, text="Generating code")
                 codegen = self.project.analyses[self._codegen_cls].prep(kb=self.kb, fail_fast=self._fail_fast)(
                     self.func,
@@ -778,6 +803,9 @@ class Decompiler(Analysis):
                     l.error("LLM refinement failed", exc_info=True)
 
         self._update_progress(95.0, text="Finishing up")
+        # We do not cache the progress callback, which references this Decompiler, or the per-run optimization scratch
+        self.clinic._progress_callback = None
+        self.clinic.optimization_scratch = {}
         if self.update_cache:
             self.kb.decompilations[(self.func.addr, self._flavor)] = self.cache
         self._finish_progress()
@@ -785,11 +813,12 @@ class Decompiler(Analysis):
     def _recover_regions(self, graph: networkx.DiGraph, condition_processor, update_graph: bool = True):
         assert self.clinic is not None
 
+        self.perf_counters["decompiler_recover_regions_runs"] += 1
         return self.project.analyses[RegionIdentifier].prep(kb=self.kb, fail_fast=self._fail_fast)(
             self.func,
             graph=graph,
             cond_proc=condition_processor,
-            ail_manager=self.clinic._ail_manager,
+            ail_manager=self.clinic.ail_manager,
             update_graph=update_graph,
             force_loop_single_exit=self._force_loop_single_exit,
             refine_loops_with_single_successor=self._refine_loops_with_single_successor,
@@ -835,7 +864,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 blocks_by_addr=addr_to_blocks,
                 blocks_by_addr_and_idx=addr_and_idx_to_blocks,
                 graph=ail_graph,
@@ -858,7 +887,9 @@ class Decompiler(Analysis):
         return ail_graph
 
     @timethis
-    def _run_region_simplification_passes(self, ail_graph, ri, reaching_definitions, arg_vvars: set[int], **kwargs):
+    def _run_region_simplification_passes(
+        self, ail_graph, ri: RegionIdentifier, reaching_definitions, arg_vvars: set[int], **kwargs
+    ):
         """
         Runs optimizations that should be executed after a single region identification. This function will return
         two items: the new RegionIdentifier object and the new AIL Graph, which should probably be written
@@ -901,7 +932,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 blocks_by_addr=addr_to_blocks,
                 blocks_by_addr_and_idx=addr_and_idx_to_blocks,
                 graph=ail_graph,
@@ -931,15 +962,16 @@ class Decompiler(Analysis):
                 addr_to_blocks = defaultdict(set)
                 AILGraphWalker(ail_graph, _updatedict_handler).walk()
 
-                cond_proc = ConditionProcessor(self.project.arch, self.clinic._ail_manager)
+                cond_proc = ConditionProcessor(self.project.arch, self.clinic.ail_manager)
                 # always update RI on graph change
                 ri = self._recover_regions(ail_graph, cond_proc, update_graph=False)
 
                 self.vvar_id_start = a.vvar_id_start
 
-        return ail_graph, self._recover_regions(
-            ail_graph, ConditionProcessor(self.project.arch, self.clinic._ail_manager), update_graph=True
-        )
+        if ri.graph_copy is not None:
+            # RegionIdentifier updated a copy of ail_graph, so we continue with the copy
+            ail_graph = ri.graph_copy
+        return ail_graph, ri
 
     @timethis
     def _run_post_structuring_simplification_passes(self, seq_node, **kwargs):
@@ -951,7 +983,7 @@ class Decompiler(Analysis):
             assert self.clinic is not None
             a = pass_(
                 self.func,
-                self.clinic._ail_manager,
+                self.clinic.ail_manager,
                 seq=seq_node,
                 scratch=self._optimization_scratch,
                 peephole_optimizations=self._peephole_optimizations,
@@ -963,21 +995,8 @@ class Decompiler(Analysis):
         return seq_node
 
     def _set_global_variables(self):
-        global_variables = self.kb.variables["global"]
-        for symbol in self.project.loader.main_object.symbols:
-            if symbol.type == SymbolType.TYPE_OBJECT:
-                # we do not recreate a global variable that already exists, because we would lose the types that earlier
-                # decompilations inferred for the global variable
-                if global_variables.get_global_variables(symbol.rebased_addr):
-                    continue
-                ident = global_variables.next_variable_ident("global")
-                variable = SimMemoryVariable(symbol.rebased_addr, symbol.size or 1, name=symbol.name, ident=ident)
-                variable.renamed = True
-                global_variables.set_variable(
-                    "global",
-                    symbol.rebased_addr,
-                    variable,
-                )
+        table = data_symbol_table(self.project.loader.main_object)
+        self.kb.variables["global"].add_data_symbol_variables(table)
 
     def reflow_variable_types(self, cache: DecompilationCache):
         """
@@ -1016,7 +1035,7 @@ class Decompiler(Analysis):
                     for typevar in var_to_typevar[variable]:
                         groundtruth[typevar] = vartype
 
-        if self.func.is_prototype_groundtruth_for(self._flavor):
+        if self.func.is_prototype_args_groundtruth_for(self._flavor):
             func_proto = self.func.get_prototype(self._flavor)
             assert func_proto is not None
             for arg_i, (_, variable) in arg_vvars.items():
@@ -1068,7 +1087,7 @@ class Decompiler(Analysis):
             # update the function prototype if needed
             func_proto = self.func.get_prototype(self._flavor)
             if (
-                not self.func.is_prototype_groundtruth_for(self._flavor)
+                not self.func.is_prototype_args_groundtruth_for(self._flavor)
                 # an upgraded prototype may no longer match the decompiled arguments
                 and not (self.clinic is not None and self.clinic.hidden_result_pointer_upgraded)
                 and func_proto is not None

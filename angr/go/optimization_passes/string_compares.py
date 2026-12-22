@@ -12,6 +12,7 @@ import networkx
 
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -31,8 +32,22 @@ if TYPE_CHECKING:
 
 l = logging.getLogger(__name__)
 
-_NEGATE = {"CmpEQ": "CmpNE", "CmpNE": "CmpEQ", "CmpLT": "CmpGE", "CmpGE": "CmpLT", "CmpLE": "CmpGT", "CmpGT": "CmpLE"}
-_SWAP = {"CmpEQ": "CmpEQ", "CmpNE": "CmpNE", "CmpLT": "CmpGT", "CmpGT": "CmpLT", "CmpLE": "CmpGE", "CmpGE": "CmpLE"}
+_NEGATE = {
+    BinaryOpKind.CmpEQ: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpNE: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLE,
+}
+_SWAP = {
+    BinaryOpKind.CmpEQ: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNE: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+}
 
 
 def _strip(expr: Expression) -> Expression:
@@ -41,7 +56,7 @@ def _strip(expr: Expression) -> Expression:
     return expr
 
 
-def _cmp_with_const(cond: Expression) -> tuple[str, Expression, int] | None:
+def _cmp_with_const(cond: Expression) -> tuple[BinaryOpKind, Expression, int] | None:
     """``x <op> c`` (either operand order, ``c`` an integer constant) -> (op, x, c)."""
     cond = _strip(cond)
     if not isinstance(cond, BinaryOp) or cond.op not in _NEGATE:
@@ -69,18 +84,18 @@ class _Interval:
         self.lo, self.hi = 0, None  # a length is never negative
         self.excluded: set[int] = set()
 
-    def add(self, op: str, c: int) -> None:
-        if op == "CmpEQ":
+    def add(self, op: BinaryOpKind, c: int) -> None:
+        if op == BinaryOpKind.CmpEQ:
             self.lo, self.hi = max(self.lo, c), c if self.hi is None else min(self.hi, c)
-        elif op == "CmpNE":
+        elif op == BinaryOpKind.CmpNE:
             self.excluded.add(c)
-        elif op == "CmpLT":
+        elif op == BinaryOpKind.CmpLT:
             self.hi = c - 1 if self.hi is None else min(self.hi, c - 1)
-        elif op == "CmpLE":
+        elif op == BinaryOpKind.CmpLE:
             self.hi = c if self.hi is None else min(self.hi, c)
-        elif op == "CmpGT":
+        elif op == BinaryOpKind.CmpGT:
             self.lo = max(self.lo, c + 1)
-        elif op == "CmpGE":
+        elif op == BinaryOpKind.CmpGE:
             self.lo = max(self.lo, c)
 
     def low(self) -> int:
@@ -214,14 +229,14 @@ class StringCompareFolder:
             ):
                 continue
             hit = _cmp_with_const(cj.condition)
-            if hit is None or hit[0] not in ("CmpEQ", "CmpNE") or hit[2] != 0:
+            if hit is None or hit[0] not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE) or hit[2] != 0:
                 continue
             if not (isinstance(hit[1], VirtualVariable) and hit[1].varid == asg.dst.varid):
                 continue
             cmp = _strip(self._r._guarded_memequal(asg.src, list(asg.src.args or []), block) or asg.src)
-            if not (isinstance(cmp, BinaryOp) and cmp.op == "CmpEQ"):
+            if not (isinstance(cmp, BinaryOp) and cmp.op == BinaryOpKind.CmpEQ):
                 continue
-            op = "CmpEQ" if hit[0] == "CmpNE" else "CmpNE"
+            op = BinaryOpKind.CmpEQ if hit[0] == BinaryOpKind.CmpNE else BinaryOpKind.CmpNE
             cond = self._r.compare(op, cmp.operands[0], cmp.operands[1], None, cj.condition.tags)
             new_cj = ConditionalJump(
                 cj.idx,
@@ -310,7 +325,7 @@ class StringCompareFolder:
         if not isinstance(last, ConditionalJump):
             return None
         hit = _cmp_with_const(last.condition)
-        if hit is None or hit[0] not in ("CmpEQ", "CmpNE"):
+        if hit is None or hit[0] not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE):
             return None
         op, load, c = hit
         if isinstance(load, VirtualVariable):
@@ -320,7 +335,7 @@ class StringCompareFolder:
         targets = self._r.cond_targets(block)
         if targets is None or targets[0] is targets[1]:
             return None
-        match, mismatch = targets if op == "CmpEQ" else targets[::-1]
+        match, mismatch = targets if op == BinaryOpKind.CmpEQ else targets[::-1]
         ptr, off = _addr_and_offset(load.addr)
         if ptr is None or off < 0:
             return None
@@ -353,7 +368,11 @@ class StringCompareFolder:
         top, top_mismatch, target, jumped = plan
         lit = StringLiteral(self._r.manager.next_atom(), text, self._r._string_bits, **head.block.statements[-1].tags)
         cj = cast(ConditionalJump, top.statements[-1])
-        op = "CmpEQ" if cast("tuple[Block, Block]", self._r.cond_targets(top))[0] is not top_mismatch else "CmpNE"
+        op = (
+            BinaryOpKind.CmpEQ
+            if cast("tuple[Block, Block]", self._r.cond_targets(top))[0] is not top_mismatch
+            else BinaryOpKind.CmpNE
+        )
         cond = self._r.compare(op, s, lit, None, cj.condition.tags)
         top.statements[-1] = ConditionalJump(
             cj.idx,
@@ -413,7 +432,7 @@ class StringCompareFolder:
             "tuple[str, Expression, int]", _cmp_with_const(cast(ConditionalJump, guard.statements[-1]).condition)
         )
         targets = cast("tuple[Block, Block]", self._r.cond_targets(guard))
-        return targets[1] if hit[0] == "CmpEQ" else targets[0]
+        return targets[1] if hit[0] == BinaryOpKind.CmpEQ else targets[0]
 
     def _guard(self, head: _WordCmp, length: Expression, n: int) -> Block | None:
         preds = list(self._g.predecessors(head.block))
@@ -422,14 +441,14 @@ class StringCompareFolder:
         guard = preds[0]
         last = guard.statements[-1] if guard.statements else None
         hit = _cmp_with_const(last.condition) if isinstance(last, ConditionalJump) else None
-        if hit is None or hit[0] not in ("CmpEQ", "CmpNE") or hit[2] != n:
+        if hit is None or hit[0] not in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE) or hit[2] != n:
             return None
         if not self._r.values.resolve(hit[1]).likes(length):
             return None
         targets = self._r.cond_targets(guard)
         if targets is None or targets[0] is targets[1]:
             return None
-        match, mismatch = targets if hit[0] == "CmpEQ" else targets[::-1]
+        match, mismatch = targets if hit[0] == BinaryOpKind.CmpEQ else targets[::-1]
         if match is not head.block or self._follow(mismatch)[0] is not self._follow(head.mismatch)[0]:
             return None
         return guard
@@ -545,7 +564,7 @@ class StringSwitchFlattener:
         if len(stmts) != 1 or not isinstance(stmts[0], ConditionalJump):
             return None
         cond = _strip(stmts[0].condition)
-        if not (isinstance(cond, BinaryOp) and cond.op in ("CmpEQ", "CmpNE")):
+        if not (isinstance(cond, BinaryOp) and cond.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)):
             return None
         a, b = cond.operands
         if isinstance(a, StringLiteral):
@@ -555,7 +574,7 @@ class StringSwitchFlattener:
         targets = self._r.cond_targets(block)
         if targets is None or targets[0] is targets[1]:
             return None
-        match, mismatch = targets if cond.op == "CmpEQ" else targets[::-1]
+        match, mismatch = targets if cond.op == BinaryOpKind.CmpEQ else targets[::-1]
         return _LitTest(block, a, b.data, match, mismatch)
 
     def _dispatch(self, block: Block, base, entry: bool = False) -> tuple | None:
@@ -699,12 +718,17 @@ class StringSwitchFlattener:
 
     def _is_empty_edge(self, block: Block, succ: Block, kinds: dict) -> bool:
         kind = kinds.get(block)
-        if not (isinstance(kind, tuple) and kind[0] == "len" and kind[1][2] == 0 and kind[1][0] in ("CmpEQ", "CmpNE")):
+        if not (
+            isinstance(kind, tuple)
+            and kind[0] == "len"
+            and kind[1][2] == 0
+            and kind[1][0] in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+        ):
             return False
         targets = self._r.cond_targets(block)
         if targets is None or targets[0] is targets[1]:
             return False
-        return succ is (targets[0] if kind[1][0] == "CmpEQ" else targets[1])
+        return succ is (targets[0] if kind[1][0] == BinaryOpKind.CmpEQ else targets[1])
 
     def _body(self, block: Block) -> Block:
         seen = set()
@@ -773,7 +797,7 @@ class StringSwitchFlattener:
             lit = next((o for o in operands if isinstance(o, StringLiteral)), None)
             if lit is None or lit.data != t.text:
                 lit = StringLiteral(r.manager.next_atom(), t.text, r._string_bits, **cj.tags)
-            new_cond = r.compare("CmpEQ", t.value, lit, None, cj.condition.tags)
+            new_cond = r.compare(BinaryOpKind.CmpEQ, t.value, lit, None, cj.condition.tags)
             t.block.statements = [
                 *t.block.statements[:-1],
                 ConditionalJump(
@@ -815,21 +839,21 @@ def _signed(v: int, bits: int) -> int:
     return v - (1 << bits) if v >> (bits - 1) & 1 else v
 
 
-def _eval_cmp(op: str, a: int, b: int) -> bool:
+def _eval_cmp(op: BinaryOpKind, a: int, b: int) -> bool:
     return {
-        "CmpEQ": a == b,
-        "CmpNE": a != b,
-        "CmpLT": a < b,
-        "CmpLE": a <= b,
-        "CmpGT": a > b,
-        "CmpGE": a >= b,
+        BinaryOpKind.CmpEQ: a == b,
+        BinaryOpKind.CmpNE: a != b,
+        BinaryOpKind.CmpLT: a < b,
+        BinaryOpKind.CmpLE: a <= b,
+        BinaryOpKind.CmpGT: a > b,
+        BinaryOpKind.CmpGE: a >= b,
     }[op]
 
 
 def _addr_and_offset(addr: Expression) -> tuple[Expression | None, int]:
     if isinstance(addr, Const):
         return None, addr.value_int
-    if isinstance(addr, BinaryOp) and addr.op == "Add":
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add:
         lhs, rhs = addr.operands
         if isinstance(rhs, Const):
             return lhs, rhs.value_int

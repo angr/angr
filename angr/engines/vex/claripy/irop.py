@@ -862,25 +862,17 @@ class SimIROp:
     def _op_generic_CmpGT(self, args):
         return self.generic_compare(args, claripy.SGT if self.is_signed else claripy.UGT)
 
-    _op_generic_CasCmpGT = _op_generic_CmpGT
-
     @supports_vector
     def _op_generic_CmpGE(self, args):
         return self.generic_compare(args, claripy.SGE if self.is_signed else claripy.UGE)
-
-    _op_generic_CasCmpGE = _op_generic_CmpGE
 
     @supports_vector
     def _op_generic_CmpLT(self, args):
         return self.generic_compare(args, claripy.SLT if self.is_signed else claripy.ULT)
 
-    _op_generic_CasCmpLT = _op_generic_CmpLT
-
     @supports_vector
     def _op_generic_CmpLE(self, args):
         return self.generic_compare(args, claripy.SLE if self.is_signed else claripy.ULE)
-
-    _op_generic_CasCmpLE = _op_generic_CmpLE
 
     def _op_generic_CmpORD(self, args):
         x = args[0]
@@ -1023,11 +1015,32 @@ class SimIROp:
         )
 
     def _op_fp_to_fp(self, args):
-        rm_exists = self._from_size != 32 or self._to_size != 64
-        rm = self._translate_rm(args[0] if rm_exists else claripy.BVV(0, 32))
-        arg = args[1 if rm_exists else 0].raw_to_fp()
+        output_type, operand_types = pyvex.expr.op_arg_types(self.name)
+        if len(args) != len(operand_types):
+            raise SimOperationError(f"{self.name} expected {len(operand_types)} operands, got {len(args)}")
 
-        return arg.raw_to_fp().to_fp(claripy.fp.FSort.from_size(self._output_size_bits), rm=rm)
+        # VEX identifies a rounding-mode operand by its type, not by the conversion widths.
+        if operand_types[0] == "Ity_I32":
+            rm = self._translate_rm(args[0])
+            value_args = args[1:]
+            value_types = operand_types[1:]
+        else:
+            rm = claripy.fp.RM.default()
+            value_args = args
+            value_types = operand_types
+
+        if (
+            len(value_args) != 1
+            or value_types[0] not in ("Ity_F32", "Ity_F64")
+            or output_type
+            not in (
+                "Ity_F32",
+                "Ity_F64",
+            )
+        ):
+            raise UnsupportedIROpError(f"unsupported floating-point conversion {self.name}")
+
+        return value_args[0].raw_to_fp().to_fp(claripy.fp.FSort.from_size(self._output_size_bits), rm=rm)
 
     def _op_fp_to_int(self, args):
         if self.name.endswith("_RZ"):
@@ -1420,16 +1433,25 @@ class SimIROp:
         nbits = int(math.log2(self._vector_count))
         for pword in ordered_1:
             switch = pword[nbits - 1 : 0]
+            switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
+            res.append(switched)
+
+        return claripy.Concat(*reversed(res))
+
+    @supports_vector
+    def _op_generic_PermOrZero(self, args):
+        ordered_0 = list(reversed(args[0].chop(self._vector_size)))
+        ordered_1 = list(reversed(args[1].chop(self._vector_size)))
+        res = []
+        nbits = int(math.log2(self._vector_count))
+        for pword in ordered_1:
+            switch = pword[nbits - 1 : 0]
             kill = pword[self._vector_size - 1]
             switched = claripy.ite_cases([(switch == i, v) for i, v in enumerate(ordered_0[:-1])], ordered_0[-1])
             killed = claripy.If(kill == 1, 0, switched)
             res.append(killed)
 
         return claripy.Concat(*reversed(res))
-
-    # libVEX split the zeroing behavior out of Perm into its own op; pshufb
-    # emits PermOrZero, which is what _op_generic_Perm already implements.
-    _op_generic_PermOrZero = _op_generic_Perm
 
     @supports_vector
     def _op_generic_CatEvenLanes(self, args):

@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from angr.ailment import Block
+from angr.ailment import BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Expression
 from angr.ailment.statement import Assignment, Statement
 from angr.analyses.decompiler.structurer_nodes import (
@@ -197,7 +197,20 @@ class RegionLoopCounterNaming(RegionNamingBase):
             return None
 
         # Check for comparison operations
-        comparison_ops = {"CmpLT", "CmpLE", "CmpGT", "CmpGE", "CmpNE", "CmpEQ"}
+        comparison_ops = {
+            BinaryOpKind.CmpLT,
+            BinaryOpKind.CmpLE,
+            BinaryOpKind.CmpGT,
+            BinaryOpKind.CmpGE,
+            BinaryOpKind.CmpNE,
+            BinaryOpKind.CmpEQ,
+            BinaryOpKind.CmpLTF,
+            BinaryOpKind.CmpLEF,
+            BinaryOpKind.CmpGTF,
+            BinaryOpKind.CmpGEF,
+            BinaryOpKind.CmpNEF,
+            BinaryOpKind.CmpEQF,
+        }
         if condition.op not in comparison_ops:
             return None
 

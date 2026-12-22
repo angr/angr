@@ -12,7 +12,7 @@ from typing import cast
 
 import networkx
 
-from angr.ailment import AILBlockRewriter, AILBlockViewer, Block
+from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind, Block, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
     Call,
@@ -109,7 +109,7 @@ def classify_runtime_call(name: str | None) -> str | None:
 
 
 def _addr_and_offset(expr) -> tuple[Expression, int]:
-    if isinstance(expr, BinaryOp) and expr.op == "Add":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
         a, b = expr.operands
         if isinstance(b, Const):
             return a, b.value_int
@@ -132,7 +132,7 @@ def _loc_key(addr) -> tuple | None:
 
 
 def _ref_vvar(expr) -> VirtualVariable | None:
-    if isinstance(expr, UnaryOp) and expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
         return expr.operand
     return None
 
@@ -187,7 +187,7 @@ class _UseIndex(AILBlockViewer):
         super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             self.refs[expr.operand.varid] += 1
         super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
@@ -724,7 +724,7 @@ class GoRuntimeRewriter(OptimizationPass):
             isinstance(stmt, Assignment)
             and isinstance(stmt.src, Load)
             and isinstance(stmt.src.addr, UnaryOp)
-            and stmt.src.addr.op == "Reference"
+            and stmt.src.addr.op == UnaryOpKind.Reference
             and isinstance(stmt.src.addr.operand, VirtualVariable)
             and stmt.src.addr.operand.varid in self._restore_loads
         ):
@@ -797,7 +797,7 @@ class GoRuntimeRewriter(OptimizationPass):
         RSI). The frame pointer the compiler parks below the stack pointer around the call is an artifact and goes.
         """
         args = list(call.args or [])
-        pointers = [a for a in args if isinstance(a, UnaryOp) and a.op == "Reference"]
+        pointers = [a for a in args if isinstance(a, UnaryOp) and a.op == UnaryOpKind.Reference]
         if kind == "duffzero" and len(pointers) >= 1:
             new_call = self._builtin("runtime.duffzero", pointers[:1], None, tags)
         elif kind == "duffcopy" and len(pointers) >= 2:
@@ -813,7 +813,7 @@ class GoRuntimeRewriter(OptimizationPass):
                 and isinstance(st.dst, VirtualVariable)
                 and st.dst.was_stack
                 and isinstance(st.src, UnaryOp)
-                and st.src.op == "Reference"
+                and st.src.op == UnaryOpKind.Reference
                 and isinstance(st.src.operand, VirtualVariable)
                 and st.src.operand.was_reg
             ):
@@ -1916,7 +1916,7 @@ class _CallReplacer(AILBlockRewriter):
     def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
         new_expr = cast(Extract, super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block))
         base = new_expr.base
-        if isinstance(base, BinaryOp) and base.op == "And" and isinstance(base.operands[1], Const):
+        if isinstance(base, BinaryOp) and base.op == BinaryOpKind.And and isinstance(base.operands[1], Const):
             base = base.operands[0]
         if (
             isinstance(base, VirtualVariable)
@@ -1967,7 +1967,7 @@ class _ExprRewriter(AILBlockRewriter):
         return self._o._closure_expr(code, [], [], func_ty)
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+        if expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
             rep = self._o._replace_refs.get(expr.operand.varid)
             if rep is not None:
                 self.changed = True

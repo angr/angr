@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, UnaryOpKind
 from angr.ailment.expression import Const, StackBaseOffset, UnaryOp, VirtualVariable
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -93,7 +93,7 @@ class GoArgSpillRemover(OptimizationPass):
             return src.offset == 0
         return (
             isinstance(src, UnaryOp)
-            and src.op == "Reference"
+            and src.op == UnaryOpKind.Reference
             and isinstance(src.operand, VirtualVariable)
             and src.operand.was_stack
             and src.operand.stack_offset == 0

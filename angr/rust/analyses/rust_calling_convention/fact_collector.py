@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Call, Const, Tmp, VirtualVariable
 from angr.ailment.statement import Return, Statement, Store
+from angr.analyses.decompiler.mixins import CFAMixin, DFAMixin, SRDAMixin
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.mixins import CFAMixin, DFAMixin, SRDAMixin
-from angr.rust.utils.ail import CallVisitor, unwrap_stack_vvar_reference
+from angr.utils.ail import CallVisitor, unwrap_stack_vvar_reference
 
 from .pathfinder import Pathfinder
 
@@ -57,7 +57,7 @@ class MemoryWriteCollector(AILBlockViewer):
         offset = 0
         if (
             isinstance(addr, BinaryOp)
-            and addr.op == "Add"
+            and addr.op == BinaryOpKind.Add
             and isinstance(addr.operands[0], VirtualVariable)
             and isinstance(addr.operands[1], Const)
         ):

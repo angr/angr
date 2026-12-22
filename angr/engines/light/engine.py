@@ -5,7 +5,7 @@ import logging
 import re
 from abc import abstractmethod
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar, cast
 
 import pyvex
 from pyvex.expr import IRExpr
@@ -166,6 +166,83 @@ def _vex_handler_names(cls: type) -> dict[str, list[str]]:
     return names
 
 
+_VEX_STMT_HANDLER_NAMES = {
+    f"Ist_{name}": f"_handle_stmt_{name}"
+    for name in (
+        "WrTmp",
+        "Put",
+        "PutI",
+        "Store",
+        "StoreG",
+        "LoadG",
+        "CAS",
+        "LLSC",
+        "MBE",
+        "Exit",
+        "NoOp",
+        "IMark",
+        "AbiHint",
+        "Dirty",
+    )
+}
+_VEX_EXPR_HANDLER_NAMES = {
+    name: f"_handle_expr_{name}"
+    for name in (
+        "IRTop",
+        "VECRET",
+        "GSPTR",
+        "RdTmp",
+        "Get",
+        "GetI",
+        "Load",
+        "ITE",
+        "Unop",
+        "Binop",
+        "Triop",
+        "Qop",
+        "CCall",
+        "Const",
+    )
+}
+# Handler name prefixes and the attributes that their decorators set, in the order of the op tables
+_VEX_OP_HANDLER_ATTRS = (
+    ("_handle_unop_", "unop_handler"),
+    ("_handle_binop_", "binop_handler"),
+    ("_handle_binopv_", "binopv_handler"),
+    ("_handle_triop_", "triop_handler"),
+    ("_handle_qop_", "qop_handler"),
+    ("_handle_ccall_", "ccall_handler"),
+    ("_handle_dirty_", "dirty_handler"),
+)
+_vex_handler_table_cache: dict[type, tuple[dict[str, Callable[..., Any]], ...]] = {}
+
+
+def _vex_handler_tables(cls: type) -> tuple[dict[str, Callable[..., Any]], ...]:
+    """
+    Return the handler tables of a SimEngineLightVEX subclass. The tables are for statements, expressions, and each
+    op kind in `_VEX_OP_HANDLER_ATTRS`. Each handler is a plain function that takes the engine as the first argument.
+    """
+    tables = _vex_handler_table_cache.get(cls)
+    if tables is None:
+        names = _vex_handler_names(cls)
+        op_tables = []
+        for prefix, attr in _VEX_OP_HANDLER_ATTRS:
+            table = {}
+            for name in names[prefix]:
+                handler = getattr(cls, name)
+                if not getattr(handler, attr, False):
+                    raise TypeError(f"Handle {handler} is not validated for {attr}")
+                table[name.split("_", 3)[-1]] = handler
+            op_tables.append(table)
+        tables = (
+            {key: getattr(cls, name) for key, name in _VEX_STMT_HANDLER_NAMES.items()},
+            {key: getattr(cls, name) for key, name in _VEX_EXPR_HANDLER_NAMES.items()},
+            *op_tables,
+        )
+        _vex_handler_table_cache[cls] = tables
+    return tables
+
+
 class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
     SimEngineLight[StateType, DataType_co, Block, ResultType]
 ):
@@ -216,73 +293,18 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-
-        def checked(h: T, attr: str) -> T:
-            if not getattr(h, attr, False):
-                raise TypeError(f"Handle {h} is not validated for {attr}")
-            return h
-
-        handler_names = _vex_handler_names(type(self))
-        self._stmt_handlers: dict[str, Callable[[Any], StmtDataType]] = {
-            "Ist_WrTmp": self._handle_stmt_WrTmp,
-            "Ist_Put": self._handle_stmt_Put,
-            "Ist_PutI": self._handle_stmt_PutI,
-            "Ist_Store": self._handle_stmt_Store,
-            "Ist_StoreG": self._handle_stmt_StoreG,
-            "Ist_LoadG": self._handle_stmt_LoadG,
-            "Ist_CAS": self._handle_stmt_CAS,
-            "Ist_LLSC": self._handle_stmt_LLSC,
-            "Ist_MBE": self._handle_stmt_MBE,
-            "Ist_Exit": self._handle_stmt_Exit,
-            "Ist_NoOp": self._handle_stmt_NoOp,
-            "Ist_IMark": self._handle_stmt_IMark,
-            "Ist_AbiHint": self._handle_stmt_AbiHint,
-            "Ist_Dirty": self._handle_stmt_Dirty,
-        }
-        self._expr_handlers: dict[str, Callable[[Any], DataType_co]] = {
-            "IRTop": self._handle_expr_IRTop,
-            "VECRET": self._handle_expr_VECRET,
-            "GSPTR": self._handle_expr_GSPTR,
-            "RdTmp": self._handle_expr_RdTmp,
-            "Get": self._handle_expr_Get,
-            "GetI": self._handle_expr_GetI,
-            "Load": self._handle_expr_Load,
-            "ITE": self._handle_expr_ITE,
-            "Unop": self._handle_expr_Unop,
-            "Binop": self._handle_expr_Binop,
-            "Triop": self._handle_expr_Triop,
-            "Qop": self._handle_expr_Qop,
-            "CCall": self._handle_expr_CCall,
-            "Const": self._handle_expr_Const,
-        }
-        self._unop_handlers: dict[str, Callable[[pyvex.expr.Unop], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "unop_handler")
-            for name in handler_names["_handle_unop_"]
-        }
-        self._binop_handlers: dict[str, Callable[[pyvex.expr.Binop], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "binop_handler")
-            for name in handler_names["_handle_binop_"]
-        }
-        self._binopv_handlers: dict[str, Callable[[int, int, pyvex.expr.Binop], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "binopv_handler")
-            for name in handler_names["_handle_binopv_"]
-        }
-        self._triop_handlers: dict[str, Callable[[pyvex.expr.Triop], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "triop_handler")
-            for name in handler_names["_handle_triop_"]
-        }
-        self._qop_handlers: dict[str, Callable[[pyvex.expr.Qop], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "qop_handler")
-            for name in handler_names["_handle_qop_"]
-        }
-        self._ccall_handlers: dict[str, Callable[[pyvex.expr.CCall], DataType_co]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "ccall_handler")
-            for name in handler_names["_handle_ccall_"]
-        }
-        self._dirty_handlers: dict[str, Callable[[pyvex.stmt.Dirty], StmtDataType]] = {
-            name.split("_", 3)[-1]: checked(getattr(self, name), "dirty_handler")
-            for name in handler_names["_handle_dirty_"]
-        }
+        # All instances of a class share these handler tables. Bound methods would make each engine a reference cycle.
+        (
+            self._stmt_handlers,
+            self._expr_handlers,
+            self._unop_handlers,
+            self._binop_handlers,
+            self._binopv_handlers,
+            self._triop_handlers,
+            self._qop_handlers,
+            self._ccall_handlers,
+            self._dirty_handlers,
+        ) = _vex_handler_tables(type(self))
 
     def process(
         self, state: StateType, *, block: Block | None = None, whitelist: set[int] | None = None, **kwargs
@@ -325,7 +347,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
         return self._process_block_end(result, whitelist)
 
     def _stmt(self, stmt: pyvex.stmt.IRStmt) -> StmtDataType:
-        return self._stmt_handlers[stmt.tag](stmt)
+        return self._stmt_handlers[stmt.tag](self, stmt)
 
     @abstractmethod
     def _process_block_end(self, stmt_result: list[StmtDataType], whitelist: set[int] | None) -> ResultType: ...
@@ -376,7 +398,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
     def _handle_stmt_Dirty(self, stmt: pyvex.stmt.Dirty) -> StmtDataType:
         handler = longest_prefix_lookup(stmt.cee.name, self._dirty_handlers)
         if handler is not None:
-            return handler(stmt)
+            return handler(self, stmt)
 
         if once(stmt.cee.name) and self.l is not None:
             self.l.error("Unsupported Dirty %s.", stmt.cee.name)
@@ -390,7 +412,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
 
     def _expr(self, expr: IRExpr) -> DataType_co:
         handler = type(expr).__name__
-        return self._expr_handlers[handler](expr)
+        return self._expr_handlers[handler](self, expr)
 
     # not generated by vex
     def _handle_expr_IRTop(self, expr: IRTop) -> DataType_co:
@@ -422,7 +444,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
         assert expr.op.startswith("Iop_")
         handler = longest_prefix_lookup(expr.op[4:], self._unop_handlers)
         if handler is not None:
-            return handler(expr)
+            return handler(self, expr)
 
         # All conversions are handled by the Conversion handler
         try:
@@ -459,11 +481,11 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
             vector_count = int(m.group(2))
             handler_v = longest_prefix_lookup(expr.op[4:], self._binopv_handlers)
             if handler_v is not None:
-                return handler_v(vector_size, vector_count, expr)
+                return handler_v(self, vector_size, vector_count, expr)
 
         handler = longest_prefix_lookup(expr.op[4:], self._binop_handlers)
         if handler is not None:
-            return handler(expr)
+            return handler(self, expr)
 
         if once(expr.op) and self.l is not None:
             self.l.info("Unsupported Binop %s.", expr.op)
@@ -473,7 +495,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
         assert expr.op.startswith("Iop_")
         handler = longest_prefix_lookup(expr.op[4:], self._triop_handlers)
         if handler is not None:
-            return handler(expr)
+            return handler(self, expr)
 
         # should we try dispatching some triops with roundingmode as binops?
 
@@ -485,7 +507,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
         assert expr.op.startswith("Iop_")
         handler = longest_prefix_lookup(expr.op[4:], self._qop_handlers)
         if handler is not None:
-            return handler(expr)
+            return handler(self, expr)
 
         if once(expr.op) and self.l is not None:
             self.l.info("Unsupported Qop %s.", expr.op)
@@ -494,7 +516,7 @@ class SimEngineLightVEX[StateType, DataType_co, ResultType, StmtDataType](
     def _handle_expr_CCall(self, expr: pyvex.expr.CCall) -> DataType_co:  # pylint:disable=useless-return
         handler = longest_prefix_lookup(expr.cee.name, self._ccall_handlers)
         if handler is not None:
-            return handler(expr)
+            return handler(self, expr)
 
         if once(expr.cee.name) and self.l is not None:
             self.l.info("Unsupported CCall %s.", expr.cee.name)
@@ -552,6 +574,175 @@ class SimEngineNostmtVEX[StateType, DataType_co, ResultType](
         pass
 
 
+_AIL_STMT_HANDLER_NAMES: dict[str, str] = {
+    "Assignment": "_handle_stmt_Assignment",
+    "CAS": "_handle_stmt_CAS",
+    "WeakAssignment": "_handle_stmt_WeakAssignment",
+    "Store": "_handle_stmt_Store",
+    "Jump": "_handle_stmt_Jump",
+    "ConditionalJump": "_handle_stmt_ConditionalJump",
+    "SideEffectStatement": "_handle_stmt_SideEffectStatement",
+    "Return": "_handle_stmt_Return",
+    "DirtyStatement": "_handle_stmt_DirtyStatement",
+    "Label": "_handle_stmt_Label",
+}
+_AIL_EXPR_HANDLER_NAMES: dict[str, str] = {
+    "Atom": "_handle_expr_Atom",
+    "Const": "_handle_expr_Const",
+    "Tmp": "_handle_expr_Tmp",
+    "VirtualVariable": "_handle_expr_VirtualVariable",
+    "Phi": "_handle_expr_Phi",
+    "Op": "_handle_expr_Op",
+    "UnaryOp": "_handle_expr_UnaryOp",
+    "BinaryOp": "_handle_expr_BinaryOp",
+    "Convert": "_handle_expr_Convert",
+    "Reinterpret": "_handle_expr_Reinterpret",
+    "Load": "_handle_expr_Load",
+    "Register": "_handle_expr_Register",
+    # the default IRegister handler yields None
+    "IRegister": "_handle_expr_IRegister",
+    "ITE": "_handle_expr_ITE",
+    "Extract": "_handle_expr_Extract",
+    "Insert": "_handle_expr_Insert",
+    "Call": "_handle_expr_Call",
+    "DirtyExpression": "_handle_expr_DirtyExpression",
+    "VEXCCallExpression": "_handle_expr_VEXCCallExpression",
+    "MultiStatementExpression": "_handle_expr_MultiStatementExpression",
+    "BasePointerOffset": "_handle_expr_BasePointerOffset",
+    "StackBaseOffset": "_handle_expr_StackBaseOffset",
+    "StringLiteral": "_handle_expr_StringLiteral",
+    "Struct": "_handle_expr_Struct",
+    "Array": "_handle_expr_Array",
+    "RustEnum": "_handle_expr_RustEnum",
+    "Let": "_handle_expr_Let",
+    "FunctionLikeMacro": "_handle_expr_FunctionLikeMacro",
+    "ComboRegister": "_handle_expr_ComboRegister",
+}
+_AIL_UNOP_HANDLER_NAMES: dict[ailment.UnaryOpKind, str] = {
+    ailment.UnaryOpKind.Abs: "_handle_unop_Abs",
+    ailment.UnaryOpKind.AbsF: "_handle_unop_AbsF",
+    ailment.UnaryOpKind.Not: "_handle_unop_Not",
+    ailment.UnaryOpKind.Neg: "_handle_unop_Neg",
+    ailment.UnaryOpKind.NegF: "_handle_unop_NegF",
+    ailment.UnaryOpKind.BitwiseNeg: "_handle_unop_BitwiseNeg",
+    ailment.UnaryOpKind.Reference: "_handle_unop_Reference",
+    ailment.UnaryOpKind.Dereference: "_handle_unop_Dereference",
+    ailment.UnaryOpKind.Clz: "_handle_unop_Clz",
+    ailment.UnaryOpKind.Ctz: "_handle_unop_Ctz",
+    # libVEX 3.27+ renamed the scalar Clz/Ctz ops to ClzNat/CtzNat (result at zero is defined for the
+    # Nat variants; the approximation used here is the same)
+    ailment.UnaryOpKind.ClzNat: "_handle_unop_Clz",
+    ailment.UnaryOpKind.CtzNat: "_handle_unop_Ctz",
+    ailment.UnaryOpKind.GetMSBs: "_handle_unop_GetMSBs",
+    ailment.UnaryOpKind.Sqrt: "_handle_unop_Sqrt",
+    ailment.UnaryOpKind.RSqrtEst: "_handle_unop_RSqrtEst",
+}
+_AIL_BINOP_HANDLER_NAMES: dict[ailment.BinaryOpKind, str] = {
+    ailment.BinaryOpKind.Add: "_handle_binop_Add",
+    ailment.BinaryOpKind.AddF: "_handle_binop_AddF",
+    ailment.BinaryOpKind.AddV: "_handle_binop_AddV",
+    ailment.BinaryOpKind.Sub: "_handle_binop_Sub",
+    ailment.BinaryOpKind.SubF: "_handle_binop_SubF",
+    ailment.BinaryOpKind.SubV: "_handle_binop_SubV",
+    ailment.BinaryOpKind.Mul: "_handle_binop_Mul",
+    ailment.BinaryOpKind.Mull: "_handle_binop_Mull",
+    ailment.BinaryOpKind.MulF: "_handle_binop_MulF",
+    ailment.BinaryOpKind.MulV: "_handle_binop_MulV",
+    ailment.BinaryOpKind.MulHiV: "_handle_binop_MulHiV",
+    ailment.BinaryOpKind.Div: "_handle_binop_Div",
+    ailment.BinaryOpKind.DivF: "_handle_binop_DivF",
+    ailment.BinaryOpKind.DivV: "_handle_binop_DivV",
+    ailment.BinaryOpKind.Mod: "_handle_binop_Mod",
+    ailment.BinaryOpKind.Xor: "_handle_binop_Xor",
+    ailment.BinaryOpKind.And: "_handle_binop_And",
+    ailment.BinaryOpKind.LogicalAnd: "_handle_binop_LogicalAnd",
+    ailment.BinaryOpKind.Or: "_handle_binop_Or",
+    ailment.BinaryOpKind.LogicalOr: "_handle_binop_LogicalOr",
+    ailment.BinaryOpKind.Shl: "_handle_binop_Shl",
+    ailment.BinaryOpKind.Shr: "_handle_binop_Shr",
+    ailment.BinaryOpKind.Sar: "_handle_binop_Sar",
+    ailment.BinaryOpKind.CmpF: "_handle_binop_CmpF",
+    ailment.BinaryOpKind.CmpEQ: "_handle_binop_CmpEQ",
+    ailment.BinaryOpKind.CmpNE: "_handle_binop_CmpNE",
+    ailment.BinaryOpKind.CmpLT: "_handle_binop_CmpLT",
+    ailment.BinaryOpKind.CmpLE: "_handle_binop_CmpLE",
+    ailment.BinaryOpKind.CmpGT: "_handle_binop_CmpGT",
+    ailment.BinaryOpKind.CmpGE: "_handle_binop_CmpGE",
+    ailment.BinaryOpKind.CmpEQF: "_handle_binop_CmpEQF",
+    ailment.BinaryOpKind.CmpNEF: "_handle_binop_CmpNEF",
+    ailment.BinaryOpKind.CmpLTF: "_handle_binop_CmpLTF",
+    ailment.BinaryOpKind.CmpLEF: "_handle_binop_CmpLEF",
+    ailment.BinaryOpKind.CmpGTF: "_handle_binop_CmpGTF",
+    ailment.BinaryOpKind.CmpGEF: "_handle_binop_CmpGEF",
+    ailment.BinaryOpKind.CmpORD: "_handle_binop_CmpORD",
+    ailment.BinaryOpKind.Concat: "_handle_binop_Concat",
+    ailment.BinaryOpKind.Ror: "_handle_binop_Ror",
+    ailment.BinaryOpKind.Rol: "_handle_binop_Rol",
+    ailment.BinaryOpKind.Carry: "_handle_binop_Carry",
+    ailment.BinaryOpKind.SCarry: "_handle_binop_SCarry",
+    ailment.BinaryOpKind.SBorrow: "_handle_binop_SBorrow",
+    ailment.BinaryOpKind.InterleaveLOV: "_handle_binop_InterleaveLOV",
+    ailment.BinaryOpKind.InterleaveHIV: "_handle_binop_InterleaveHIV",
+    ailment.BinaryOpKind.CasCmpEQ: "_handle_binop_CasCmpEQ",
+    ailment.BinaryOpKind.CasCmpNE: "_handle_binop_CasCmpNE",
+    ailment.BinaryOpKind.ExpCmpNE: "_handle_binop_ExpCmpNE",
+    ailment.BinaryOpKind.SarNV: "_handle_binop_SarNV",
+    ailment.BinaryOpKind.ShrNV: "_handle_binop_ShrNV",
+    ailment.BinaryOpKind.RolNV: "_handle_binop_RolNV",
+    ailment.BinaryOpKind.RorNV: "_handle_binop_RorNV",
+    ailment.BinaryOpKind.ShlNV: "_handle_binop_ShlNV",
+    ailment.BinaryOpKind.CmpEQV: "_handle_binop_CmpEQV",
+    ailment.BinaryOpKind.CmpNEV: "_handle_binop_CmpNEV",
+    ailment.BinaryOpKind.CmpGEV: "_handle_binop_CmpGEV",
+    ailment.BinaryOpKind.CmpGTV: "_handle_binop_CmpGTV",
+    ailment.BinaryOpKind.CmpLEV: "_handle_binop_CmpLEV",
+    ailment.BinaryOpKind.CmpLTV: "_handle_binop_CmpLTV",
+    ailment.BinaryOpKind.MinV: "_handle_binop_MinV",
+    ailment.BinaryOpKind.MaxV: "_handle_binop_MaxV",
+    ailment.BinaryOpKind.HAddV: "_handle_binop_HAddV",
+    ailment.BinaryOpKind.MinF: "_handle_binop_MinF",
+    ailment.BinaryOpKind.MaxF: "_handle_binop_MaxF",
+    ailment.BinaryOpKind.QAddV: "_handle_binop_QAddV",
+    ailment.BinaryOpKind.QSubV: "_handle_binop_QSubV",
+    ailment.BinaryOpKind.QNarrowBinV: "_handle_binop_QNarrowBinV",
+    ailment.BinaryOpKind.PermV: "_handle_binop_PermV",
+    ailment.BinaryOpKind.Set: "_handle_binop_Set",
+}
+_ail_handler_table_cache: dict[type, tuple[dict[Any, Callable[..., Any]], ...]] = {}
+
+
+def _ail_handler_tables(cls: type[SimEngineLightAIL]) -> tuple[dict[Any, Callable[..., Any]], ...]:
+    """
+    Return the statement, expression, unop, and binop handler tables of a SimEngineLightAIL subclass. Each handler
+    is a plain function that takes the engine as the first argument.
+    """
+    tables = _ail_handler_table_cache.get(cls)
+    if tables is None:
+        stmt, expr, unop, binop = (
+            {key: getattr(cls, name) for key, name in names.items()}
+            for names in (
+                cls._stmt_handler_names,
+                _AIL_EXPR_HANDLER_NAMES,
+                _AIL_UNOP_HANDLER_NAMES,
+                _AIL_BINOP_HANDLER_NAMES,
+            )
+        )
+        for attr, handlers in (
+            ("ail_unop_handler", {*unop.values(), cls._handle_unop_Default}),
+            ("ail_binop_handler", {*binop.values(), cls._handle_binop_Default}),
+        ):
+            for handler in handlers:
+                if not getattr(handler, attr, False):
+                    raise TypeError(f"Handler {handler} is not decorated with {attr}")
+            for name in dir(cls):
+                method = getattr(cls, name)
+                if getattr(method, attr, False) and method not in handlers:
+                    raise TypeError(f"Method {cls.__name__}.{name} is decorated with {attr} but is not a handler")
+        tables = stmt, expr, unop, binop
+        _ail_handler_table_cache[cls] = tables
+    return tables
+
+
 def ail_unop_handler[HandlerT: Callable[[Any, ailment.UnaryOp], Any]](f: HandlerT) -> HandlerT:
     f.__dict__["ail_unop_handler"] = True
     return f
@@ -570,149 +761,15 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
     A mixin for doing static analysis on AIL
     """
 
-    def __init__(self, *args, **kwargs):
-        self._stmt_handlers: dict[str, Callable[[Any], StmtDataType]] = {
-            "Assignment": self._handle_stmt_Assignment,
-            "CAS": self._handle_stmt_CAS,
-            "WeakAssignment": self._handle_stmt_WeakAssignment,
-            "Store": self._handle_stmt_Store,
-            "Jump": self._handle_stmt_Jump,
-            "ConditionalJump": self._handle_stmt_ConditionalJump,
-            "SideEffectStatement": self._handle_stmt_SideEffectStatement,
-            "Return": self._handle_stmt_Return,
-            "DirtyStatement": self._handle_stmt_DirtyStatement,
-            "Label": self._handle_stmt_Label,
-        }
-        self._expr_handlers: dict[str, Callable[[Any], DataType_co]] = {
-            "Atom": self._handle_expr_Atom,
-            "Const": self._handle_expr_Const,
-            "Tmp": self._handle_expr_Tmp,
-            "VirtualVariable": self._handle_expr_VirtualVariable,
-            "Phi": self._handle_expr_Phi,
-            "Op": self._handle_expr_Op,
-            "UnaryOp": self._handle_expr_UnaryOp,
-            "BinaryOp": self._handle_expr_BinaryOp,
-            "Convert": self._handle_expr_Convert,
-            "Reinterpret": self._handle_expr_Reinterpret,
-            "Load": self._handle_expr_Load,
-            "Register": self._handle_expr_Register,
-            # the default IRegister handler yields None
-            "IRegister": cast(Callable[[Any], DataType_co], self._handle_expr_IRegister),
-            "ITE": self._handle_expr_ITE,
-            "Extract": self._handle_expr_Extract,
-            "Insert": self._handle_expr_Insert,
-            "Call": self._handle_expr_Call,
-            "DirtyExpression": self._handle_expr_DirtyExpression,
-            "VEXCCallExpression": self._handle_expr_VEXCCallExpression,
-            "MultiStatementExpression": self._handle_expr_MultiStatementExpression,
-            "BasePointerOffset": self._handle_expr_BasePointerOffset,
-            "StackBaseOffset": self._handle_expr_StackBaseOffset,
-            "StringLiteral": self._handle_expr_StringLiteral,
-            "Struct": self._handle_expr_Struct,
-            "Array": self._handle_expr_Array,
-            "RustEnum": self._handle_expr_RustEnum,
-            "Let": self._handle_expr_Let,
-            "FunctionLikeMacro": self._handle_expr_FunctionLikeMacro,
-            "ComboRegister": self._handle_expr_ComboRegister,
-        }
-        self._unop_handlers: dict[str, Callable[[ailment.UnaryOp], DataType_co]] = {
-            "Abs": self._handle_unop_Abs,
-            "Not": self._handle_unop_Not,
-            "Neg": self._handle_unop_Neg,
-            "BitwiseNeg": self._handle_unop_BitwiseNeg,
-            "Reference": self._handle_unop_Reference,
-            "Dereference": self._handle_unop_Dereference,
-            "Clz": self._handle_unop_Clz,
-            "Ctz": self._handle_unop_Ctz,
-            # libVEX 3.27+ renamed the scalar Clz/Ctz ops to ClzNat/CtzNat (result at zero is defined for the
-            # Nat variants; the approximation used here is the same)
-            "ClzNat": self._handle_unop_Clz,
-            "CtzNat": self._handle_unop_Ctz,
-            "GetMSBs": self._handle_unop_GetMSBs,
-            "unpack": self._handle_unop_unpack,
-            "Sqrt": self._handle_unop_Sqrt,
-            "RSqrtEst": self._handle_unop_RSqrtEst,
-        }
-        self._binop_handlers: dict[str, Callable[[ailment.BinaryOp], DataType_co]] = {
-            "Add": self._handle_binop_Add,
-            "AddF": self._handle_binop_AddF,
-            "AddV": self._handle_binop_AddV,
-            "Sub": self._handle_binop_Sub,
-            "SubF": self._handle_binop_SubF,
-            "SubV": self._handle_binop_SubV,
-            "Mul": self._handle_binop_Mul,
-            "Mull": self._handle_binop_Mull,
-            "MulF": self._handle_binop_MulF,
-            "MulV": self._handle_binop_MulV,
-            "MulHiV": self._handle_binop_MulHiV,
-            "Div": self._handle_binop_Div,
-            "DivF": self._handle_binop_DivF,
-            "DivV": self._handle_binop_DivV,
-            "Mod": self._handle_binop_Mod,
-            "Xor": self._handle_binop_Xor,
-            "And": self._handle_binop_And,
-            "LogicalAnd": self._handle_binop_LogicalAnd,
-            "Or": self._handle_binop_Or,
-            "LogicalOr": self._handle_binop_LogicalOr,
-            "Shl": self._handle_binop_Shl,
-            "Shr": self._handle_binop_Shr,
-            "Sar": self._handle_binop_Sar,
-            "CmpF": self._handle_binop_CmpF,
-            "CmpEQ": self._handle_binop_CmpEQ,
-            "CmpNE": self._handle_binop_CmpNE,
-            "CmpLT": self._handle_binop_CmpLT,
-            "CmpLE": self._handle_binop_CmpLE,
-            "CmpGT": self._handle_binop_CmpGT,
-            "CmpGE": self._handle_binop_CmpGE,
-            "CmpORD": self._handle_binop_CmpORD,
-            "Concat": self._handle_binop_Concat,
-            "Ror": self._handle_binop_Ror,
-            "Rol": self._handle_binop_Rol,
-            "Carry": self._handle_binop_Carry,
-            "SCarry": self._handle_binop_SCarry,
-            "SBorrow": self._handle_binop_SBorrow,
-            "InterleaveLOV": self._handle_binop_InterleaveLOV,
-            "InterleaveHIV": self._handle_binop_InterleaveHIV,
-            "CasCmpEQ": self._handle_binop_CasCmpEQ,
-            "CasCmpNE": self._handle_binop_CasCmpNE,
-            "ExpCmpNE": self._handle_binop_ExpCmpNE,
-            "SarNV": self._handle_binop_SarNV,
-            "ShrNV": self._handle_binop_ShrNV,
-            "ShlNV": self._handle_binop_ShlNV,
-            "CmpEQV": self._handle_binop_CmpEQV,
-            "CmpNEV": self._handle_binop_CmpNEV,
-            "CmpGEV": self._handle_binop_CmpGEV,
-            "CmpGTV": self._handle_binop_CmpGTV,
-            "CmpLEV": self._handle_binop_CmpLEV,
-            "CmpLTV": self._handle_binop_CmpLTV,
-            "MinV": self._handle_binop_MinV,
-            "MaxV": self._handle_binop_MaxV,
-            "HAddV": self._handle_binop_HAddV,
-            "MinF": self._handle_binop_MinF,
-            "MaxF": self._handle_binop_MaxF,
-            "QAddV": self._handle_binop_QAddV,
-            "QSubV": self._handle_binop_QSubV,
-            "QNarrowBinV": self._handle_binop_QNarrowBinV,
-            "PermV": self._handle_binop_PermV,
-            "Set": self._handle_binop_Set,
-        }
-        self._validate_op_handlers()
-        super().__init__(*args, **kwargs)
+    # A dict of statement kind names -> handler method names. Subclasses that handle more statement kinds extend it.
+    _stmt_handler_names: ClassVar[dict[str, str]] = _AIL_STMT_HANDLER_NAMES
 
-    def _validate_op_handlers(self) -> None:
-        for attr, handlers in (
-            ("ail_unop_handler", {*self._unop_handlers.values(), self._handle_unop_Default}),
-            ("ail_binop_handler", {*self._binop_handlers.values(), self._handle_binop_Default}),
-        ):
-            for handler in handlers:
-                if not getattr(handler, attr, False):
-                    raise TypeError(f"Handler {handler} is not decorated with {attr}")
-            for name in dir(type(self)):
-                method = getattr(type(self), name)
-                if getattr(method, attr, False) and getattr(self, name) not in handlers:
-                    raise TypeError(
-                        f"Method {type(self).__name__}.{name} is decorated with {attr} but is not a handler"
-                    )
+    def __init__(self, *args, **kwargs):
+        # All instances of a class share these handler tables. Bound methods would make each engine a reference cycle.
+        self._stmt_handlers, self._expr_handlers, self._unop_handlers, self._binop_handlers = _ail_handler_tables(
+            type(self)
+        )
+        super().__init__(*args, **kwargs)
 
     def _stmt_diverges(self, result: StmtDataType) -> bool:
         return False
@@ -777,7 +834,7 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     def _stmt(self, stmt: ailment.statement.Statement) -> StmtDataType:
         # Every AIL Statement is the universal pyclass; the variant tag is exposed as ``stmt.kind_name``.
-        return self._stmt_handlers[stmt.kind_name](stmt)
+        return self._stmt_handlers[stmt.kind_name](self, stmt)
 
     @abstractmethod
     def _handle_stmt_Assignment(self, stmt: ailment.statement.Assignment) -> StmtDataType: ...
@@ -815,7 +872,7 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     def _expr(self, expr: ailment.Expression) -> DataType_co:
         expr_type_name = getattr(expr, "kind_name", None) or type(expr).__name__
-        return self._expr_handlers[expr_type_name](expr)
+        return self._expr_handlers[expr_type_name](self, expr)
 
     def _handle_expr_Atom(self, expr: ailment.expression.Atom) -> DataType_co:
         raise TypeError("We should never see raw Atoms")
@@ -839,13 +896,13 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
         handler = self._unop_handlers.get(expr.op)
         if handler is None:
             return self._handle_unop_Default(expr)
-        return handler(expr)
+        return handler(self, expr)
 
     def _handle_expr_BinaryOp(self, expr: ailment.expression.BinaryOp) -> DataType_co:
         handler = self._binop_handlers.get(expr.op)
         if handler is None:
             return self._handle_binop_Default(expr)
-        return handler(expr)
+        return handler(self, expr)
 
     @ail_unop_handler
     def _handle_unop_Default(self, expr: ailment.expression.UnaryOp) -> DataType_co:
@@ -943,6 +1000,40 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
         self._expr(expr.operand)
         return self._top(expr.bits)
 
+    # The floating-point operations below go to the default handler unless an engine handles them.
+
+    @ail_unop_handler
+    def _handle_unop_AbsF(self, expr: ailment.expression.UnaryOp) -> DataType_co:
+        return self._handle_unop_Default(expr)
+
+    @ail_unop_handler
+    def _handle_unop_NegF(self, expr: ailment.expression.UnaryOp) -> DataType_co:
+        return self._handle_unop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpEQF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpNEF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpLTF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpLEF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpGTF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
+    @ail_binop_handler
+    def _handle_binop_CmpGEF(self, expr: ailment.expression.BinaryOp) -> DataType_co:
+        return self._handle_binop_Default(expr)
+
     @ail_unop_handler
     @abstractmethod
     def _handle_unop_Not(self, expr: ailment.expression.UnaryOp) -> DataType_co: ...
@@ -974,10 +1065,6 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
     @ail_unop_handler
     @abstractmethod
     def _handle_unop_GetMSBs(self, expr: ailment.expression.UnaryOp) -> DataType_co: ...
-
-    @ail_unop_handler
-    @abstractmethod
-    def _handle_unop_unpack(self, expr: ailment.expression.UnaryOp) -> DataType_co: ...
 
     @ail_unop_handler
     @abstractmethod
@@ -1165,6 +1252,14 @@ class SimEngineLightAIL[StateType, DataType_co, StmtDataType, ResultType](
     @ail_binop_handler
     @abstractmethod
     def _handle_binop_ShrNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
+
+    @ail_binop_handler
+    @abstractmethod
+    def _handle_binop_RolNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
+
+    @ail_binop_handler
+    @abstractmethod
+    def _handle_binop_RorNV(self, expr: ailment.expression.BinaryOp) -> DataType_co: ...
 
     @ail_binop_handler
     @abstractmethod
@@ -1366,10 +1461,6 @@ class SimEngineNoexprAIL[StateType, DataType_co, StmtDataType, ResultType](
         pass
 
     @ail_unop_handler
-    def _handle_unop_unpack(self, expr: ailment.expression.UnaryOp) -> DataType_co | None:
-        pass
-
-    @ail_unop_handler
     def _handle_unop_Sqrt(self, expr: ailment.expression.UnaryOp) -> DataType_co | None:
         pass
 
@@ -1551,6 +1642,14 @@ class SimEngineNoexprAIL[StateType, DataType_co, StmtDataType, ResultType](
 
     @ail_binop_handler
     def _handle_binop_ShrNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
+        pass
+
+    @ail_binop_handler
+    def _handle_binop_RolNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
+        pass
+
+    @ail_binop_handler
+    def _handle_binop_RorNV(self, expr: ailment.expression.BinaryOp) -> DataType_co | None:
         pass
 
     @ail_binop_handler

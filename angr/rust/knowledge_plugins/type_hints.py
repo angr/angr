@@ -13,7 +13,7 @@ class TypeHints(KnowledgeBasePlugin):
     def __init__(self, kb):
         super().__init__(kb)
         self.vvar_type_hints_by_func: defaultdict[int, dict[int, TypeConstant]] = defaultdict(dict)
-        self._translator = RustTypeTranslator(self._kb._project.arch)
+        self._translator = RustTypeTranslator(self._kb.project.arch)
 
     def add_type_hint(self, vvar, ty, func_addr: int) -> None:
         ty_const = self._translator.simtype2tc(ty)

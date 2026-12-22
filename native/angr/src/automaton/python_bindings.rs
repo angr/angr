@@ -153,7 +153,7 @@ impl ObjectMapper {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn get_state_by_id(&self, id: StateId) -> Option<&Py<PyAny>> {
         self.id_to_state.get(id as usize)
     }

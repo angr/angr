@@ -546,6 +546,81 @@ class TestConstraintToSI(unittest.TestCase):
         assert reps[0][0] is x
         assert claripy.vsa.max(reps[0][1]) == 16
 
+    def test_bound_on_a_truncation(self):
+        # The code is `lea eax, [rdx + 0x3c]; cmp eax, 0x3c; ja`, and the truncation keeps its own bound
+        rdx = claripy.BVS("rdx", 64)
+        index = claripy.ZeroExt(32, rdx[31:0] + 0x3C)
+        sat, reps = constraint_to_si(claripy.ULE(rdx[31:0] + 0x3C, 0x3C))
+        assert sat
+        # `rdx[31:0]` is in [-0x3c, 0], which wraps, so the bound is not moved to rdx
+        assert [o.size() for o, _ in reps] == [32]
+        for o, n in reps:
+            index = claripy.replace(index, o, n)
+        assert (claripy.vsa.min(index), claripy.vsa.max(index)) == (0, 0x3C)
+
+    def test_bound_moved_across_an_add_with_a_multivalued_right_hand_side(self):
+        x = claripy.BVS("x", 8)
+        k = claripy.BVS("k", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 0, 64))
+        # x + 0x10 is in [0, 64], so x is in [-0x10, 0x30]
+        sat, reps = constraint_to_si(claripy.ULE(x + 0x10, k))
+        assert sat
+        bound = next(n for o, n in reps if o is x)
+        assert sorted(claripy.vsa.eval(bound, 256)) == [*range(0x31), *range(0xF0, 0x100)]
+
+        k = claripy.BVS("k", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 5, 64))
+        # x + 0x10 is in [5, 0xff], so x is in [-0xb, 0xef]
+        sat, reps = constraint_to_si(claripy.UGE(x + 0x10, k))
+        assert sat
+        bound = next(n for o, n in reps if o is x)
+        assert sorted(claripy.vsa.eval(bound, 256)) == [*range(0xF0), *range(0xF5, 0x100)]
+
+    def test_strict_bound_moved_across_an_add(self):
+        x = claripy.BVS("x", 8)
+        # x - 0x18 is in [-0x80, 0x67] as a signed value, so x is in [-0x68, 0x7f]
+        sat, reps = constraint_to_si(claripy.SLT(x + 0xE8, claripy.BVV(0x68, 8)))
+        assert sat
+        bound = next(n for o, n in reps if o is x)
+        assert sorted(claripy.vsa.eval(bound, 256)) == [*range(0x80), *range(0x98, 0x100)]
+
+    def test_bound_moved_across_a_sub_on_a_bounded_value(self):
+        x = claripy.BVS("x", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 130, 200))
+        # x - 20 is in [7, 127] as a signed value, so x is in [27, 147]
+        sat, reps = constraint_to_si(claripy.SGE(x - 20, claripy.BVV(7, 8)))
+        assert sat
+        bound = next(n for o, n in reps if o is x)
+        assert sorted(claripy.vsa.eval(bound, 256)) == list(range(130, 148))
+
+    def test_both_ends_of_a_moved_bound_are_on_the_same_value(self):
+        # `andi s1, t9, 0xff00; srl v0, s1, 8; addiu v1, v0, -1; sltiu v0, v1, 0x28`
+        t9 = claripy.BVS("t9", 32)
+        v0 = claripy.LShR(t9 & 0xFF00, 8)
+        index = v0 - 1
+        sat, reps = constraint_to_si(claripy.ULT(index, 0x28))
+        assert sat
+        # v0 is in [1, 0x28], and both ends must bound v0 itself
+        bound = next(n for o, n in reps if o is v0)
+        assert sorted(claripy.vsa.eval(bound, 256)) == list(range(1, 0x29))
+        for o, n in reps:
+            index = claripy.replace(index, o, n)
+        assert sorted(claripy.vsa.eval(index, 256)) == list(range(0x28))
+
+    def test_wrapping_bound_is_not_moved_further(self):
+        x = claripy.BVS("x", 16)
+        # `x[7:0]` is in [-0x10, 0x30], which does not bound x
+        sat, reps = constraint_to_si(claripy.ULE(x[7:0] + 0x10, 0x40))
+        assert sat
+        assert [o.size() for o, _ in reps] == [8]
+        assert sorted(claripy.vsa.eval(reps[0][1], 256)) == [*range(0x31), *range(0xF0, 0x100)]
+
+    def test_assumption_alone_does_not_bound_a_moved_value(self):
+        x = claripy.BVS("x", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 69, 151))
+        k = claripy.BVS("k", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 0x1E, 0x9B))
+        # Every x has a k that is not above x + 1 as a signed value
+        sat, reps = constraint_to_si(claripy.SGE(x + 1, k))
+        assert sat
+        bounds = [n for o, n in reps if o is x]
+        assert not bounds or sorted(claripy.vsa.eval(bounds[0], 256)) == list(range(69, 152))
+
     #     # TODO: Add some more insane test cases
 
 

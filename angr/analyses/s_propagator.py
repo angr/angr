@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import threading
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
@@ -9,83 +8,37 @@ from typing import TYPE_CHECKING
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import (
-    BinaryOp,
-    Call,
-    Const,
-    Convert,
-    Expression,
-    Insert,
-    Load,
-    Phi,
-    Reinterpret,
-    StackBaseOffset,
-    Tmp,
-    UnaryOp,
-    VirtualVariable,
-    VirtualVariableCategory,
-)
+from angr.ailment.expression import Expression, VirtualVariable
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Statement, Store
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.code_location import AILCodeLocation
 from angr.knowledge_plugins.functions import Function
-from angr.rustylib.ailment import UsesDefs  # pylint:disable=import-error
-from angr.utils.ail import dirty_has_side_effects
-from angr.utils.ssa import (
-    CONST_VVAR_LOAD_DIRTY_WHITELIST,
-    CONST_VVAR_LOAD_WHITELIST,
-    CONST_VVAR_TMP_WHITELIST,
-    CONST_VVAR_WHITELIST,
-    AILWhitelistExprTypeWalker,
-    get_dirty_exprs,
-    has_ite_expr,
-    has_ite_stmt,
-    has_store_stmt_in_between_stmts,
-    has_tmp_expr,
-    is_const_and_vvar_assignment,
-    is_const_assignment,
-    is_const_vvar_load_assignment,
-    is_const_vvar_load_dirty_assignment,
-    is_const_vvar_tmp_assignment,
-    is_phi_assignment,
-    is_vvar_propagatable,
-)
+from angr.rustylib.ailment import spropagator_run  # pylint:disable=import-error
 
 if TYPE_CHECKING:
+    from archinfo import Arch
+
     from angr.project import Project
 
-# The cache of reusable AILBlockWalker instances, which are used by is_const_*(). The cache dict itself is
-# owned by the corresponding Decompiler instance (so it is released when the Decompiler is gone). This thread-local
-# points at the active Decompiler's walker cache for the duration of its run, which allows all SPropagator instances
-# created during the same decompilation run share walkers.
-# Make sure all walkers added to this cache are properly reset before using.
-_tls = threading.local()
+
+StackInfo = tuple[int | None, int | None, int | None, int | None, int]
+# The architecture of the last run and its stack pointer information
+_stack_info_cache: tuple[Arch, StackInfo] | None = None
 
 
-@contextlib.contextmanager
-def sprop_cache_scope(cache: dict[tuple[type, ...], AILWhitelistExprTypeWalker]):
+def _stack_info(arch: Arch) -> StackInfo:
     """
-    Install ``cache`` as the active AILBlockWalker cache for the current thread.
+    Returns (sp_offset, bp_offset, the bits of sp, the bits of bp, arch.bits) of an architecture.
     """
-    prev = getattr(_tls, "walker_cache", None)
-    _tls.walker_cache = cache
-    try:
-        yield
-    finally:
-        _tls.walker_cache = prev
-
-
-def _whitelist_walker(whitelist: tuple[type, ...]) -> AILWhitelistExprTypeWalker:
-    cache = getattr(_tls, "walker_cache", None)
-    if cache is None:
-        # no active Decompiler scope (e.g. standalone SPropagator use); fall back to a throwaway walker
-        return AILWhitelistExprTypeWalker(whitelist)
-    walker = cache.get(whitelist)
-    if walker is None:
-        walker = AILWhitelistExprTypeWalker(whitelist)
-        cache[whitelist] = walker
-    return walker
+    global _stack_info_cache  # pylint:disable=global-statement
+    cached = _stack_info_cache
+    if cached is not None and cached[0] is arch:
+        return cached[1]
+    sp_bits = (arch.registers["sp"][1] * arch.byte_width) if "sp" in arch.registers else None
+    bp_bits = (arch.registers["bp"][1] * arch.byte_width) if "bp" in arch.registers else None
+    info = (arch.sp_offset, arch.bp_offset, sp_bits, bp_bits, arch.bits)
+    _stack_info_cache = (arch, info)
+    return info
 
 
 class SPropagatorModel:
@@ -104,6 +57,8 @@ class SPropagator:
     Constant and expression propagation that only supports SSA AIL graphs.
 
     Deliberately not an :class:`Analysis` for better speed.
+
+    `spropagator_run` in `native/angr/src/ailment/spropagator.rs` implements the analysis.
     """
 
     def __init__(  # pylint: disable=too-many-positional-arguments
@@ -141,7 +96,12 @@ class SPropagator:
         self._ail_manager = ail_manager
         self.stack_arg_offsets = stack_arg_offsets
 
-        bp_as_gpr = False
+        # output
+        self.model = SPropagatorModel()
+
+        self._analyze()
+
+    def _get_bp_as_gpr(self) -> bool:
         the_func = None
         if self.func is not None:
             the_func = self.func
@@ -150,13 +110,8 @@ class SPropagator:
                 with contextlib.suppress(KeyError):
                     the_func = self.kb.functions.get_by_addr(self.func_addr)
         if the_func is not None:
-            bp_as_gpr = the_func.info.get("bp_as_gpr", False)
-        self._bp_as_gpr = bp_as_gpr
-
-        # output
-        self.model = SPropagatorModel()
-
-        self._analyze()
+            return the_func.info.get("bp_as_gpr", False)
+        return False
 
     @property
     def replacements(self):
@@ -166,626 +121,29 @@ class SPropagator:
     def dead_vvar_ids(self):
         return self.model.dead_vvar_ids
 
-    def _stack_base_offset_at_use(
-        self,
-        vvar_id: int,
-        useloc: AILCodeLocation,
-        reg_offset: int,
-        vvar_deflocs: Mapping[int, tuple[VirtualVariable, AILCodeLocation]],
-        blocks: Mapping[tuple[int, int], Block],
-    ) -> int | None:
-        """
-        Stack offset held by an sp/bp vvar at one of its uses. An SSA vvar holds what its definition wrote, which is
-        not necessarily the offset before the use's instruction: the use may have been propagated past a later sp
-        update (`test byte [esp+1], 0x41; lea esp, [esp+4]; jne`). So take the offset after the defining instruction,
-        or at the entry of the use's block (or function) when the vvar is defined outside the analyzed blocks.
-        Phi sources and definitions that do not end their instruction's writes of the register (`leave` writes esp
-        twice) fall back to the offset before the use's instruction.
-        """
-        assert self._sp_tracker is not None
-        use_ins = useloc.ins_addr
-        use_block = blocks.get((useloc.block_addr, useloc.block_idx))
-        if use_block is None or is_phi_assignment(use_block.statements[useloc.stmt_idx]):
-            return self._sp_tracker.offset_before(use_ins, reg_offset)
-
-        sb_offset = None
-        def_entry = vvar_deflocs.get(vvar_id)
-        if def_entry is None or def_entry[1].is_extern:
-            if self.mode == "function" and self.func_addr is not None:
-                # live-in at function entry
-                sb_offset = self._sp_tracker.offset_before(self.func_addr, reg_offset)
-            else:
-                # defined in another block: live-in at the entry of the use's block
-                entry_ins = next(
-                    (stmt.tags["ins_addr"] for stmt in use_block.statements if "ins_addr" in stmt.tags), None
-                )
-                if entry_ins is not None:
-                    sb_offset = self._sp_tracker.offset_before(entry_ins, reg_offset)
-        else:
-            defloc = def_entry[1]
-            def_ins = defloc.ins_addr
-            def_block = blocks.get((defloc.block_addr, defloc.block_idx))
-            if (
-                def_block is not None
-                and def_ins is not None
-                and def_ins != use_ins
-                and self._is_last_reg_write_in_insn(def_block, defloc.stmt_idx, def_ins, reg_offset)
-            ):
-                sb_offset = self._sp_tracker.offset_after(def_ins, reg_offset)
-        if sb_offset is not None:
-            return sb_offset
-        return self._sp_tracker.offset_before(use_ins, reg_offset)
-
-    @staticmethod
-    def _is_last_reg_write_in_insn(block: Block, stmt_idx: int, ins_addr: int, reg_offset: int) -> bool:
-        stmt = block.statements[stmt_idx]
-        if not isinstance(stmt, Assignment) or isinstance(stmt.src, Phi):
-            return False
-        for later in block.statements[stmt_idx + 1 :]:
-            if later.tags.get("ins_addr") != ins_addr:
-                break
-            if (
-                isinstance(later, Assignment)
-                and isinstance(later.dst, VirtualVariable)
-                and later.dst.was_reg
-                and later.dst.reg_offset == reg_offset
-            ):
-                return False
-        return True
-
     def _analyze(self):
-        blocks: dict[tuple[int, int], Block]
-        match self.mode:
-            case "block":
-                assert self.block is not None
-                blocks = {(self.block.addr, self.block.idx): self.block}
-            case "function":
-                assert self.func_graph is not None
-                blocks = {(block.addr, block.idx): block for block in self.func_graph}
-            case _:
-                raise NotImplementedError
-
-        # the def/use sites of the blocks; uses and tmps are built only for what is asked about below
-        uses_defs = UsesDefs(blocks.values())
-        vvar_deflocs = uses_defs.vvar_defs()
-
-        # update vvar_deflocs using function arguments
-        if self.func_args:
-            for func_arg in self.func_args:
-                vvar_deflocs[func_arg.varid] = func_arg, AILCodeLocation.make_extern(func_arg.varid)
-
-        # find all ret sites and indirect jump sites
-        retsites: set[tuple[int, int | None, int]] = set()
-        jumpsites: set[tuple[int, int | None, int]] = set()
-        for bb in blocks.values():
-            if bb.statements:
-                if isinstance(bb.statements[-1], Return):
-                    retsites.add((bb.addr, bb.idx, len(bb.statements) - 1))
-                elif isinstance(bb.statements[-1], Jump):
-                    jumpsites.add((bb.addr, bb.idx, len(bb.statements) - 1))
+        if self.mode == "block":
+            assert self.block is not None
+            blocks = (self.block,)
+        else:
+            assert self.func_graph is not None
+            blocks = self.func_graph
 
         replacements = defaultdict(dict)
-
-        # find constant and other propagatable assignments
-        vvarid_to_vvar: dict[int, VirtualVariable] = {}
-        const_vvars: dict[int, Const | StackBaseOffset] = {}
-        phi_varids: dict[int, set[int | None]] = {}  # mapping from phi_varid to source var IDs
-        for vvar_id, (vvar, defloc) in vvar_deflocs.items():
-            if not vvar.was_reg and not vvar.was_parameter and not vvar.was_tmp:
-                continue
-
-            vvarid_to_vvar[vvar_id] = vvar
-
-            if defloc.is_extern:
-                continue
-
-            assert defloc.block_addr is not None
-            assert defloc.stmt_idx is not None
-
-            block = blocks[(defloc.block_addr, defloc.block_idx)]
-            stmt = block.statements[defloc.stmt_idx]
-            if isinstance(stmt, Assignment) and not (
-                isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid == vvar_id
-            ):
-                # come back later, this is not the def you're looking for
-                continue
-            if isinstance(stmt, Assignment) and isinstance(stmt.src, Insert):
-                # Do not propagate Inserts
-                # if this is not acceptable, just make sure we don't proagate inserts into the base of other inserts...
-                continue
-            if is_phi_assignment(stmt):
-                assert isinstance(stmt, Assignment) and isinstance(stmt.src, Phi)
-                phi_varids[vvar_id] = {
-                    src_vvar.varid if src_vvar is not None else None for _, src_vvar in stmt.src.src_and_vvars
-                }
-            r, v = is_const_assignment(stmt)
-            const_value = v
-            if r and v is not None and v.tags.get("always_propagate", False):
-                # constant propagation
-                pass
-            elif (
-                self.stack_arg_offsets is not None
-                and isinstance(stmt, Assignment)
-                and isinstance(stmt.dst, VirtualVariable)
-                and stmt.dst.was_stack
-                and stmt.dst.stack_offset in self.stack_arg_offsets
-                and not isinstance(stmt.src, (Phi, Call))
-            ):
-                # force propagation of stack variables to callsites; we set v to stmt.src, but const_value stays None
-                # (never a call: a result slot in the argument area must not re-issue the call at every use)
-                r = True
-                v = stmt.src
-            elif not vvar.was_reg and not vvar.was_parameter:
-                continue
-
-            vvarid_to_vvar[vvar_id] = vvar
-
-            if r:
-                # replace wherever it's used
-                assert v is not None
-                if const_value is not None:
-                    const_vvars[vvar_id] = const_value
-                for vvar_at_use, useloc in uses_defs.vvar_uses(vvar_id):
-                    self.replace(replacements, useloc, vvar_at_use, v)
-
-        # function mode only
-        if self.mode == "function":
-            assert self.func_graph is not None
-            # find phi assignments whose source vvars are all constants/stackptrs
-            # iterate until it reaches a fixed point
-            changed = True
-            while changed:
-                changed = False
-                for vvar_id, src_varids in phi_varids.items():
-                    vvar, defloc = vvar_deflocs[vvar_id]
-                    if vvar_id in const_vvars:
-                        continue
-                    if defloc.is_extern:
-                        continue
-
-                    assert defloc.block_addr is not None
-                    assert defloc.stmt_idx is not None
-
-                    if not vvar.was_reg and not vvar.was_parameter:
-                        continue
-                    if None in src_varids:
-                        continue
-
-                    expanded_src_varids = self._nonphi_src_varids(src_varids, phi_varids)
-                    if None not in expanded_src_varids and all(varid in const_vvars for varid in expanded_src_varids):
-                        all_int_src_varids: set[int] = {varid for varid in expanded_src_varids if varid is not None}
-                        src_values = {
-                            (True, v.value) if isinstance((v := const_vvars[varid]), Const) else (False, v.offset)
-                            for varid in all_int_src_varids
-                        }
-                        if len(src_values) == 1:
-                            # replace it!
-                            const_value = const_vvars[next(iter(all_int_src_varids))]
-                            const_vvars[vvar.varid] = const_value
-                            for vvar_at_use, useloc in uses_defs.vvar_uses(vvar.varid):
-                                self.replace(replacements, useloc, vvar_at_use, const_value)
-                            changed = True
-
-            ret_or_jump_sites = retsites | jumpsites
-            for vvar_id, (vvar, defloc) in vvar_deflocs.items():
-                if not uses_defs.has_vvar_uses(vvar_id):
-                    continue
-                if vvar_id in const_vvars:
-                    continue
-                if defloc.is_extern:
-                    continue
-
-                vvar_uselocs_set = set(uses_defs.vvar_uses(vvar_id))  # deduplicate
-                vvar_useloc_to_count: defaultdict[AILCodeLocation, int] = defaultdict(int)
-                for _, useloc in uses_defs.vvar_uses(vvar_id):
-                    vvar_useloc_to_count[useloc] += 1
-
-                block = blocks[(defloc.block_addr, defloc.block_idx)]
-                stmt = block.statements[defloc.stmt_idx]
-
-                if not (
-                    isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid == vvar_id
-                ):
-                    # come back later, this is not the def you're looking for
-                    continue
-
-                if (
-                    (vvar.was_reg or vvar.was_parameter)
-                    and sum(vvar_useloc_to_count.values()) <= 2
-                    and isinstance(stmt.src, Load)
-                    and not has_tmp_expr(stmt.src)
-                ):
-                    # do we want to propagate this Load expression if it's used for less than twice?
-                    # it's often seen in the following pattern, where propagation will be beneficial:
-                    #    v0 = Load(...)
-                    #    if (!v0) {
-                    #       v1 = v0 + 1;
-                    #    }
-                    can_replace = True
-                    for vvar_useloc in vvar_useloc_to_count:
-                        if has_store_stmt_in_between_stmts(self.func_graph, blocks, defloc, vvar_useloc):
-                            can_replace = False
-
-                    if can_replace:
-                        # we can propagate this load because there is no store between its def and use
-                        for vvar_used, vvar_useloc in vvar_uselocs_set:
-                            self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                        continue
-
-                if (vvar.was_reg or vvar.was_stack) and len(vvar_uselocs_set) == 2 and not is_phi_assignment(stmt):
-                    # a special case: in a typical switch-case construct, a variable may be used once for comparison
-                    # for the default case and then used again for constructing the jump target. we can propagate this
-                    # variable for such cases.
-                    uselocs = set(vvar_useloc_to_count)
-                    if self.is_vvar_used_for_addr_loading_switch_case(uselocs, blocks) and not has_tmp_expr(stmt.src):
-                        for vvar_used, vvar_useloc in vvar_uselocs_set:
-                            self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                        # mark the vvar as dead and should be removed
-                        self.model.dead_vvar_ids.add(vvar.varid)
-                        continue
-
-                if vvar.was_reg and self._is_cmpf_status_word(stmt.src):
-                    # each use tests the status word on its own (e.g., ZF in one block and PF in another); copy it to
-                    # every use so that the peephole optimizer sees the comparison it tests
-                    use_stmts = [
-                        blocks[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx] for _, loc in vvar_uselocs_set
-                    ]
-                    if not any(is_phi_assignment(use_stmt) for use_stmt in use_stmts):
-                        for vvar_used, vvar_useloc in vvar_uselocs_set:
-                            self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                        continue
-
-                if is_vvar_propagatable(vvar, stmt, self.stack_arg_offsets):
-                    if len(vvar_uselocs_set) == 1:
-                        vvar_used, vvar_useloc = next(iter(vvar_uselocs_set))
-                        assert vvar_useloc.block_addr is not None and vvar_useloc.stmt_idx is not None
-                        use_stmt = blocks[(vvar_useloc.block_addr, vvar_useloc.block_idx)].statements[
-                            vvar_useloc.stmt_idx
-                        ]
-                        if (
-                            not self._is_phi_source_mismatch(stmt, use_stmt, vvar_deflocs, blocks)
-                            and is_const_vvar_load_assignment(
-                                stmt, walker_cached=_whitelist_walker(CONST_VVAR_LOAD_WHITELIST)
-                            )
-                            and not has_store_stmt_in_between_stmts(self.func_graph, blocks, defloc, vvar_useloc)
-                            and not has_tmp_expr(stmt.src)
-                        ):
-                            # we can propagate this load because there is no store between its def and use
-                            self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                            continue
-
-                        if is_const_and_vvar_assignment(
-                            stmt, walker_cached=_whitelist_walker(CONST_VVAR_WHITELIST)
-                        ) and not has_tmp_expr(stmt.src):
-                            # if the useloc is a phi assignment statement, ensure that stmt.src is the same as the phi
-                            # variable
-                            if is_phi_assignment(use_stmt):
-                                assert (
-                                    isinstance(use_stmt, Assignment)
-                                    and isinstance(use_stmt.dst, VirtualVariable)
-                                    and isinstance(use_stmt.src, Phi)
-                                )
-                                if (
-                                    isinstance(stmt.src, VirtualVariable)
-                                    and stmt.src.oident == use_stmt.dst.oident
-                                    and stmt.src.category == use_stmt.dst.category
-                                ):
-                                    self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                            else:
-                                self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                            continue
-
-                    else:
-                        if is_const_and_vvar_assignment(stmt, walker_cached=_whitelist_walker(CONST_VVAR_WHITELIST)):
-                            non_exitsite_uselocs = []
-                            exitsite_uselocs_to_count = defaultdict(int)
-                            for _, loc in uses_defs.vvar_uses(vvar_id):
-                                if (loc.block_addr, loc.block_idx, loc.stmt_idx) in ret_or_jump_sites:
-                                    exitsite_uselocs_to_count[loc] += 1
-                                else:
-                                    non_exitsite_uselocs.append(loc)
-
-                            if not exitsite_uselocs_to_count or max(exitsite_uselocs_to_count.values()) == 1:
-                                if len(non_exitsite_uselocs) == 1:
-                                    # this vvar is used once if we exclude its uses at ret sites or jump sites, and
-                                    # used at most once at every exit site. we can propagate it
-                                    for vvar_used, vvar_useloc in vvar_uselocs_set:
-                                        self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                                    continue
-
-                                if (
-                                    len(set(non_exitsite_uselocs)) == 1
-                                    and not has_ite_expr(stmt.src)
-                                    and not has_tmp_expr(stmt.src)
-                                ):
-                                    useloc = non_exitsite_uselocs[0]
-                                    assert useloc.block_addr is not None
-                                    assert useloc.stmt_idx is not None
-                                    useloc_stmt = blocks[(useloc.block_addr, useloc.block_idx)].statements[
-                                        useloc.stmt_idx
-                                    ]
-                                    if stmt.src.depth <= 3 and not has_ite_stmt(useloc_stmt):
-                                        # remove duplicate use locs (e.g., if the variable is used multiple times by the
-                                        # same statement) - but ensure stmt is simple enough
-                                        for vvar_used, vvar_useloc in vvar_uselocs_set:
-                                            self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                                        continue
-
-                # special logic for global variables: if it's used once or multiple times, and the variable is never
-                # updated before it's used, we will propagate the load
-                if (vvar.was_reg or vvar.was_parameter) and not has_tmp_expr(stmt.src):
-                    stmt_src = stmt.src
-                    # unpack conversions
-                    while isinstance(stmt_src, Convert):
-                        stmt_src = stmt_src.operand
-                    if (
-                        isinstance(stmt_src, Load)
-                        and isinstance(stmt_src.addr, Const)
-                        and isinstance(stmt_src.addr.value, int)
-                    ):
-                        gv_updated = False
-                        for _vvar_used, vvar_useloc in vvar_uselocs_set:
-                            gv_updated |= self.is_global_variable_updated(
-                                self.func_graph,
-                                blocks,
-                                vvar.varid,
-                                stmt_src.addr.value,
-                                stmt_src.size,
-                                defloc,
-                                vvar_useloc,
-                            )
-                        if not gv_updated:
-                            for vvar_used, vvar_useloc in vvar_uselocs_set:
-                                self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
-                            continue
-
-        sp_bp_use_ids = []
-        if self._sp_tracker is not None:
-            # only uses of sp and bp are rewritten. function arguments are looked at as well: they replace the
-            # definitions in vvarid_to_vvar
-            sp_bp_offsets = [o for o in (self.project.arch.sp_offset, self.project.arch.bp_offset) if o is not None]
-            arg_ids = {func_arg.varid for func_arg in self.func_args} if self.func_args else set()
-            sp_bp_use_ids = uses_defs.register_use_ids(sp_bp_offsets, arg_ids)
-        for vvar_id in sp_bp_use_ids:
-            uselocs = uses_defs.vvar_uses(vvar_id)
-            vvar = uselocs[0][0] if vvar_id not in vvarid_to_vvar else vvarid_to_vvar[vvar_id]
-            vvar_uselocs_set = set(uselocs)  # deduplicate
-
-            if vvar.category == VirtualVariableCategory.REGISTER:
-                if vvar.oident == self.project.arch.sp_offset:
-                    sp_bits = (
-                        (self.project.arch.registers["sp"][1] * self.project.arch.byte_width)
-                        if "sp" in self.project.arch.registers
-                        else None
-                    )
-                    sp_offset = self.project.arch.sp_offset
-                    assert sp_offset is not None
-                    for vvar_at_use, useloc in vvar_uselocs_set:
-                        sb_offset = self._stack_base_offset_at_use(vvar_id, useloc, sp_offset, vvar_deflocs, blocks)
-                        if sb_offset is not None:
-                            v = StackBaseOffset(self._ail_manager.next_atom(), self.project.arch.bits, sb_offset)
-                            if sp_bits is not None and vvar.bits < sp_bits:
-                                # truncation needed
-                                v = Convert(self._ail_manager.next_atom(), sp_bits, vvar.bits, False, v)
-                            self.replace(replacements, useloc, vvar_at_use, v)
-                    continue
-                if not self._bp_as_gpr and vvar.oident == self.project.arch.bp_offset:
-                    bp_bits = (
-                        (self.project.arch.registers["bp"][1] * self.project.arch.byte_width)
-                        if "bp" in self.project.arch.registers
-                        else None
-                    )
-                    bp_offset = self.project.arch.bp_offset
-                    assert bp_offset is not None
-                    for vvar_at_use, useloc in vvar_uselocs_set:
-                        sb_offset = self._stack_base_offset_at_use(vvar_id, useloc, bp_offset, vvar_deflocs, blocks)
-                        if sb_offset is not None:
-                            v = StackBaseOffset(self._ail_manager.next_atom(), self.project.arch.bits, sb_offset)
-                            if bp_bits is not None and vvar.bits < bp_bits:
-                                # truncation needed
-                                v = Convert(self._ail_manager.next_atom(), bp_bits, vvar.bits, False, v)
-                            self.replace(replacements, useloc, vvar_at_use, v)
-                    continue
-
-        for block_loc, tmp_def_stmtidx, tmp_uses in uses_defs.tmp_defs_uses():
-            # take a look at the definition and propagate the definition if supported
-            block = blocks[block_loc]
-
-            stmt = block.statements[tmp_def_stmtidx]
-            if isinstance(stmt, Assignment):
-                r, v = is_const_assignment(stmt, self.only_consts)
-                if r:
-                    # we can propagate it!
-                    for tmp_used, tmp_use_stmtidx in tmp_uses:
-                        loc = AILCodeLocation(block_loc[0], block_loc[1], tmp_use_stmtidx)
-                        self.replace(replacements, loc, tmp_used, stmt.src)
-                    continue
-
-                r = is_const_vvar_tmp_assignment(stmt, walker_cached=_whitelist_walker(CONST_VVAR_TMP_WHITELIST))
-                if r:
-                    if len(tmp_uses) > 1 and stmt.src.depth > 4:
-                        # duplicating a deep expression into every use overfolds (e.g., a rewritten adc carry
-                        # feeding the result, DEP2, and NDEP of the next adc); keep it as a variable instead
-                        continue
-                    # we can propagate it!
-                    v = const_vvars.get(stmt.src.varid, stmt.src) if isinstance(stmt.src, VirtualVariable) else stmt.src
-
-                    for tmp_used, tmp_use_stmtidx in tmp_uses:
-                        loc = AILCodeLocation(block_loc[0], block_loc[1], tmp_use_stmtidx)
-                        self.replace(replacements, loc, tmp_used, v)
-                    continue
-
-                if len(tmp_uses) <= 2 and is_const_vvar_load_dirty_assignment(
-                    stmt, walker_cached=_whitelist_walker(CONST_VVAR_LOAD_DIRTY_WHITELIST)
-                ):
-                    dirty_exprs = get_dirty_exprs(stmt)
-                    if dirty_exprs and (len(tmp_uses) > 1 or any(map(dirty_has_side_effects, dirty_exprs))):
-                        # a dirty helper is never duplicated (rdtsc), and one with side effects (fldenv) stays
-                        # where it is
-                        continue
-                    for tmp_used, tmp_use_stmtidx in tmp_uses:
-                        same_inst = (
-                            block.statements[tmp_def_stmtidx].tags["ins_addr"]
-                            == block.statements[tmp_use_stmtidx].tags["ins_addr"]
-                        )
-                        has_store = any(
-                            isinstance(stmt_, Store)
-                            for stmt_ in block.statements[tmp_def_stmtidx + 1 : tmp_use_stmtidx]
-                        )
-                        if same_inst or not has_store:
-                            # we can propagate this load because either we do not consider memory aliasing problem
-                            # within the same instruction (blocks must be originally lifted with
-                            # CROSS_INSN_OPT=False), or there is no store between its def and use.
-                            loc = AILCodeLocation(block_loc[0], block_loc[1], tmp_use_stmtidx)
-                            self.replace(replacements, loc, tmp_used, stmt.src)
-
-        self.model.replacements = replacements
-
-    @staticmethod
-    def is_global_variable_updated(
-        func_graph, block_dict, varid: int, gv_addr: int, gv_size: int, defloc: AILCodeLocation, useloc: AILCodeLocation
-    ) -> bool:
-        defblock = block_dict[(defloc.block_addr, defloc.block_idx)]
-        useblock = block_dict[(useloc.block_addr, useloc.block_idx)]
-
-        # traverse a graph slice from the def block to the use block and check if the global variable is updated
-        seen = {defblock}
-        queue = [defblock]
-        while queue:
-            block = queue.pop(0)
-
-            start_stmt_idx = defloc.stmt_idx if block is defblock else 0  # inclusive
-            end_stmt_idx = useloc.stmt_idx if block is useblock else len(block.statements)  # exclusive
-            assert start_stmt_idx is not None
-            assert end_stmt_idx is not None
-
-            for idx in range(start_stmt_idx, end_stmt_idx):
-                stmt = block.statements[idx]
-                if isinstance(stmt, Store) and isinstance(stmt.addr, Const):
-                    store_addr = stmt.addr.value
-                    store_size = stmt.size
-                    if gv_addr <= store_addr < gv_addr + gv_size or store_addr <= gv_addr < store_addr + store_size:
-                        return True
-
-            if block is useblock:
-                continue
-
-            for succ in func_graph.successors(block):
-                if succ not in seen:
-                    abort_path = False
-                    for stmt in succ.statements:
-                        if is_phi_assignment(stmt) and any(
-                            vvar.varid == varid for _, vvar in stmt.src.src_and_vvars if vvar is not None
-                        ):
-                            # the virtual variable is no longer live after this point
-                            abort_path = True
-                            break
-                    if abort_path:
-                        continue
-
-                    seen.add(succ)
-                    queue.append(succ)
-
-        return False
-
-    @staticmethod
-    def _is_cmpf_status_word(expr: Expression) -> bool:
-        """CmpF(a, b) over constants and vvars, possibly masked and width-converted."""
-        while True:
-            if isinstance(expr, Convert) and expr.from_type == Convert.TYPE_INT and expr.to_type == Convert.TYPE_INT:
-                expr = expr.operand
-            elif isinstance(expr, BinaryOp) and expr.op == "And" and isinstance(expr.operands[1], Const):
-                expr = expr.operands[0]
-            else:
-                break
-        return (
-            isinstance(expr, BinaryOp)
-            and expr.op == "CmpF"
-            and all(isinstance(op, (Const, VirtualVariable)) for op in expr.operands)
+        self.model.dead_vvar_ids = spropagator_run(
+            blocks,
+            self.func_graph if self.mode == "function" else None,
+            self.func_args,
+            self.only_consts,
+            self.stack_arg_offsets,
+            self._sp_tracker,
+            _stack_info(self.project.arch) if self._sp_tracker is not None else None,
+            self._get_bp_as_gpr,
+            self.func_addr,
+            self._ail_manager,
+            replacements,
         )
-
-    @staticmethod
-    def is_vvar_used_for_addr_loading_switch_case(uselocs: set[AILCodeLocation], blocks) -> bool:
-        """
-        Check if a virtual variable is used for loading an address in a switch-case construct.
-
-        :param uselocs: The use locations of the virtual variable.
-        :param blocks:  All blocks of the current function.
-        :return:        True if the virtual variable is used for loading an address in a switch-case construct, False
-                        otherwise.
-        """
-
-        if len(uselocs) != 2:
-            return False
-
-        useloc_0, useloc_1 = list(uselocs)
-        block_0 = blocks[(useloc_0.block_addr, useloc_0.block_idx)]
-        stmt_0 = block_0.statements[useloc_0.stmt_idx]
-        block_1 = blocks[(useloc_1.block_addr, useloc_1.block_idx)]
-        stmt_1 = block_1.statements[useloc_1.stmt_idx]
-
-        if isinstance(stmt_0, Jump):
-            stmt_0, stmt_1 = stmt_1, stmt_0
-            block_0, block_1 = block_1, block_0
-        if not isinstance(stmt_0, ConditionalJump) or not isinstance(stmt_1, Jump):
-            return False
-
-        # check if stmt_0 jumps to block_1
-        if not isinstance(stmt_0.true_target, Const) or not isinstance(stmt_0.false_target, Const):
-            return False
-        stmt_0_targets = {
-            (stmt_0.true_target.value, stmt_0.true_target_idx),
-            (stmt_0.false_target.value, stmt_0.false_target_idx),
-        }
-        return (block_1.addr, block_1.idx) in stmt_0_targets
-
-    @staticmethod
-    def _is_phi_source_mismatch(
-        def_stmt: Assignment,
-        use_stmt: Statement,
-        vvar_deflocs: Mapping[int, tuple[VirtualVariable, AILCodeLocation]],
-        blocks: Mapping[tuple[int, int], Block],
-    ) -> bool:
-        """
-        Whether propagating def_stmt.src into use_stmt, a phi, would give the phi a source it cannot have: a non-vvar
-        expression, or a stack vvar holding a floating-point value in a register phi (dephication would coalesce the
-        register with the stack slot, which an integer reload of a float slot must not share a variable with).
-        """
-        if not is_phi_assignment(use_stmt):
-            return False
-        assert isinstance(use_stmt, Assignment) and isinstance(use_stmt.dst, VirtualVariable)
-        if not isinstance(def_stmt.src, VirtualVariable):
-            return True
-        if not (def_stmt.src.was_stack and not use_stmt.dst.was_stack):
-            return False
-        # other slots (spills of integer registers, call results, loads) are reloaded as what they hold
-        entry = vvar_deflocs.get(def_stmt.src.varid)
-        if entry is None or entry[1].is_extern or entry[1].stmt_idx is None:
-            return True
-        block = blocks.get((entry[1].block_addr, entry[1].block_idx))
-        if block is None:
-            return True
-        slot_def = block.statements[entry[1].stmt_idx]
-        return not isinstance(slot_def, Assignment) or SPropagator._is_fp_valued(slot_def.src)
-
-    @staticmethod
-    def _is_fp_valued(expr: Expression) -> bool:
-        if isinstance(expr, Convert):
-            return expr.to_type == Convert.TYPE_FP
-        if isinstance(expr, Reinterpret):
-            return expr.to_type == "F"
-        if isinstance(expr, (BinaryOp, UnaryOp)):
-            return bool(expr.floating_point)
-        return False
-
-    @staticmethod
-    def replace(
-        replacements: dict[AILCodeLocation, dict[VirtualVariable | Tmp, Expression]],
-        loc: AILCodeLocation,
-        expr: VirtualVariable | Tmp,
-        value: Expression,
-    ) -> None:
-        replacements[loc][expr] = value
+        self.model.replacements = replacements
 
     @staticmethod
     def _nonphi_src_varids(

@@ -1,18 +1,46 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from archinfo.arch_arm import is_arm_arch
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Expression, UnaryOp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
 from angr.analyses.decompiler.x87_fsw import SOURCE_CMPF, evaluate_over_fsw, fsw_predicate
 from angr.utils.ail import BlockDefs
 
 from .base import PeepholeOptimizationExprBase
 
+if TYPE_CHECKING:
+    from archinfo import Arch
+
 # 1-bit integer operators that test or combine flag bits
 _BOOL_OPS = frozenset(
-    {"And", "Or", "Xor", "LogicalAnd", "LogicalOr", "CmpEQ", "CmpNE", "CmpLT", "CmpLE", "CmpGT", "CmpGE"}
+    {
+        BinaryOpKind.And,
+        BinaryOpKind.Or,
+        BinaryOpKind.Xor,
+        BinaryOpKind.LogicalAnd,
+        BinaryOpKind.LogicalOr,
+        BinaryOpKind.CmpEQ,
+        BinaryOpKind.CmpNE,
+        BinaryOpKind.CmpLT,
+        BinaryOpKind.CmpLE,
+        BinaryOpKind.CmpGT,
+        BinaryOpKind.CmpGE,
+    }
 )
-_SOURCE_LOGIC_OPS = frozenset({"And", "Or", "LogicalAnd", "LogicalOr"})
+_SOURCE_LOGIC_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
+_FP_CMP_OPS = frozenset(
+    {
+        BinaryOpKind.CmpEQF,
+        BinaryOpKind.CmpNEF,
+        BinaryOpKind.CmpLTF,
+        BinaryOpKind.CmpLEF,
+        BinaryOpKind.CmpGTF,
+        BinaryOpKind.CmpGEF,
+        BinaryOpKind.CmpUN,
+    }
+)
 
 
 class ARMCmpF(PeepholeOptimizationExprBase):
@@ -29,10 +57,15 @@ class ARMCmpF(PeepholeOptimizationExprBase):
 
     NAME = "Simplifying CmpF on ARM"
     expr_classes = (Convert, BinaryOp)
+    expr_ops = tuple(_BOOL_OPS)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._flag_regs: frozenset[int] | None = None
+
+    @classmethod
+    def supports_arch(cls, arch: Arch) -> bool:
+        return is_arm_arch(arch)
 
     def _flag_reg_offsets(self) -> frozenset[int]:
         """Offsets of the registers the VFP flags flow through: FPSCR and the VEX condition-code thunk."""
@@ -58,7 +91,7 @@ class ARMCmpF(PeepholeOptimizationExprBase):
         if isinstance(expr, Convert):
             if expr.from_bits == 1 or expr.from_type != Convert.TYPE_INT or expr.to_type != Convert.TYPE_INT:
                 return None
-        elif expr.op not in _BOOL_OPS or expr.floating_point:
+        elif expr.op not in _BOOL_OPS:
             return None
 
         defs = BlockDefs.of(block, block_defs)
@@ -83,9 +116,9 @@ class ARMCmpF(PeepholeOptimizationExprBase):
     def _is_fp_logic(expr: Expression) -> bool:
         """Whether expr only combines float comparisons and NaN tests with logical operators (no flag arithmetic)."""
         if isinstance(expr, BinaryOp):
-            if expr.floating_point:
-                return expr.op.startswith("Cmp")
+            if expr.op in _FP_CMP_OPS:
+                return True
             return expr.op in _SOURCE_LOGIC_OPS and all(ARMCmpF._is_fp_logic(o) for o in expr.operands)
         if isinstance(expr, UnaryOp):
-            return expr.op == "IsNaN" or (expr.op == "Not" and ARMCmpF._is_fp_logic(expr.operand))
+            return expr.op == UnaryOpKind.IsNaN or (expr.op == UnaryOpKind.Not and ARMCmpF._is_fp_logic(expr.operand))
         return isinstance(expr, Const)

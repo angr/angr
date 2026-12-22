@@ -32,6 +32,30 @@ class TestFunctionGraphViews(unittest.TestCase):
     def _views(self):
         return self.main.transition_graph, self.main.graph
 
+    def test_local_traversal_matches_view(self):
+        func = self.main
+        graph = func.graph
+        full = func.transition_graph
+        order = list(reversed(list(networkx.dfs_postorder_nodes(graph, func.startpoint))))
+        func.clear_cache()
+        for node in order:
+            expected = [(dst, data["type"]) for _, dst, data in graph.out_edges(node, data=True)]
+            assert func.local_successors(node) == expected
+            assert func.local_predecessors(node) == list(graph.predecessors(node))
+            assert func.first_non_block_successor(node) == next(
+                (n for n in full.successors(node) if not isinstance(n, BlockNode)), None
+            )
+            needed = {node}
+            steps = []
+            for i in range(len(order) - 1, -1, -1):
+                current = order[i]
+                if current in needed:
+                    inputs = [p for p in graph.predecessors(current) if p in order[:i]]
+                    steps.append((current, inputs))
+                    needed.update(inputs)
+            assert list(func.local_rpo_dependencies({node.addr})) == steps[::-1]
+        assert not func.has_cached_transition_graphs
+
     def test_read_api(self):
         for view in self._views():
             assert isinstance(view, TransitionGraph) and isinstance(view, networkx.DiGraph)

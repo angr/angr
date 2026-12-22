@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import archinfo
 import capstone
 import networkx
+from pyvex import IRSB
 from pyvex.expr import Binop, Get, IRExpr, Load, Qop, RdTmp, Triop, Unop
 from pyvex.expr import Const as VexConst
 from pyvex.stmt import IMark, Put, PutI, Store, WrTmp
@@ -34,9 +35,9 @@ from angr.calling_conventions import (
 from angr.code_location import ExternalCodeLocation
 from angr.codenode import BlockNode
 from angr.errors import SimTranslationError
-from angr.knowledge_plugins.functions import Function
+from angr.knowledge_plugins.functions import Function, PrototypeSource
 from angr.knowledge_plugins.key_definitions.atoms import MemoryLocation, Register, SpOffset
-from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE
+from angr.knowledge_plugins.key_definitions.constants import OP_AFTER, OP_BEFORE, ObservationPoint
 from angr.knowledge_plugins.key_definitions.rd_model import ReachingDefinitionsModel
 from angr.knowledge_plugins.key_definitions.tag import ReturnValueTag
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
@@ -60,11 +61,13 @@ from angr.sim_type import (
     SimTypePointer,
     SimTypeReg,
     SimTypeShort,
+    cpp_decl_specifies_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils.constants import DEFAULT_STATEMENT
+from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.ssa import get_reg_offset_base, get_reg_offset_base_and_size
 from angr.utils.vex import block_branch_ins_addr
 from angr.utils.x87 import X87StackModel
@@ -162,6 +165,7 @@ class CallingConventionAnalysis(Analysis):
         self._unused_args: list[SimRegArg] = []
         self._retval_size = retval_size
         self._retval_incidental: bool | None = None
+        self._facts: FactCollector | None = None
         # x87 stack pointer at each return site and x87 arguments, computed on demand by _x87_scan
         self._x87_ret_ftops: dict[int, int | None] | None = None
         self._x87_args: tuple[int, bool] | None = None
@@ -189,6 +193,7 @@ class CallingConventionAnalysis(Analysis):
         self.prototype: SimTypeFunction | None = None
         self.prototype_libname: str | None = None
         self.proto_from_symbol: bool = False
+        self.prototype_source: PrototypeSource | None = None
 
         if self._cfg is None and "CFGFast" in self.kb.cfgs:
             self._cfg = self.kb.cfgs["CFGFast"]
@@ -210,6 +215,8 @@ class CallingConventionAnalysis(Analysis):
                 ' "callsite_block_addr" and "callsite_insn_addr" to only analyze a call site.'
             )
 
+        if self.prototype_source is None:
+            self.prototype_source = PrototypeSource.SIMPROC if self.proto_from_symbol else PrototypeSource.CCA_LOW
         if self.prototype is not None:
             self.prototype = self.prototype.with_arch(self.project.arch)
 
@@ -220,7 +227,7 @@ class CallingConventionAnalysis(Analysis):
 
         assert self._function is not None
 
-        cpp_symbol_result: tuple[SimCC, SimTypeCppFunction, str | None] | None = None
+        cpp_symbol_result: tuple[SimCC, SimTypeFunction, str | None] | None = None
         demangled_name = self._function.demangled_name
         if demangled_name != self._function.name:
             r_demangled = self._analyze_demangled_name(demangled_name)
@@ -234,10 +241,24 @@ class CallingConventionAnalysis(Analysis):
                 demangled_cc, demangled_proto, demangled_libname = r_demangled
                 if isinstance(demangled_proto, SimTypeCppFunction) and demangled_proto.convention is None:
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
+                elif not cpp_decl_specifies_return_type(demangled_name):
+                    # the demangled function name does not contain a return type, so CCA should analyze this
+                    # function to determine its return type.
+                    cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
                 else:
                     self.cc, self.prototype, self.prototype_libname = r_demangled
                     self.proto_from_symbol = True
                     return
+
+        if is_go_stack_growth_function(self.project, self._function):
+            # A stack-check preamble passes at most a closure context in a fixed register to a stack-growth stub, so
+            # we use a prototype without arguments
+            cc_cls = self._forced_cc_cls() or default_cc_for_project(self.project)
+            assert cc_cls is not None
+            self.cc = cc_cls(self.project.arch)
+            self.prototype = SimTypeFunction([], SimTypeBottom(label="void"))
+            self.proto_from_symbol = True
+            return
 
         if self._function.is_simprocedure:
             hooker = self.project.hooked_by(self._function.addr)
@@ -274,6 +295,10 @@ class CallingConventionAnalysis(Analysis):
             self.cc = self._function.calling_convention
             self.prototype = self._function.prototype
             self.prototype_libname = self._function.prototype_libname
+            # A prototype that find_declaration() took from a library definition is a declaration
+            self.proto_from_symbol = (
+                self.cc is not None and self.prototype is not None and self.prototype_libname is not None
+            )
 
             if self.cc is None or self.prototype is None:
                 for include_callsite_preds in [False, True]:
@@ -285,14 +310,20 @@ class CallingConventionAnalysis(Analysis):
                     cc = cc_cls(self.project.arch) if cc_cls is not None else None
                     prototype = None
                     if callsite_facts:
-                        if self.prototype is None:
-                            proto = SimTypeFunction([], SimTypeBottom(label="void"))
-                        else:
+                        update_arguments = UpdateArgumentsOption.AlwaysUpdate
+                        if self.prototype is not None:
                             proto = self.prototype
+                        elif cpp_symbol_result is not None:
+                            # The name of a C++ function tells its arguments, and the call sites tell if it returns a
+                            # value
+                            proto = cpp_symbol_result[1].copy()
+                            update_arguments = UpdateArgumentsOption.DoNotUpdate
+                        else:
+                            proto = SimTypeFunction([], SimTypeBottom(label="void"))
                         prototype = self._adjust_prototype(
                             proto,
                             callsite_facts,
-                            update_arguments=UpdateArgumentsOption.AlwaysUpdate,
+                            update_arguments=update_arguments,
                         )
                         if prototype.args:
                             break
@@ -302,8 +333,8 @@ class CallingConventionAnalysis(Analysis):
         if self._function.is_plt:
             r_plt = self._analyze_plt()
             if r_plt is not None:
-                self.cc, self.prototype, self.prototype_libname, proto_guessed = r_plt
-                self.proto_from_symbol = not proto_guessed
+                self.cc, self.prototype, self.prototype_libname, self.prototype_source = r_plt
+                self.proto_from_symbol = self.prototype_source >= PrototypeSource.SIMPROC
             return
 
         # we gotta analyze the function properly
@@ -314,6 +345,7 @@ class CallingConventionAnalysis(Analysis):
                 track_arg_passthru=self._collect_facts_arg_passthru or self.project.arch.name == "X86",
                 flavor=self._flavor,
             )
+            self._facts = facts
             self._input_args = facts.input_args
             self._retval_size = facts.retval_size
             self._retval_incidental = facts.retval_incidental
@@ -331,10 +363,31 @@ class CallingConventionAnalysis(Analysis):
             l.warning("Cannot determine calling convention for %r.", self._function)
             if cpp_symbol_result is not None:
                 self.cc, self.prototype, self.prototype_libname = cpp_symbol_result
-                self.proto_from_symbol = True
+                # The placeholder return type makes the prototype of a function that is not a member a guess, and its
+                # arguments stay declared
+                self.proto_from_symbol = isinstance(
+                    cpp_symbol_result[1], SimTypeCppFunction
+                ) or cpp_decl_specifies_return_type(demangled_name)
         else:
             # adjust prototype if needed
             cc, prototype = r
+            returnty = None
+            if (
+                cpp_symbol_result is not None
+                and not isinstance(cpp_symbol_result[1], SimTypeCppFunction)
+                and prototype is not None
+            ):
+                # The name of a function that is not a member states the arguments, which keep the default calling
+                # convention because a tail jump can look like another one. The function has to show its return type.
+                cc = cpp_symbol_result[0]
+                returnty = prototype.returnty
+                if not isinstance(returnty, SimTypeBottom):
+                    shown = self._shows_return_value(cc, prototype)
+                    if shown is None:
+                        # Neither the function nor its callers tell, so the placeholder of the name stays
+                        returnty = cpp_symbol_result[1].returnty
+                    elif not shown:
+                        returnty = SimTypeBottom(label="void")
             if self.analyze_callsites:
                 # only take the first 3 because running reaching definition analysis on all functions is costly
                 callsite_facts = self._extract_and_analyze_callsites(max_analyzing_callsites=3)
@@ -348,15 +401,15 @@ class CallingConventionAnalysis(Analysis):
 
             if cpp_symbol_result is not None and prototype is not None:
                 prototype = self._refine_cpp_symbol_prototype(prototype, cpp_symbol_result[1])
+                if returnty is not None:
+                    prototype.returnty = returnty
             if prototype is not None:
                 prototype = self._apply_x87_args(cc, prototype)
             self.cc = cc
             self.prototype = prototype
 
     @staticmethod
-    def _refine_cpp_symbol_prototype(
-        machine_proto: SimTypeFunction, symbol_proto: SimTypeCppFunction
-    ) -> SimTypeFunction:
+    def _refine_cpp_symbol_prototype(machine_proto: SimTypeFunction, symbol_proto: SimTypeFunction) -> SimTypeFunction:
         """Merge encoded C++ types only where machine ABI arity disambiguates them.
 
         The parser's first pointer is a *possible* ``this``.  If machine facts recover
@@ -365,6 +418,14 @@ class CallingConventionAnalysis(Analysis):
         keeps the machine-derived arguments.  A non-Bottom encoded template return may
         refine the return type; ordinary Itanium names keep the machine-derived return.
         """
+        if not isinstance(symbol_proto, SimTypeCppFunction):
+            # The name of a function that is not a member states every argument
+            return SimTypeFunction(
+                symbol_proto.args,
+                machine_proto.returnty,
+                arg_names=symbol_proto.arg_names,
+                variadic=machine_proto.variadic,
+            )
         machine_args = tuple(machine_proto.args or ())
         symbol_args = tuple(symbol_proto.args or ())
         if len(symbol_args) == len(machine_args):
@@ -418,11 +479,13 @@ class CallingConventionAnalysis(Analysis):
         self.cc = cc
         self.prototype = prototype
 
-    def _analyze_plt(self) -> tuple[SimCC, SimTypeFunction | None, str | None, bool | None] | None:
+    def _analyze_plt(self) -> tuple[SimCC, SimTypeFunction | None, str | None, PrototypeSource] | None:
         """
         Get the calling convention for a PLT stub.
 
-        :return:    A calling convention, the function type, as well as the library name if available.
+        :return:    A calling convention, the function type, the library name if available, and the source of the
+                    function type. A function type that is copied from the jump target keeps the source that it has
+                    there.
         """
         assert self._function is not None
 
@@ -466,12 +529,15 @@ class CallingConventionAnalysis(Analysis):
                         # we only take the prototype from the SimProcedure if
                         # - the SimProcedure is a function
                         # - the prototype of the SimProcedure is not guessed
-                        return cc, hooker.prototype, hooker.library_name, False
+                        return cc, hooker.prototype, hooker.library_name, PrototypeSource.SIMPROC
                 real_proto = real_func.get_prototype(self._flavor)
                 if real_proto is not None:
-                    return cc, real_proto, real_func.prototype_libname, False
+                    real_source = real_func.get_prototype_source(self._flavor)
+                    return cc, real_proto, real_func.prototype_libname, real_source
             else:
-                return cc, real_func.get_prototype(self._flavor), real_func.prototype_libname, False
+                real_proto = real_func.get_prototype(self._flavor)
+                real_source = real_func.get_prototype_source(self._flavor)
+                return cc, real_proto, real_func.prototype_libname, real_source
 
         if self.analyze_callsites:
             # determine the calling convention by analyzing its callsites
@@ -485,7 +551,7 @@ class CallingConventionAnalysis(Analysis):
             prototype = self._adjust_prototype(
                 prototype, callsite_facts, update_arguments=UpdateArgumentsOption.AlwaysUpdate
             )
-            return cc, prototype, None, True
+            return cc, prototype, None, PrototypeSource.CCA_LOW
 
         return None
 
@@ -692,10 +758,18 @@ class CallingConventionAnalysis(Analysis):
             # failed to generate a subgraph when the caller block cannot be found in the function graph
             return None
 
-        observation_points: list = [("insn", call_insn_addr, OP_BEFORE), ("node", caller_block_addr, OP_AFTER)]
+        caller_block = next(iter(bb for bb in subgraph if bb.addr == caller_block_addr))
+        args_observation_point = self._callsite_args_observation_point(caller_block, call_insn_addr)
+        observation_points: list = [args_observation_point, ("node", caller_block_addr, OP_AFTER)]
+
+        call_site_addrs = set(func.get_call_sites())
+        call_pred_addrs = {
+            pred.addr
+            for pred in subgraph.predecessors(caller_block)
+            if pred is not caller_block and pred.addr in call_site_addrs
+        }
 
         # find the return site
-        caller_block = next(iter(bb for bb in subgraph if bb.addr == caller_block_addr))
         return_site_block = next(iter(subgraph.successors(caller_block)), None)
         if return_site_block is not None:
             observation_points.append(("node", return_site_block.addr, OP_AFTER))
@@ -707,7 +781,22 @@ class CallingConventionAnalysis(Analysis):
             flavor=self._flavor,
         )
         # rda_model: Optional[ReachingDefinitionsModel] = self.kb.defs.get_model(caller.addr)
-        return self._collect_callsite_fact(caller_block, call_insn_addr, rda.model)
+        return self._collect_callsite_fact(caller_block, args_observation_point, rda.model, call_pred_addrs)
+
+    def _callsite_args_observation_point(
+        self, caller_block: BlockNode | ailment.Block, call_insn_addr: int
+    ) -> ObservationPoint:
+        """
+        Get the observation point at which the arguments of the call at the end of a block are set.
+        """
+        if self.project.arch.branch_delay_slot and isinstance(caller_block, BlockNode):
+            vex_block = self.project.factory.block(
+                caller_block.addr, caller_block.size, opt_level=1, cross_insn_opt=False
+            ).vex
+            if isinstance(vex_block, IRSB) and vex_block.statements:
+                # A VEX block has the statements of the delay slot after the IMark of the call instruction
+                return "stmt", (caller_block.addr, None, len(vex_block.statements) - 1), OP_AFTER
+        return "insn", call_insn_addr, OP_BEFORE
 
     def _extract_and_analyze_callsites(
         self,
@@ -838,8 +927,9 @@ class CallingConventionAnalysis(Analysis):
     def _collect_callsite_fact(
         self,
         caller_block,
-        call_insn_addr: int,
+        args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
+        call_pred_addrs: set[int],
     ) -> CallSiteFact:
         fact = CallSiteFact(
             True,  # by default we treat all return values as used
@@ -849,7 +939,7 @@ class CallingConventionAnalysis(Analysis):
         if default_cc_cls is not None:
             cc: SimCC = default_cc_cls(self.project.arch)
             self._analyze_callsite_return_value_uses(cc, caller_block.addr, rda, fact)
-            self._analyze_callsite_arguments(cc, caller_block, call_insn_addr, rda, fact)
+            self._analyze_callsite_arguments(cc, caller_block, args_observation_point, rda, fact, call_pred_addrs)
 
         return fact
 
@@ -917,13 +1007,13 @@ class CallingConventionAnalysis(Analysis):
         self,
         cc: SimCC,
         caller_block,
-        call_insn_addr: int,
+        args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
         fact: CallSiteFact,
+        call_pred_addrs: set[int],
     ) -> None:
         # determine if potential register and stack arguments are set
-        observation_key = "insn", call_insn_addr, OP_BEFORE
-        state = rda.observed_results.get(observation_key)
+        state = rda.observed_results.get(args_observation_point)
         if state is None:
             # the observation state is not found. it can happen if call_insn_addr is incorrect, which may happen (but
             # rarely) on incorrect CFGs.
@@ -944,6 +1034,12 @@ class CallingConventionAnalysis(Analysis):
                 and not (d.codeloc.block_addr == caller_block.addr and d.codeloc.stmt_idx == DEFAULT_STATEMENT)
                 # registers clobbered by a preceding call are not arguments
                 and not (d.codeloc.stmt_idx is None and d.atom.reg_offset not in ret_reg_offsets)
+                # registers that a predecessor set before its own call are not arguments
+                and not (
+                    d.codeloc.block_addr in call_pred_addrs
+                    and d.codeloc.stmt_idx is not None
+                    and d.codeloc.stmt_idx != DEFAULT_STATEMENT
+                )
             ):
                 # do an extra check because of how entry and callN work on Xtensa
                 if isinstance(caller_block, ailment.Block) and self._likely_saving_temp_reg(
@@ -1896,9 +1992,7 @@ class CallingConventionAnalysis(Analysis):
     def _x87_scan(self) -> dict[int, int | None]:
         if self._x87_ret_ftops is None:
             assert self._function is not None
-            ret_ftops, depth = X87StackModel(self.project, self.kb, max_callee_blocks=32, assume_balanced=True).scan(
-                self._function
-            )
+            ret_ftops, depth = X87StackModel(self.project, self.kb).scan(self._function)
             self._x87_args = X87StackModel.classify_x87_args(ret_ftops, depth)
             if ret_ftops is None or (depth and self._x87_args is None):
                 # unknown, or values taken on the x87 stack with an inconsistent stack effect
@@ -1947,6 +2041,100 @@ class CallingConventionAnalysis(Analysis):
                 .retval_incidental
             )
         return self._retval_incidental
+
+    def _shows_return_value(self, cc: SimCC, prototype: SimTypeFunction) -> bool | None:
+        """
+        Check if the function shows that it returns a value of the type in the prototype. It does if it writes the
+        return register on every path to every return and the value is not a leftover, or if a caller uses the return
+        value of a call to the function. It does not if the callers ignore the return value.
+
+        :return:    None if neither the function nor its callers tell.
+        """
+        assert self._function is not None
+        is_fp = isinstance(prototype.returnty, (SimTypeFloat, SimTypeDouble, SimTypeLongDouble))
+        ret_loc = cc.FP_RETURN_VAL if is_fp else cc.RETURN_VAL
+        if not isinstance(ret_loc, SimRegArg) or ret_loc.reg_name not in self.project.arch.registers:
+            return True
+        if self._facts is None:
+            self._facts = self.project.analyses[FactCollector].prep(kb=self.kb)(self._function, flavor=self._flavor)
+        reg_offset = self.project.arch.registers[ret_loc.reg_name][0]
+        # pylint:disable=protected-access
+        if not self._facts.retval_incidental and self._facts._reg_defined_at_all_rets(reg_offset):
+            return True
+        uses = self._callsite_return_value_uses(reg_offset)
+        return any(uses) if uses else None
+
+    def _callsite_return_value_uses(self, reg_offset: int, max_callsites: int = 3) -> list[bool]:
+        """
+        Check if callers use the return value of a call to the function, or of a call to a function such as a PLT stub
+        that jumps to the function at its end.
+
+        :param reg_offset:  The offset of the return register.
+        :return:            Whether each analyzed call site uses the return value. A caller that returns the value
+                            right after the call is not counted.
+        """
+        assert self._function is not None
+        if self._cfg is None:
+            return []
+        node = self._cfg.get_any_node(self._function.addr)
+        if node is None:
+            return []
+        targets = [node]
+        for src, _, data in self._cfg.graph.in_edges(node, data=True):
+            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, self._function.addr}:
+                jumper = self._cfg.get_any_node(src.function_address)
+                if jumper is not None:
+                    targets.append(jumper)
+        callsites = set()
+        for target in targets:
+            for src, _, data in self._cfg.graph.in_edges(target, data=True):
+                if (
+                    data.get("jumpkind") == "Ijk_Call"
+                    and src.instruction_addrs
+                    and self.kb.functions.contains_addr(src.function_address)
+                    and not self.kb.functions[src.function_address].is_simprocedure
+                ):
+                    callsites.add((src.function_address, src.addr, src.instruction_addrs[-1]))
+        uses = []
+        for caller_addr, block_addr, insn_addr in sorted(callsites)[:max_callsites]:
+            fact = self._analyze_callsite(caller_addr, block_addr, insn_addr)
+            if fact is None:
+                continue
+            if fact.return_value_used or not self._returns_after_call(block_addr, reg_offset):
+                uses.append(fact.return_value_used)
+        return uses
+
+    def _returns_after_call(self, call_block_addr: int, reg_offset: int, max_blocks: int = 2) -> bool:
+        """
+        Check if a caller returns right after a call without writing the return register, which passes the return value
+        of the call on to its own caller.
+        """
+        assert self._cfg is not None
+        call_node = self._cfg.get_any_node(call_block_addr)
+        if call_node is None:
+            return False
+        node = next(
+            (
+                dst
+                for _, dst, data in self._cfg.graph.out_edges(call_node, data=True)
+                if data.get("jumpkind") == "Ijk_FakeRet"
+            ),
+            None,
+        )
+        for _ in range(max_blocks):
+            if node is None or not node.size:
+                return False
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                return False
+            if any(isinstance(stmt, Put) and stmt.offset == reg_offset for stmt in vex.statements):
+                return False
+            if vex.jumpkind == "Ijk_Ret":
+                return True
+            succs = list(self._cfg.graph.successors(node))
+            node = succs[0] if vex.jumpkind == "Ijk_Boring" and len(succs) == 1 else None
+        return False
 
     def _guess_retval_type(self, cc: SimCC, ret_val_size: int | None) -> SimType:
         assert self._function is not None

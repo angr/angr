@@ -9,6 +9,9 @@ import os
 import struct
 import time
 import unittest
+from io import BytesIO
+
+import pyvex
 
 import angr
 from angr.knowledge_plugins.cfg import MemoryDataSort
@@ -257,6 +260,22 @@ class TestCfgfastDataReferences(unittest.TestCase):
         assert 0x140001000 in cfg.memory_data
         assert cfg.memory_data[0x140001000].sort == MemoryDataSort.String
         assert len(cfg.memory_data[0x140001000].content) == 683666
+
+    def test_floating_point_constants_are_not_data_references(self):
+        # A32 "vcmpe.f32 s2, #0; bx lr". VEX materializes the immediate as the Ity_F64 constant 0.0, which compares
+        # equal to address 0 of a blob mapped at 0. Scanning statements used to pass it to SegmentList.is_occupied(),
+        # which raised "TypeError: 'float' object cannot be interpreted as an integer" and aborted CFGFast.
+        code = bytes.fromhex("c01ab5ee1eff2fe1")
+        proj = angr.Project(
+            BytesIO(code), main_opts={"backend": "blob", "arch": "ARMEL", "base_addr": 0, "entry_point": 0}
+        )
+        cfg = proj.analyses.CFGFast(data_references=True, function_starts=[0])
+
+        # pyvex collects data_refs for this block, so CFGFast does not scan its statements; scan them directly, as
+        # CFGFast does for a block without data_refs
+        irsb = pyvex.lift(code, 0, proj.arch)
+        assert any(isinstance(const.value, float) for const in irsb.all_constants)
+        cfg._collect_data_references_by_scanning_stmts(irsb, 0)
 
 
 if __name__ == "__main__":

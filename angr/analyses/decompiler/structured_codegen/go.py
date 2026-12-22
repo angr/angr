@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Sequence
 from struct import pack, unpack
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
-from angr.ailment import Block, Expr, Stmt, Tmp
+from angr.ailment import BinaryOpKind, Block, Expr, Stmt, Tmp, UnaryOpKind
 from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import BinaryOp, StackBaseOffset, StringLiteral, Struct
@@ -1244,12 +1244,14 @@ class GoFunction(GoConstruct, FunctionNode):  # pylint:disable=abstract-method
 
 
 # AIL float unop -> (math function, extra constant args)
-_GO_MATH_UNOPS: dict[str, tuple[str, tuple[int, ...]]] = {
-    "IsNaN": ("math.IsNaN", ()),
-    "IsInf": ("math.IsInf", (0,)),
-    "SignBit": ("math.Signbit", ()),
-    "Sqrt": ("math.Sqrt", ()),
-    "Abs": ("math.Abs", ()),
+# keyed by the AIL operator, or by the name of a rounding function
+_GO_MATH_UNOPS: dict[UnaryOpKind | str, tuple[str, tuple[int, ...]]] = {
+    UnaryOpKind.IsNaN: ("math.IsNaN", ()),
+    UnaryOpKind.IsInf: ("math.IsInf", (0,)),
+    UnaryOpKind.SignBit: ("math.Signbit", ()),
+    UnaryOpKind.Sqrt: ("math.Sqrt", ()),
+    UnaryOpKind.Abs: ("math.Abs", ()),
+    UnaryOpKind.AbsF: ("math.Abs", ()),
     "Floor": ("math.Floor", ()),
     "Ceil": ("math.Ceil", ()),
     "Trunc": ("math.Trunc", ()),
@@ -1258,7 +1260,7 @@ _GO_MATH_UNOPS: dict[str, tuple[str, tuple[int, ...]]] = {
     "Rint": ("math.RoundToEven", ()),
     "RoundAway": ("math.Round", ()),
 }
-_GO_MATH_PREDICATES = frozenset({"IsNaN", "IsInf", "SignBit"})
+_GO_MATH_PREDICATES = frozenset({UnaryOpKind.IsNaN, UnaryOpKind.IsInf, UnaryOpKind.SignBit})
 # VEX IRRoundingMode constants
 _GO_ROUND_UNOPS = {0: "RoundEven", 1: "Floor", 2: "Ceil", 3: "Trunc", 4: "RoundAway"}
 
@@ -1271,12 +1273,18 @@ def _go_round_unop(rm: Expr.Expression) -> str | None:
 
 
 _GO_CMP_SWAP = {
-    "CmpEQ": "CmpEQ",
-    "CmpNE": "CmpNE",
-    "CmpLT": "CmpGT",
-    "CmpGT": "CmpLT",
-    "CmpLE": "CmpGE",
-    "CmpGE": "CmpLE",
+    BinaryOpKind.CmpEQ: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNE: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+    BinaryOpKind.CmpEQF: BinaryOpKind.CmpEQF,
+    BinaryOpKind.CmpNEF: BinaryOpKind.CmpNEF,
+    BinaryOpKind.CmpLTF: BinaryOpKind.CmpGTF,
+    BinaryOpKind.CmpGTF: BinaryOpKind.CmpLTF,
+    BinaryOpKind.CmpLEF: BinaryOpKind.CmpGEF,
+    BinaryOpKind.CmpGEF: BinaryOpKind.CmpLEF,
     "CmpLTs": "CmpGTs",
     "CmpGTs": "CmpLTs",
     "CmpLEs": "CmpGEs",
@@ -1866,6 +1874,10 @@ class GoAssignment(GoStatement):
             "Sub": "-",
             "Mul": "*",
             "Div": "/",
+            "AddF": "+",
+            "SubF": "-",
+            "MulF": "*",
+            "DivF": "/",
             "And": "&",
             "Xor": "^",
             "Or": "|",
@@ -1873,7 +1885,7 @@ class GoAssignment(GoStatement):
             "Shl": "<<",
             "Sar": ">>",
         }
-        commutative_ops = {"Add", "Mul", "And", "Xor", "Or"}
+        commutative_ops = {"Add", "Mul", "AddF", "MulF", "And", "Xor", "Or"}
 
         compound_expr_rhs = None
         if (
@@ -1894,11 +1906,11 @@ class GoAssignment(GoStatement):
 
         if (
             compound_expr_rhs is not None
-            and self.rhs.op in ("Add", "Sub")
+            and self.rhs.op in ("Add", "Sub", "AddF", "SubF")
             and isinstance(compound_expr_rhs, GoConstant)
             and compound_expr_rhs.value == 1
         ):
-            yield ("++" if self.rhs.op == "Add" else "--"), self
+            yield ("++" if self.rhs.op in ("Add", "AddF") else "--"), self
         elif compound_expr_rhs is not None:
             # a = a + x  =>  a += x
             # a = x + a  =>  a += x
@@ -2669,11 +2681,12 @@ class GoUnaryOp(GoExpression, UnaryOpNode):
     def __init__(self, op, operand: GoExpression, **kwargs):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.operand = operand
 
         if operand.type is not None:
             var_type = unpack_typeref(operand.type)
+            op = self.op
             if op == "Reference":
                 self._type = SimTypePointer(var_type).with_arch(self.codegen.project.arch)
             elif op == "Dereference":
@@ -2696,6 +2709,7 @@ class GoUnaryOp(GoExpression, UnaryOpNode):
         OP_MAP = {
             "Not": self._c_repr_chunks_not,
             "Neg": self._c_repr_chunks_neg,
+            "NegF": self._c_repr_chunks_neg,
             "BitwiseNeg": self._c_repr_chunks_bitwiseneg,
             "Reference": self._c_repr_chunks_reference,
             "Dereference": self._c_repr_chunks_dereference,
@@ -2729,6 +2743,8 @@ class GoUnaryOp(GoExpression, UnaryOpNode):
     _CMP_NEGATION = {
         "CmpEQ": "CmpNE",
         "CmpNE": "CmpEQ",
+        "CmpEQF": "CmpNEF",
+        "CmpNEF": "CmpEQF",
         "CmpLT": "CmpGE",
         "CmpGE": "CmpLT",
         "CmpLE": "CmpGT",
@@ -2744,7 +2760,7 @@ class GoUnaryOp(GoExpression, UnaryOpNode):
         cmp = self.operand
         if not isinstance(cmp, GoBinaryOp) or cmp.collapsed or cmp.op not in self._CMP_NEGATION:
             return None
-        if cmp.op not in {"CmpEQ", "CmpNE"}:
+        if cmp.op not in {"CmpEQ", "CmpNE", "CmpEQF", "CmpNEF"}:
             for side in (cmp.lhs, cmp.rhs):
                 ty = unpack_typeref(side.type) if side.type is not None else None
                 if ty is None or isinstance(ty, (SimTypeFloat, SimTypeDouble)):
@@ -2799,7 +2815,7 @@ class GoBinaryOp(GoExpression, BinaryOpNode):
     def __init__(self, op, lhs, rhs, **kwargs):
         super().__init__(**kwargs)
 
-        self.op = op
+        self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
         # signedness of Div/Mod; None when unknown
@@ -2889,10 +2905,16 @@ class GoBinaryOp(GoExpression, BinaryOpNode):
                 "CmpLTs",
                 "CmpGTs",
                 "CmpGEs",
+                "CmpEQF",
+                "CmpNEF",
+                "CmpLEF",
+                "CmpLTF",
+                "CmpGTF",
+                "CmpGEF",
                 "LogicalXor",
             ],
-            ["Add", "Sub", "Or", "Xor"],
-            ["Mul", "Mull", "Div", "Mod", "Shl", "Shr", "Sar", "And"],
+            ["Add", "Sub", "AddF", "SubF", "Or", "Xor"],
+            ["Mul", "Mull", "Div", "Mod", "MulF", "DivF", "Shl", "Shr", "Sar", "And"],
             ["SBorrow", "SCarry", "Carry"],
         ]
         for i, sublist in enumerate(precedence_list):
@@ -2931,6 +2953,16 @@ class GoBinaryOp(GoExpression, BinaryOpNode):
             "CmpGEs": self._c_repr_chunks_cmpge,
             "CmpEQ": self._c_repr_chunks_cmpeq,
             "CmpNE": self._c_repr_chunks_cmpne,
+            "AddF": self._c_repr_chunks_add,
+            "SubF": self._c_repr_chunks_sub,
+            "MulF": self._c_repr_chunks_mul,
+            "DivF": self._c_repr_chunks_div,
+            "CmpLEF": self._c_repr_chunks_cmple,
+            "CmpLTF": self._c_repr_chunks_cmplt,
+            "CmpGTF": self._c_repr_chunks_cmpgt,
+            "CmpGEF": self._c_repr_chunks_cmpge,
+            "CmpEQF": self._c_repr_chunks_cmpeq,
+            "CmpNEF": self._c_repr_chunks_cmpne,
             "Concat": self._c_repr_chunks_concat,
             "Rol": self._c_repr_chunks_rol,
             "Ror": self._c_repr_chunks_ror,
@@ -5517,13 +5549,13 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
         offset = 0
         if (
             isinstance(addr, Expr.BinaryOp)
-            and addr.op == "Add"
+            and addr.op == BinaryOpKind.Add
             and isinstance(addr.operands[1], Expr.Const)
             and isinstance(addr.operands[1].value, int)
         ):
             offset = addr.operands[1].value
             addr = addr.operands[0]
-        if not (isinstance(addr, Expr.UnaryOp) and addr.op == "Reference"):
+        if not (isinstance(addr, Expr.UnaryOp) and addr.op == UnaryOpKind.Reference):
             return None
         vvar = addr.operand
         if not (
@@ -5679,23 +5711,23 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             return var_access
         return GoConstant(expr.value, type_, reference_values=reference_values, tags=expr.tags, codegen=self)
 
-    def _handle_Expr_UnaryOp(self, expr, type_: SimType | None = None, **kwargs):
+    def _handle_Expr_UnaryOp(self, expr: Expr.UnaryOp, type_: SimType | None = None, **kwargs):
         data_type = None
         ref = False
-        if expr.op == "Reference":
+        if expr.op == UnaryOpKind.Reference:
             ref = True
             if isinstance(type_, SimTypePointer) and not isinstance(type_.pts_to, SimTypeBottom):
                 data_type = type_.pts_to
 
-        if (expr.op in _GO_MATH_PREDICATES or expr.op == "IsFinite") or (
+        if (expr.op in _GO_MATH_PREDICATES or expr.op == UnaryOpKind.IsFinite) or (
             expr.op in _GO_MATH_UNOPS and expr.operand.bits in (32, 64)
         ):
             # vector operands are left alone
             return self._math_unop(expr.op, expr.operand, expr.tags)
 
-        operand = self._handle(expr.operand, lvalue=expr.op == "Reference", type_=data_type, ref=ref)
+        operand = self._handle(expr.operand, lvalue=expr.op == UnaryOpKind.Reference, type_=data_type, ref=ref)
 
-        if expr.op == "Reference" and isinstance(operand, GoUnaryOp) and operand.op == "Dereference":
+        if expr.op == UnaryOpKind.Reference and isinstance(operand, GoUnaryOp) and operand.op == "Dereference":
             # cancel out
             return operand.operand
         return GoUnaryOp(
@@ -5705,7 +5737,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             codegen=self,
         )
 
-    def _math_call(self, op: str, operand: Expr.Expression, tags) -> GoExpression:
+    def _math_call(self, op: UnaryOpKind | str, operand: Expr.Expression, tags) -> GoExpression:
         """``math.F(x)`` for a float unop; math works on float64, so a float32 operand is widened (and narrowed back)."""
         fn, extra_args = _GO_MATH_UNOPS[op]
         arch = self.project.arch
@@ -5731,11 +5763,11 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             return GoTypeCast(None, SimTypeFloat(), call, codegen=self)
         return call
 
-    def _math_unop(self, op: str, operand: Expr.Expression, tags) -> GoExpression:
-        if op == "IsFinite":
+    def _math_unop(self, op: UnaryOpKind, operand: Expr.Expression, tags) -> GoExpression:
+        if op == UnaryOpKind.IsFinite:
             # no math.IsFinite
-            not_inf = GoUnaryOp("Not", self._math_call("IsInf", operand, tags), codegen=self)
-            not_nan = GoUnaryOp("Not", self._math_call("IsNaN", operand, tags), codegen=self)
+            not_inf = GoUnaryOp("Not", self._math_call(UnaryOpKind.IsInf, operand, tags), codegen=self)
+            not_nan = GoUnaryOp("Not", self._math_call(UnaryOpKind.IsNaN, operand, tags), codegen=self)
             return GoBinaryOp("LogicalAnd", not_inf, not_nan, tags=tags, codegen=self)
         return self._math_call(op, operand, tags)
 
@@ -5744,9 +5776,11 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
         a, b = expr.operands
         terms = [a] if a.likes(b) else [a, b]
         terms = [t for t in terms if not (isinstance(t, Expr.Const) and not const_is_nan(t))] or terms[:1]
-        r = self._math_call("IsNaN", terms[0], expr.tags)
+        r = self._math_call(UnaryOpKind.IsNaN, terms[0], expr.tags)
         if len(terms) == 2:
-            r = GoBinaryOp("LogicalOr", r, self._math_call("IsNaN", terms[1], expr.tags), tags=expr.tags, codegen=self)
+            r = GoBinaryOp(
+                "LogicalOr", r, self._math_call(UnaryOpKind.IsNaN, terms[1], expr.tags), tags=expr.tags, codegen=self
+            )
         return r
 
     def _handle_Expr_BinaryOp(self, expr: BinaryOp, **kwargs):
@@ -5757,18 +5791,24 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
                 self._get_variable_reference(cvar), self._variable_map.variable_offset(expr) or 0, None
             )
 
-        if expr.op == "CmpUN":
+        if expr.op == BinaryOpKind.CmpUN:
             return self._unordered(expr)
-        if expr.floating_point and expr.op in {"CmpEQ", "CmpNE"} and expr.operands[0].likes(expr.operands[1]):
+        if expr.op in {BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF} and expr.operands[0].likes(expr.operands[1]):
             # the self-compare is the NaN test
-            isnan = self._math_call("IsNaN", expr.operands[0], expr.tags)
-            return isnan if expr.op == "CmpNE" else GoUnaryOp("Not", isnan, tags=expr.tags, codegen=self)
-        if expr.op == "Round" and (round_op := _go_round_unop(expr.operands[0])) is not None:
+            isnan = self._math_call(UnaryOpKind.IsNaN, expr.operands[0], expr.tags)
+            return isnan if expr.op == BinaryOpKind.CmpNEF else GoUnaryOp("Not", isnan, tags=expr.tags, codegen=self)
+        if expr.op == BinaryOpKind.Round and (round_op := _go_round_unop(expr.operands[0])) is not None:
             return self._math_call(round_op, expr.operands[1], expr.tags)
 
         lhs = self._handle(expr.operands[0])
-        rhs = self._handle(expr.operands[1], likely_signed=expr.op not in {"And", "Or"})
-        if isinstance(rhs, GoConstant) and expr.op in {"Shl", "Shr", "Sar", "Rol", "Ror"}:
+        rhs = self._handle(expr.operands[1], likely_signed=expr.op not in {BinaryOpKind.And, BinaryOpKind.Or})
+        if isinstance(rhs, GoConstant) and expr.op in {
+            BinaryOpKind.Shl,
+            BinaryOpKind.Shr,
+            BinaryOpKind.Sar,
+            BinaryOpKind.Rol,
+            BinaryOpKind.Ror,
+        }:
             # a shift count is a number, never a rune
             rhs.fmt_char = False
         if expr.op in _GO_CMP_SWAP and isinstance(lhs, GoConstant) and not isinstance(rhs, GoConstant):
@@ -5777,7 +5817,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             op = _GO_CMP_SWAP[expr.op]
         else:
             op = expr.op
-        if expr.op.startswith("Cmp"):
+        if expr.op in Expr.COMPARISON_OPS:
             # `x > 0` with a nilable-typed zero on one side and an integer on the other is an integer comparison
             for const, other in ((lhs, rhs), (rhs, lhs)):
                 if (
@@ -5797,7 +5837,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
-        if expr.op in {"Div", "Mod"}:
+        if expr.op in {BinaryOpKind.Div, BinaryOpKind.Mod}:
             r.signed = expr.signed
         return r
 

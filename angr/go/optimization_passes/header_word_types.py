@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, BinaryOpKind, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
     Call,
@@ -33,7 +33,7 @@ GROUND_TRUTH_KEY = "vvar_ground_truth"
 # with the stack vvars that carry its words
 STACK_REGIONS_KEY = "stack_regions"
 
-_ORDERED = frozenset({"CmpLT", "CmpLE", "CmpGT", "CmpGE"})
+_ORDERED = frozenset({BinaryOpKind.CmpLT, BinaryOpKind.CmpLE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE})
 _HEADER_WORDS = frozenset({"len", "cap"})
 
 
@@ -398,14 +398,14 @@ class GoHeaderWordTypes(OptimizationPass):
         if not isinstance(expr, Load) or expr.size != self.project.arch.bytes:
             return False
         addr = expr.addr
-        if not (isinstance(addr, BinaryOp) and addr.op == "Add" and isinstance(addr.operands[1], Const)):
+        if not (isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const)):
             return False
         off = addr.operands[1].value_int
         base = addr.operands[0]
         return (
             off in (self.project.arch.bytes, 2 * self.project.arch.bytes)
             and isinstance(base, UnaryOp)
-            and base.op == "Reference"
+            and base.op == UnaryOpKind.Reference
             and isinstance(base.operand, VirtualVariable)
             and base.operand.varid in self._combo_words
         )

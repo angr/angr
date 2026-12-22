@@ -73,12 +73,14 @@ from angr.sim_type import (
     SimTypeArray,
     SimTypeBottom,
     SimTypeChar,
+    SimTypeDouble,
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
     SimTypeNum,
     SimTypePointer,
 )
+from angr.sim_variable import SimStackVariable
 from angr.utils.constants import MAX_POINTSTO_BITS, MAX_TYPE_NESTING
 from tests.common import bin_location, print_decompilation_result
 
@@ -211,6 +213,32 @@ class TestTypehoon(unittest.TestCase):
 
         assert isinstance(typehoon.solution[v0], Int32)
 
+    def test_equivalence_propagation_order(self):
+        # Aliases are copied in one pass, including through a chain, without replacing existing solutions.
+        func = TypeVariable(name="F")
+        solver = SimpleSolver(64, {func: set()}, {func: set()})
+        a, b, c, d, e, f, g = (TypeVariable(name=name) for name in "abcdefg")
+        solver._equivalence.update({a: b, b: c, d: f, e: b, f: d, g: e})
+        solution = {c: Int32(), f: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [c, f, b, d, e, g]
+        assert solution[b] is solution[e] is solution[g] is solution[c]
+        assert solution[d] is solution[f]
+
+        solution = {b: UInt16(), f: Int8(), c: Int32()}
+        solver.determine({}, [], {}, solution)
+        assert list(solution) == [b, f, c, a, d, e, g]
+        assert solution[a] is solution[g] is solution[b]
+        assert solution[b] is not solution[c]
+
+        # Constraint degradation can discover new aliases after the first query.
+        x, y = TypeVariable(name="x"), TypeVariable(name="y")
+        solver._degrade_constraint_set({Subtype(x, y), Subtype(y, x)})
+        representative = x if y in solver._equivalence else y
+        solution = {representative: Int8()}
+        solver.determine({}, [], {}, solution)
+        assert solution[x] is solution[y]
+
     def test_signed_and_unsigned_uses_meet_at_the_plain_integer(self):
         # a value compared both as signed and as unsigned is an integer of that width, not a contradiction
         proj = angr.load_shellcode(b"\x90\x90", "AMD64")
@@ -239,6 +267,18 @@ class TestTypehoon(unittest.TestCase):
 
         sol = typehoon.solution[p]
         assert isinstance(sol, Pointer32) and isinstance(sol.basetype, Struct), sol
+
+    def test_pointer_whose_pointee_equals_a_type_constant_stays_a_pointer(self):
+        # *p < 0.5: the equivalence replaces p.load with float64, and p must still be dereferenced afterwards
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        p = TypeVariable(name="p")
+        pointee = DerivedTypeVariable(p, None, labels=[Load(), HasField(64, 0)])
+        type_constraints = {func_f: {Equivalence(pointee, Float64()), Subtype(Float64(), pointee), Subtype(p, Int64())}}
+        typehoon = proj.analyses.Typehoon(type_constraints, func_f, var_mapping={None: {p}})
+
+        sol = typehoon.solution[p]
+        assert isinstance(sol, Pointer64) and isinstance(sol.basetype, Float64), sol
 
     def test_narrow_integer_plus_constant_is_not_a_pointer_offset(self):
         # node->len + 1 with a 16-bit len, stored where pointers are also stored (a Rust enum returned in rax, issue
@@ -469,6 +509,26 @@ class TestTypehoon(unittest.TestCase):
         sol = typehoon.solution[buf]
         assert isinstance(sol, Array) and isinstance(sol.element, Int8) and sol.count == 1036, sol
 
+    def test_buffer_seen_as_dwords_and_qwords_keeps_its_array(self):
+        # a 160-byte stack buffer is written through a uint32 pointer and passed as a sint64 pointer
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func_f = TypeVariable(name="F")
+        buf, p1, p2 = TypeVariable(name="tv_buf"), TypeVariable(name="tv_p1"), TypeVariable(name="tv_p2")
+        type_constraints = {
+            func_f: {
+                Subtype(buf, DerivedTypeVariable(p1, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(buf, DerivedTypeVariable(p2, None, labels=[Load(), HasField(MAX_POINTSTO_BITS, 0)])),
+                Subtype(p1, Pointer64(UInt32())),
+                Subtype(p2, Pointer64(SInt64())),
+            }
+        }
+        typehoon = proj.analyses.Typehoon(
+            type_constraints, func_f, var_mapping={None: {buf}}, stackvar_max_sizes={buf: 160}
+        )
+
+        sol = typehoon.solution[buf]
+        assert isinstance(sol, Array) and sol.element.size == 8 and sol.count == 20, sol
+
     def test_whole_object_takes_the_layout_of_its_pointer(self):
         # int len; char buf[64]; on the stack: the object is the entire pointee of p, and p + 4 is passed as a char *.
         # the char at offset 4 of the pointee types the object as a char array of its slot size
@@ -521,6 +581,31 @@ class TestTypehoon(unittest.TestCase):
 
         sol = typehoon.solution[ptr]
         assert isinstance(sol, Pointer64) and isinstance(sol.basetype, SInt8), sol
+
+    def test_stack_variable_without_type_variable_takes_the_type_of_its_offset(self):
+        # two versions of one stack variable, and only one of them has a type variable. Both take the type of the
+        # stack offset, so the declaration and the uses of the variable agree.
+        proj = angr.load_shellcode(b"\x90\x90", "AMD64")
+        func = proj.kb.functions.function(addr=0, name="f", create=True)
+        assert func is not None
+        manager = proj.kb.variables[func.addr]
+        typed = SimStackVariable(-0x34, 44, ident="is_0", region=func.addr)
+        untyped = SimStackVariable(-0x34, 40, ident="is_1", region=func.addr)
+        # a variable that is only an address does not have a version with a type variable
+        address = SimStackVariable(-0x60, 1, ident="is_2", region=func.addr)
+        for var in (typed, untyped, address):
+            manager.add_variable("stack", var.offset, var)
+        func_f = TypeVariable(name="F")
+        tv_typed, tv_slot, tv_addr = (TypeVariable(name=n) for n in ("tv_typed", "tv_slot", "tv_addr"))
+        type_constraints = {func_f: {Subtype(tv_slot, Float64()), Subtype(tv_addr, Float64())}}
+        var_mapping = {typed: {tv_typed}}
+        slots = {-0x34: tv_slot, -0x60: tv_addr}
+        typehoon = proj.analyses.Typehoon(type_constraints, func_f, var_mapping=var_mapping, stack_offset_tvs=slots)
+        typehoon.update_variable_types(func.addr, var_mapping, slots)
+
+        assert isinstance(manager.get_variable_type(typed), SimTypeDouble)
+        assert isinstance(manager.get_variable_type(untyped), SimTypeDouble)
+        assert address not in manager.variable_to_types
 
     def test_field_survives_equivalence_with_a_plain_type_variable(self):
         # ptr.load.<8 bits>@72 == byte: whichever of the two names sorts first becomes the representative of the
@@ -1143,6 +1228,29 @@ class TestTypeTranslator(unittest.TestCase):
         assert not has_nonexistent_ref
         assert isinstance(restored, SimStruct)
         assert restored.offsets == {"field_0": 0, "field_1": 1, "field_2": 2}
+
+    def test_specialize_shared_and_recursive_pointers(self):
+        typehoon = Typehoon.__new__(Typehoon)
+        typehoon._must_struct = None
+        typehoon._var_mapping = None
+        shared = Pointer64(Pointer64(Struct(fields={0: Int32(), 4: Int32()})))
+        recursive = Pointer64(None)
+        recursive.basetype = recursive
+        a, b, c = (TypeVariable(name=name) for name in "abc")
+        typehoon.solution = {a: shared, b: shared, c: recursive}
+        typehoon._specialize()
+        for tv in (a, b):
+            assert typehoon.solution[tv] == Pointer64(Pointer64(Array(Int32(), count=2)))
+        assert typehoon.solution[c] is recursive
+
+    def test_compare_struct_identity_before_layout(self):
+        first = Struct(fields={0: Int32()})
+        second = Struct(fields={0: Int32()})
+        assert first != second
+        assert first._cached_hash is None
+        assert second._cached_hash is None
+        assert first == Struct(fields={0: Int32()}, idx=first.idx)
+        assert first != Struct(fields={0: Int8()}, idx=first.idx)
 
     def test_zero_sized_homogeneous_struct_is_not_specialized(self):
         typehoon = Typehoon.__new__(Typehoon)

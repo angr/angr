@@ -60,6 +60,9 @@ class ArmElfFastResolver(IndirectJumpResolver):
         except KeyError:
             return False, []
 
+        if not self._is_target_valid(cfg, target_addr):
+            return False, []
+
         return True, [target_addr]
 
     def _resolve_put(self, stmt, block, source, cfg, blade):
@@ -105,6 +108,9 @@ class ArmElfFastResolver(IndirectJumpResolver):
             if cfg.tag == "CFGFast":
                 cfg._seg_list.occupy(load_addr, load_size, "pointer-array")
         except KeyError:
+            return False, []
+
+        if not self._is_target_valid(cfg, target_addr):
             return False, []
 
         return True, [target_addr]

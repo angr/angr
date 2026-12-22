@@ -30,5 +30,5 @@ class time(angr.SimProcedure):
             else:
                 self.state.add_constraints(result.SGE(0))
             self.last_time = result
-        self.state.memory.store(pointer, result, condition=(pointer != 0))
+        self.state.memory.store(pointer, result, endness=self.arch.memory_endness, condition=(pointer != 0))
         return result

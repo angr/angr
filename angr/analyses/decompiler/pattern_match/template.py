@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from enum import IntEnum
 
+from angr.ailment.expression import BinaryOpKind, UnaryOpKind
 from angr.analyses.decompiler.known_patterns import dsl
 
 from .tokenizer import _OP_CLASSES
@@ -136,9 +137,9 @@ def _expr_shape(node: dsl.PatternExpr, depth: int) -> str | None:
     if isinstance(node, dsl.PConst):
         return "C"
     if isinstance(node, dsl.PBinOp):
-        return None if not isinstance(node.op, str) else _join(node.op, node.operands, d)
+        return None if isinstance(node.op, frozenset) else _join(node.op.name, node.operands, d)
     if isinstance(node, dsl.PUnaryOp):
-        return None if not isinstance(node.op, str) else _join(node.op, (node.operand,), d)
+        return None if isinstance(node.op, frozenset) else _join(node.op.name, (node.operand,), d)
     if isinstance(node, dsl.PLoad):
         return None if node.size is None else _join(f"Ld{node.size}", (node.addr,), d)
     if isinstance(node, dsl.PConv):
@@ -204,8 +205,9 @@ def _fit_children(head_ok: bool, operands: tuple[dsl.PatternExpr, ...], children
     return fit
 
 
-def _op_fit(op: str | frozenset[str], head: str) -> Fit:
-    ops = {op} if isinstance(op, str) else op
+def _op_fit(op: UnaryOpKind | BinaryOpKind | frozenset[UnaryOpKind] | frozenset[BinaryOpKind], head: str) -> Fit:
+    # the token stream spells an operator by its name
+    ops = {o.name for o in (op if isinstance(op, frozenset) else (op,))}
     if head in ops:
         return Fit.EXACT
     head_class = _OP_CLASSES.get(head)

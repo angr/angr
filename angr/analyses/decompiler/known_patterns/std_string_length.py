@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL, LIBSTDCXX, size_t_typename
 from .dsl import PBinOp, PConst, PLoad, PVVar
 from .gating import corroborated_by
@@ -41,7 +43,7 @@ STRING_WITNESSED = corroborated_by("std::string::capacity", "std::string::~strin
 
 
 def _string_field(cap: str, off: int, size: int) -> PLoad:
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=size)
 
 
@@ -67,7 +69,7 @@ def _build_string_empty(ctx: PatternContext) -> KnownPattern:
         name="std_string_empty",
         display_name="std::string::empty",
         call_name="std::string::empty",
-        pattern=PBinOp("CmpEQ", (_string_field("s", string_size_offset(ctx), ctx.word_size), PConst(0))),
+        pattern=PBinOp(BinaryOpKind.CmpEQ, (_string_field("s", string_size_offset(ctx), ctx.word_size), PConst(0))),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)),),
         returnty="int",
     )
@@ -81,7 +83,7 @@ def _build_string_index(ctx: PatternContext) -> KnownPattern:
         name="std_string_index",
         display_name="std::string::operator[]",
         call_name="std::string::operator[]",
-        pattern=PLoad(PBinOp("Add", (data, PVVar("i"))), size=1),
+        pattern=PLoad(PBinOp(BinaryOpKind.Add, (data, PVVar("i"))), size=1),
         params=(PatternParam("s", type=CppRef(STD_BASIC_STRING)), PatternParam("i")),
         returnty="char",
     )

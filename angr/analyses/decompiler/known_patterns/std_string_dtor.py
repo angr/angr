@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .context import CPP, INTEL, LIBSTDCXX
 from .dsl import (
     PBinOp,
@@ -107,15 +109,15 @@ def _build_dtor(ctx: PatternContext, sized: bool) -> KnownPattern:
     data = PDefOf(PLoad(PField("s", string_data_offset(ctx)), size=ws))
     local_buf = PField("s", string_capacity_offset(ctx))
     heap_cap = PLoad(PField("s", string_capacity_offset(ctx)), size=ws)
-    args = (data, PBinOp("Add", (heap_cap, PConst(1)))) if sized else (data,)
+    args = (data, PBinOp(BinaryOpKind.Add, (heap_cap, PConst(1)))) if sized else (data,)
     return KnownPattern(
         name="std_string_dtor" if sized else "std_string_dtor_unsized",
         display_name=_DTOR_CALL_NAME,
         call_name=_DTOR_CALL_NAME,
         pattern=_dtor_graph(
             PChoice(
-                PBinOp("CmpEQ", (data, local_buf)),
-                PBinOp("CmpNE", (data, local_buf)),
+                PBinOp(BinaryOpKind.CmpEQ, (data, local_buf)),
+                PBinOp(BinaryOpKind.CmpNE, (data, local_buf)),
             ),
             PCallStmt(PCall(OPERATOR_DELETE, args=args)),
         ),
@@ -138,15 +140,15 @@ def _build_dtor_stack(ctx: PatternContext, sized: bool) -> KnownPattern:
     data = PDefOf(PStackField("s", string_data_offset(ctx)))
     local_buf = PStackField("s", cap_off, as_address=True)
     heap_cap = PStackField("s", cap_off)
-    args = (data, PBinOp("Add", (heap_cap, PConst(1)))) if sized else (data,)
+    args = (data, PBinOp(BinaryOpKind.Add, (heap_cap, PConst(1)))) if sized else (data,)
     return KnownPattern(
         name="std_string_dtor",
         display_name=_DTOR_CALL_NAME,
         call_name=_DTOR_CALL_NAME,
         pattern=_dtor_graph(
             PChoice(
-                PBinOp("CmpEQ", (data, local_buf)),
-                PBinOp("CmpNE", (data, local_buf)),
+                PBinOp(BinaryOpKind.CmpEQ, (data, local_buf)),
+                PBinOp(BinaryOpKind.CmpNE, (data, local_buf)),
             ),
             PCallStmt(PCall(OPERATOR_DELETE, args=args)),
         ),

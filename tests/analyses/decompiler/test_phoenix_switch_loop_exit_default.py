@@ -10,7 +10,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Return
 from angr.analyses.decompiler.structuring import SAILRStructurer
 from angr.analyses.decompiler.utils import sequence_to_blocks
@@ -66,7 +66,11 @@ class TestPhoenixSwitchLoopExitDefault(unittest.TestCase):
         # entry (its "continue" case targets it) and absorbed X as the default node, dropping the head's exit;
         # and the head's edge to the loop head, now a goto-case, kept the body from forming a loop with the switch.
         head = self._cond_block(
-            0x400000, self._cmp("CmpEQ", 8, 0xFFFFFFFF), 0x400040, 0x400010, before=[self._assign(0x400000, 8, 1)]
+            0x400000,
+            self._cmp(BinaryOpKind.CmpEQ, 8, 0xFFFFFFFF),
+            0x400040,
+            0x400010,
+            before=[self._assign(0x400000, 8, 1)],
         )
         body_cmp = self._assign(0x400010, 16, 2)
         switch_head = Block(0x400010, 4, statements=[body_cmp])
@@ -83,7 +87,7 @@ class TestPhoenixSwitchLoopExitDefault(unittest.TestCase):
         switch_head.statements.append(switch_stmt)
         ret0 = self._ret(0x400030, 0)
         exit_check = self._cond_block(
-            0x400040, self._cmp("CmpNE", 24, 0), 0x400050, 0x400060, before=[self._assign(0x400040, 24, 3)]
+            0x400040, self._cmp(BinaryOpKind.CmpNE, 24, 0), 0x400050, 0x400060, before=[self._assign(0x400040, 24, 3)]
         )
         ret_err = self._ret(0x400050, 1)
         ret_val = self._ret(0x400060, 2)

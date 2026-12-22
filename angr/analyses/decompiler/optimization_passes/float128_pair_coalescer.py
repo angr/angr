@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 from angr.ailment.block import Block
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
+    FLOAT_OPS,
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -14,6 +16,7 @@ from angr.ailment.expression import (
     Load,
     StackBaseOffset,
     UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -35,7 +38,7 @@ def _match_hi(expr: Expression) -> Expression | None:
         and expr.to_bits == 64
         and expr.from_type == Convert.TYPE_INT
         and isinstance(expr.operand, BinaryOp)
-        and expr.operand.op == "Shr"
+        and expr.operand.op == BinaryOpKind.Shr
         and isinstance(expr.operand.operands[1], Const)
         and expr.operand.operands[1].value == 64
     ):
@@ -61,15 +64,15 @@ def _is_fp128_op(expr: Expression) -> bool:
     if expr.bits != 128:
         return False
     if isinstance(expr, (UnaryOp, BinaryOp)):
-        return expr.floating_point and not (isinstance(expr, BinaryOp) and expr.vector_count is not None)
+        return expr.op in FLOAT_OPS and not (isinstance(expr, BinaryOp) and expr.vector_count is not None)
     return isinstance(expr, Convert) and expr.to_type == Convert.TYPE_FP and expr.vector_count is None
 
 
 def _fp128_operands(expr: Expression) -> list[Expression]:
     """Operands of an expression that are 128-bit floating-point values."""
-    if isinstance(expr, BinaryOp) and expr.floating_point and expr.vector_count is None:
+    if isinstance(expr, BinaryOp) and expr.op in FLOAT_OPS and expr.vector_count is None:
         return [op for op in expr.operands if op.bits == 128]
-    if isinstance(expr, UnaryOp) and expr.floating_point and expr.operand.bits == 128:
+    if isinstance(expr, UnaryOp) and expr.op in FLOAT_OPS and expr.operand.bits == 128:
         return [expr.operand]
     if isinstance(expr, Convert) and expr.from_type == Convert.TYPE_FP and expr.from_bits == 128:
         return [expr.operand]
@@ -77,7 +80,7 @@ def _fp128_operands(expr: Expression) -> list[Expression]:
 
 
 def _split_offset(addr: Expression) -> tuple[Expression, int]:
-    if isinstance(addr, BinaryOp) and addr.op == "Add":
+    if isinstance(addr, BinaryOp) and addr.op == BinaryOpKind.Add:
         for base, off in (addr.operands, addr.operands[::-1]):
             if isinstance(off, Const) and isinstance(off.value, int):
                 return base, off.value
@@ -123,7 +126,7 @@ class _ConcatCollector(AILBlockViewer):
 
     def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt, block):
         for op in _fp128_operands(expr):
-            if isinstance(op, BinaryOp) and op.op == "Concat":
+            if isinstance(op, BinaryOp) and op.op == BinaryOpKind.Concat:
                 hi, lo = op.operands
                 if isinstance(hi, VirtualVariable) and isinstance(lo, VirtualVariable):
                     if hi.bits == 64 and lo.bits == 64 and hi.was_reg and lo.was_reg:
@@ -173,9 +176,9 @@ def _fp128_tags(tags: SupportsKeysAndGetItem[str, Any]) -> dict[str, Any]:
 def _is_stack_addr(addr: Expression) -> bool:
     if isinstance(addr, StackBaseOffset):
         return True
-    if isinstance(addr, UnaryOp) and addr.op == "Reference":
+    if isinstance(addr, UnaryOp) and addr.op == UnaryOpKind.Reference:
         return isinstance(addr.operand, VirtualVariable) and addr.operand.was_stack
-    if isinstance(addr, BinaryOp) and addr.op in ("Add", "Sub"):
+    if isinstance(addr, BinaryOp) and addr.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
         return any(_is_stack_addr(op) for op in addr.operands)
     return False
 
@@ -190,7 +193,7 @@ class _PairRewriter(AILBlockRewriter):
         self.changed = False
 
     def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if isinstance(expr, BinaryOp) and expr.op == "Concat" and expr.bits == 128:
+        if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat and expr.bits == 128:
             hi, lo = expr.operands
             if isinstance(hi, VirtualVariable) and isinstance(lo, VirtualVariable):
                 vvar = self._pair_vvars.get((hi.varid, lo.varid))
@@ -209,7 +212,7 @@ class _PairRewriter(AILBlockRewriter):
     def _fold_const_operands(self, expr: Expression) -> Expression | None:
         new_expr = expr
         for op in _fp128_operands(expr):
-            if not (isinstance(op, BinaryOp) and op.op == "Concat"):
+            if not (isinstance(op, BinaryOp) and op.op == BinaryOpKind.Concat):
                 continue
             hi, lo = op.operands
             if not (isinstance(hi, Const) and isinstance(lo, Const)):
@@ -586,7 +589,11 @@ class _AddressUseFinder(AILBlockViewer):
         self.value_uses = 0
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.varid == self._varid:
+        if (
+            expr.op == UnaryOpKind.Reference
+            and isinstance(expr.operand, VirtualVariable)
+            and expr.operand.varid == self._varid
+        ):
             self.address_uses += 1
             return None
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)

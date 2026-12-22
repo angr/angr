@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .dsl import PBinOp, PChoice, PConst, PLoad, PVVar
 from .pattern import KnownPattern, PatternParam
 from .templates import make_template
@@ -189,16 +191,16 @@ def make_ntstatus_severity_template(macro: str, severity: int):
             call_name=macro,
             pattern=PChoice(
                 PBinOp(
-                    "CmpEQ",
+                    BinaryOpKind.CmpEQ,
                     (
-                        PBinOp("And", (PVVar("s"), PConst(NTSTATUS_SEVERITY_MASK))),
+                        PBinOp(BinaryOpKind.And, (PVVar("s"), PConst(NTSTATUS_SEVERITY_MASK))),
                         PConst(severity << 30),
                     ),
                 ),
                 PBinOp(
-                    "CmpEQ",
+                    BinaryOpKind.CmpEQ,
                     (
-                        PBinOp(frozenset({"Shr", "Sar"}), (PVVar("s"), PConst(30))),
+                        PBinOp(frozenset({BinaryOpKind.Shr, BinaryOpKind.Sar}), (PVVar("s"), PConst(30))),
                         PConst(severity),
                     ),
                 ),

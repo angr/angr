@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.ailment import Block, Statement
+from angr.ailment import Block, Statement, UnaryOpKind
 from angr.ailment.expression import Call, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.analyses.decompiler.mixins import SRDAMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -65,7 +65,7 @@ class ComboRegisterRewriter(OptimizationPass, SRDAMixin):
 
         def handle_UnaryOp(_expr_idx: int, expr: UnaryOp, _stmt_idx: int, _stmt: Statement, _block: Block | None):
             if (
-                expr.op == "Reference"
+                expr.op == UnaryOpKind.Reference
                 and isinstance(expr.operand, VirtualVariable)
                 and expr.operand.was_reg
                 and expr.operand.reg_offset in first_offset_to_vvar

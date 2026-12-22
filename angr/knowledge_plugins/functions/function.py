@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+import weakref
+from bisect import bisect_right
 from collections import UserDict, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
@@ -22,7 +24,13 @@ from angr import claripy
 from angr.calling_conventions import DEFAULT_CC, SimCC, default_cc_for_project
 from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode, SyscallNode
 from angr.enums import Flavors
-from angr.errors import AngrValueError, SimEngineError, SimMemoryError
+from angr.errors import (
+    AngrMetaOnlyFunctionError,
+    AngrReadOnlyFunctionError,
+    AngrValueError,
+    SimEngineError,
+    SimMemoryError,
+)
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.xrefs.xref import XRef
 from angr.procedures import SIM_LIBRARIES
@@ -42,7 +50,7 @@ from angr.rustylib.function_graph import (  # pylint:disable=import-error,no-nam
     SiteKind,
 )
 from angr.serializable import Serializable
-from angr.sim_type import SimTypeFunction, parse_defns
+from angr.sim_type import SimTypeFunction, cpp_decl_specifies_arguments_only, parse_defns
 from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr
@@ -105,16 +113,30 @@ def _node_key(node: CodeNode) -> tuple[NodeKind, int, int, bool]:
 
 _UNSET = object()
 
+# Slots that were public attributes before they became properties
+_PICKLED_AS_PUBLIC = ("binary_name", "is_default_name", "normalized", "ran_cca", "sp_delta")
+
 
 def _node_delta(node: CodeNode) -> int:
     return node.delta if isinstance(node, BlockNode) else 0
 
 
 def dirty_func(func):
+    """
+    Decorate a method of Function that modifies the function.
+    """
+
     @wraps(func)
     def wrapper(self, *args, **kwargs):
-        self._dirty = True
-        return func(self, *args, **kwargs)
+        if self.read_only:
+            self._check_writable()
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            # We must mark the function dirty after the modification
+            self._dirty = True
+            if self.evicted:
+                self.mark_dirty()
 
     return wrapper
 
@@ -146,7 +168,33 @@ class FunctionInfo(UserDict):
 
     def __init__(self, func: Function):
         super().__init__()
-        self._func = func
+        self._func_ref: weakref.ref[Function] | None = weakref.ref(func)
+
+    @property
+    def _func(self) -> Function | None:
+        return None if self._func_ref is None else self._func_ref()
+
+    @_func.setter
+    def _func(self, func: Function) -> None:
+        self._func_ref = weakref.ref(func)
+
+    def _check_writable(self) -> None:
+        func = self._func
+        if func is not None:
+            func._check_writable()
+
+    def _mark_dirty(self) -> None:
+        func = self._func
+        if func is not None:
+            func.mark_dirty()
+
+    def __getstate__(self):
+        return {"data": self.data}
+
+    def __setstate__(self, state):
+        # The owner function sets itself as the owner when it is unpickled.
+        self.data = state["data"]
+        self._func_ref = None
 
     def __setitem__(self, key, value):
         if not isinstance(value, (str, int, float, bool, list, dict)):
@@ -155,12 +203,14 @@ class FunctionInfo(UserDict):
             )
         if not isinstance(key, str):
             raise TypeError("FunctionInfo only supports str keys.")
-        self._func._dirty = True
+        self._check_writable()
         super().__setitem__(key, value)
+        self._mark_dirty()
 
     def __delitem__(self, key):
-        self._func._dirty = True
+        self._check_writable()
         super().__delitem__(key)
+        self._mark_dirty()
 
     def copy(self, owner: Function) -> FunctionInfo:  # type: ignore[reportIncompatibleMethodOverride]
         new_info = FunctionInfo(owner)
@@ -181,49 +231,57 @@ class Function(Serializable):
     """
     A representation of a function and various information about it.
 
-    :ivar meta_only:            Whether this function only contains meta-information and in read-only mode.
+    :ivar meta_only:            Whether this function only contains meta-information and in read-only mode. A
+                                meta-only function does not have a graph. Reading its blocks, edges, endpoints, call
+                                sites, size, or cyclomatic complexity raises AngrMetaOnlyFunctionError.
+    :ivar read_only:            Whether this function is a read-only copy of a function in the FunctionManager.
+                                Modifying a read-only function raises AngrReadOnlyFunctionError.
     :ivar _dirty:                Whether this function has been modified since last serialization.
-    :ivar evicted:              Whether this function has been evicted from FunctionManager to external storage.
+    :ivar evicted:              Whether the FunctionManager has spilled this function to external storage and no
+                                longer keeps the function in the cache. The FunctionManager puts an evicted function
+                                back into the cache when the function is looked up or modified.
     """
 
     __slots__ = (
         "__weakref__",
         "_argument_registers",
         "_argument_stack_variables",
+        "_binary_name",
         "_block_addrs_cache",
+        "_block_ranges",
         "_calling_convention",
         "_cyclomatic_complexity",
         "_dirty",
         "_from_signature",
+        "_function_graph",
         "_function_manager",
-        "_graph",
         "_info",
         "_is_alignment",
+        "_is_default_name",
         "_is_plt",
         "_is_simprocedure",
         "_is_syscall",
         "_local_transition_graph",
         "_name",
         "_node_objs",
+        "_normalized",
         "_project",
         "_prototype_libname",
         "_prototype_ref_warned",
         "_prototype_sources",
         "_prototypes",
         "_prototypes_resolved",
+        "_ran_cca",
         "_returning",
+        "_sp_delta",
         "_transition_graph",
         "addr",
-        "binary_name",
         "bp_on_stack",
         "evicted",
-        "is_default_name",
         "meta_only",
-        "normalized",
         "previous_names",
-        "ran_cca",
+        "read_only",
         "retaddr_on_stack",
-        "sp_delta",
         "tags",
     )
 
@@ -365,14 +423,15 @@ class Function(Serializable):
         Initialize every slot to its default. Shared by __init__ and FunctionParser, which fills in the stored values
         afterwards instead of letting __init__ derive them from the project.
         """
-        self._graph = graph
+        self._function_graph = graph
         # the networkx view of the store, created on-demand
         self._transition_graph: TransitionGraph | None = None
         # CodeNode objects, created on demand
         self._node_objs: dict[int, CodeNode] = {}
         self._block_addrs_cache: set[int] | None = None
+        self._block_ranges: tuple[list[tuple[int, int, int, int]], list[int]] | None = None
         self._local_transition_graph = None
-        self.normalized = False
+        self._normalized = False
 
         self.addr = addr
         self._function_manager = function_manager
@@ -381,15 +440,15 @@ class Function(Serializable):
         self._is_plt = False
         self._is_alignment = alignment
         self._name = ""
-        self.is_default_name = False
+        self._is_default_name = False
         self.previous_names = []
         self._from_signature: str | None = None
-        self.binary_name = None
+        self._binary_name: str | None = None
 
         # These properties are set by VariableManager
         self.bp_on_stack = False
         self.retaddr_on_stack = False
-        self.sp_delta = 0
+        self._sp_delta = 0
         # Calling convention
         self._calling_convention = calling_convention
         # Function prototypes, keyed by decompilation flavor. The default-flavor entry always exists; other
@@ -417,10 +476,105 @@ class Function(Serializable):
 
         self._project: Project | None = None  # will be initialized upon the first access to self.project
 
-        self.ran_cca = False  # this is set by CompleteCallingConventions to avoid reprocessing failed functions
+        # this is set by CompleteCallingConventions to avoid reprocessing failed functions
+        self._ran_cca = False
         self._dirty: bool = True
         self.meta_only: bool = False
+        self.read_only: bool = False
         self.evicted: bool = False
+
+    @property
+    def _graph(self) -> FunctionGraph:
+        if self.meta_only:
+            raise self._meta_only_error()
+        return self._function_graph
+
+    @_graph.setter
+    def _graph(self, graph: FunctionGraph) -> None:
+        if self.meta_only:
+            raise self._meta_only_error()
+        self._function_graph = graph
+
+    def _check_writable(self) -> None:
+        """
+        Raise AngrReadOnlyFunctionError if this function is read-only.
+        """
+        if self.read_only:
+            raise AngrReadOnlyFunctionError(
+                f"Function {self._name} ({self.addr:#x}) is read-only. Get it with "
+                f"kb.functions.get_by_addr({self.addr:#x}) to modify it."
+            )
+
+    @property
+    def normalized(self) -> bool:
+        return self._normalized
+
+    @normalized.setter
+    def normalized(self, v: bool) -> None:
+        if v == self._normalized:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._normalized = v
+        self.mark_dirty()
+
+    @property
+    def is_default_name(self) -> bool:
+        return self._is_default_name
+
+    @is_default_name.setter
+    def is_default_name(self, v: bool) -> None:
+        if v == self._is_default_name:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._is_default_name = v
+        self.mark_dirty()
+
+    @property
+    def binary_name(self) -> str | None:
+        return self._binary_name
+
+    @binary_name.setter
+    def binary_name(self, v: str | None) -> None:
+        if v == self._binary_name:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._binary_name = v
+        self.mark_dirty()
+
+    @property
+    def ran_cca(self) -> bool:
+        return self._ran_cca
+
+    @ran_cca.setter
+    def ran_cca(self, v: bool) -> None:
+        if v == self._ran_cca:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._ran_cca = v
+        self.mark_dirty()
+
+    @property
+    def sp_delta(self) -> int:
+        return self._sp_delta
+
+    @sp_delta.setter
+    def sp_delta(self, v: int) -> None:
+        if v == self._sp_delta:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._sp_delta = v
+        self.mark_dirty()
+
+    def _meta_only_error(self) -> AngrMetaOnlyFunctionError:
+        return AngrMetaOnlyFunctionError(
+            f"Function {self._name} ({self.addr:#x}) was loaded with meta_only=True and has no graph. Load it with "
+            f"kb.functions.get_by_addr({self.addr:#x}) to access its blocks, edges, endpoints or call sites."
+        )
 
     @property
     def name(self):
@@ -428,13 +582,15 @@ class Function(Serializable):
 
     @name.setter
     def name(self, v):
+        if self.read_only:
+            self._check_writable()
         if v == self._name:
             return
         if self._name not in self.previous_names:
             self.previous_names.append(self._name)
         if self._function_manager is not None:
             self._function_manager.function_name_changed(self.addr, self._name, v)
-            self._function_manager._kb.labels[self.addr] = v
+            self._function_manager.kb.labels[self.addr] = v
         self._name = v
         self.mark_dirty()
 
@@ -444,6 +600,8 @@ class Function(Serializable):
 
     @from_signature.setter
     def from_signature(self, v: str | None):
+        if self.read_only:
+            self._check_writable()
         if self._from_signature == v:
             return
         self._from_signature = v
@@ -457,7 +615,7 @@ class Function(Serializable):
     def project(self) -> Project | None:
         if self._project is None and self._function_manager is not None:
             # try to set it from function manager
-            self._project = self._function_manager._kb._project
+            self._project = self._function_manager.kb.project
         return self._project
 
     @property
@@ -466,6 +624,8 @@ class Function(Serializable):
 
     @returning.setter
     def returning(self, v):
+        if self.read_only:
+            self._check_writable()
         if self._returning == v:
             return
         self._returning = v
@@ -576,6 +736,8 @@ class Function(Serializable):
 
     def set_prototype_source(self, flavor: str | None, source: PrototypeSource) -> None:
         """Set the source of a flavor's prototype; a flavor without an entry gets one that falls back to C's."""
+        if self.read_only:
+            self._check_writable()
         key = _flavor_key(flavor)
         if key not in self._prototypes:
             c_proto = self._prototypes[Flavors.DEFAULT_FLAVOR]
@@ -635,6 +797,8 @@ class Function(Serializable):
 
     @prototype_libname.setter
     def prototype_libname(self, libname: str | None):
+        if self.read_only:
+            self._check_writable()
         if self._prototype_libname == libname:
             return
         self._prototype_libname = libname
@@ -669,18 +833,37 @@ class Function(Serializable):
             and self.get_prototype_source(flavor) > PrototypeSource.CCA_DECOMPILER
         )
 
+    def is_prototype_args_groundtruth_for(self, flavor: str | None) -> bool:
+        """
+        Check if the argument types of the prototype may be fed back into type inference as ground truth. They may if
+        the whole prototype is ground truth, or if the prototype is a guess only in its return type: the demangled
+        Itanium name of a function that is neither a member nor a template states its arguments but not its return
+        type, and CallingConventionAnalysis guesses only the return type of such a function.
+
+        :param flavor: The decompilation flavor of the prototype.
+        """
+        if self.is_prototype_groundtruth_for(flavor):
+            return True
+        if self.get_prototype(flavor) is None or self.is_plt or self.is_simprocedure or self.is_syscall:
+            return False
+        name = self.demangled_name
+        return name != self.name and cpp_decl_specifies_arguments_only(name)
+
     def is_prototype_refinable_for(self, flavor: str | None) -> bool:
         """
         Check if the decompiler may refine the prototype of this function with the type evidence from its call sites.
 
         Only functions in the main binary are refinable. PLT stubs, SimProcedures, and syscalls are not refinable. A
-        prototype that comes from a library definition, a signature match, or the user is not refinable either.
+        prototype that comes from a library definition, a signature match, or the user is not refinable either, and
+        neither is a prototype with arguments from the demangled name of the function.
 
         :param flavor: The decompilation flavor of the prototype.
         """
         if self.is_plt or self.is_simprocedure or self.is_syscall:
             return False
         if self.get_prototype_source(flavor) >= PrototypeSource.SIMPROC:
+            return False
+        if self.is_prototype_args_groundtruth_for(flavor):
             return False
         project = self.project
         if project is not None:
@@ -720,6 +903,8 @@ class Function(Serializable):
 
     @is_plt.setter
     def is_plt(self, v: bool):
+        if self.read_only:
+            self._check_writable()
         if self._is_plt == v:
             return
         self._is_plt = v
@@ -731,6 +916,8 @@ class Function(Serializable):
 
     @is_simprocedure.setter
     def is_simprocedure(self, v: bool):
+        if self.read_only:
+            self._check_writable()
         if self._is_simprocedure == v:
             return
         self._is_simprocedure = v
@@ -742,6 +929,8 @@ class Function(Serializable):
 
     @is_syscall.setter
     def is_syscall(self, v: bool):
+        if self.read_only:
+            self._check_writable()
         if self._is_syscall == v:
             return
         self._is_syscall = v
@@ -753,6 +942,8 @@ class Function(Serializable):
 
     @is_alignment.setter
     def is_alignment(self, v: bool):
+        if self.read_only:
+            self._check_writable()
         if self._is_alignment == v:
             return
         self._is_alignment = v
@@ -834,6 +1025,39 @@ class Function(Serializable):
     def _predecessors_of(self, node: CodeNode) -> list[CodeNode]:
         return self._node_objs_of(self._graph.predecessors(self._node_index(node)))
 
+    def first_non_block_successor(self, node: CodeNode) -> CodeNode | None:
+        """First function, hook or syscall successor in transition graph order."""
+        if not isinstance(self.addr, int):
+            return next(
+                (s for s in self.transition_graph.successors(node) if isinstance(s, (FuncNode, HookNode))), None
+            )
+        idx = self._find_node(node)
+        if idx is None or not self._graph.contains_node(idx):
+            return None
+        target = self._graph.first_non_block_successor(idx)
+        return self._node_obj(target) if target is not None else None
+
+    def local_successors(self, node: CodeNode) -> list[tuple[CodeNode, str]]:
+        """Successors and edge kinds in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return [(dst, data["type"]) for _, dst, data in self.graph.out_edges(node, data=True)]
+        idx = self._find_node(node)
+        if idx is None:
+            return []
+        return [(self._node_obj(dst), _EDGE_KIND_NAMES[kind]) for dst, kind in self._graph.local_successors(idx)]
+
+    def local_predecessors(self, node: CodeNode) -> list[CodeNode]:
+        """Predecessors in the local graph, in traversal order."""
+        if not isinstance(self.addr, int):
+            return list(self.graph.predecessors(node))
+        idx = self._find_node(node)
+        return [] if idx is None else self._node_objs_of(self._graph.local_predecessors(idx))
+
+    def local_rpo_dependencies(self, targets: set[int]) -> Iterator[tuple[CodeNode, list[CodeNode]]]:
+        """Nodes and their earlier predecessors needed for one reverse-postorder pass to the target addresses."""
+        for idx, preds in self._graph.local_rpo_dependencies(list(targets)):
+            yield self._node_obj(idx), self._node_objs_of(preds)
+
     def transition_out_edges(self, node: CodeNode) -> list[tuple[CodeNode, Mapping[str, Any]]]:
         """
         (successor, edge data) pairs of a node, in the order of ``transition_graph.out_edges(node, data=True)``,
@@ -866,6 +1090,8 @@ class Function(Serializable):
         return idx is not None and self._graph.contains_node(idx)
 
     def set_edge_outside(self, src: CodeNode, dst: CodeNode, outside: bool) -> None:
+        if self.read_only:
+            self._check_writable()
         s, d = self._find_node(src), self._find_node(dst)
         if s is None or d is None or not self._graph.has_edge(s, d):
             raise networkx.NetworkXError(f"The edge {src}-{dst} is not in the graph.")
@@ -889,6 +1115,8 @@ class Function(Serializable):
         """
         Add a node to the transition graph without registering it as a local block.
         """
+        if self.read_only:
+            self._check_writable()
         self._graph_node(node)
         self.mark_dirty()
         self._local_transition_graph = None
@@ -906,6 +1134,8 @@ class Function(Serializable):
         """
         Add or update an edge of the transition graph.
         """
+        if self.read_only:
+            self._check_writable()
         present = 0
         kind = EdgeKind.TRANSITION
         data = {}
@@ -932,6 +1162,8 @@ class Function(Serializable):
         """
         Remove a node and its edges from the transition graph.
         """
+        if self.read_only:
+            self._check_writable()
         idx = self._find_node(node)
         if idx is None or not self._graph.remove_node(idx):
             raise networkx.NetworkXError(f"The node {node} is not in the graph.")
@@ -941,6 +1173,8 @@ class Function(Serializable):
         self._local_transition_graph = None
 
     def set_edge_confirmed(self, src: CodeNode, dst: CodeNode, confirmed: bool) -> None:
+        if self.read_only:
+            self._check_writable()
         s, d = self._find_node(src), self._find_node(dst)
         if s is None or d is None or not self._graph.has_edge(s, d):
             raise networkx.NetworkXError(f"The edge {src}-{dst} is not in the graph.")
@@ -980,7 +1214,10 @@ class Function(Serializable):
         :return: angr.lifter.Block instances.
         """
 
-        for block_addr, idx in self._graph.local_items():
+        yield from self._lift_local_blocks(self._graph.local_items())
+
+    def _lift_local_blocks(self, items: Iterable[tuple[int, int]]):
+        for block_addr, idx in items:
             node = self._node_objs.get(idx)
             # bytestr is only set for user-supplied bytes
             bytestr = node._bytestr if isinstance(node, BlockNode) else None
@@ -1022,9 +1259,7 @@ class Function(Serializable):
         """
         assert self._function_manager is not None
         for block in self.blocks:
-            yield from self._function_manager._kb.xrefs.get_xrefs_by_ins_addr_region(
-                block.addr, block.addr + block.size
-            )
+            yield from self._function_manager.kb.xrefs.get_xrefs_by_ins_addr_region(block.addr, block.addr + block.size)
 
     @property
     def block_addrs(self):
@@ -1091,8 +1326,8 @@ class Function(Serializable):
     def has_unresolved_jumps(self):
         assert self._function_manager is not None
         for addr in self.block_addrs:
-            if addr in self._function_manager._kb.unresolved_indirect_jumps:
-                b = self._function_manager._kb._project.factory.block(addr)
+            if addr in self._function_manager.kb.unresolved_indirect_jumps:
+                b = self._function_manager.kb.project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Boring":
                     return True
         return False
@@ -1101,8 +1336,8 @@ class Function(Serializable):
     def has_unresolved_calls(self):
         assert self._function_manager is not None
         for addr in self.block_addrs:
-            if addr in self._function_manager._kb.unresolved_indirect_jumps:
-                b = self._function_manager._kb._project.factory.block(addr)
+            if addr in self._function_manager.kb.unresolved_indirect_jumps:
+                b = self._function_manager.kb.project.factory.block(addr)
                 if b.vex.jumpkind == "Ijk_Call":
                     return True
         return False
@@ -1148,7 +1383,7 @@ class Function(Serializable):
         """
 
         assert self._function_manager is not None
-        cfg = self._function_manager._kb.cfgs.get_most_accurate()
+        cfg = self._function_manager.kb.cfgs.get_most_accurate()
         if cfg is None:
             return
 
@@ -1277,6 +1512,19 @@ class Function(Serializable):
         return False
 
     def __str__(self):
+        if self.meta_only:
+            summary = (
+                f"Function {self.name} [{self.addr:#x}] (meta-only)\n"
+                f"  Syscall: {self.is_syscall}\n"
+                f"  SP difference: {self.sp_delta}\n"
+                f"  Returning: {'Unknown' if self.returning is None else self.returning}\n"
+                f"  Alignment: {self.is_alignment}\n"
+                f"  Arguments: reg: {self._argument_registers}, stack: {self._argument_stack_variables}\n"
+                f"  Calling convention: {self.calling_convention}"
+            )
+            if (prototype := self.prototype) is not None:
+                summary += f"\n  Prototype: {prototype.c_repr(self.name, name_parens=False)}"
+            return summary
         summary = (
             f"Function {self.name} [{self.addr:#x}]\n"
             f"  Syscall: {self.is_syscall}\n"
@@ -1299,6 +1547,15 @@ class Function(Serializable):
         return f"<Function {self.name} ({hex(self.addr) if isinstance(self.addr, int) else self.addr})>"
 
     def __setstate__(self, state):
+        self._block_ranges = None
+        # A pickled function always has its graph and is not a read-only copy
+        self.meta_only = False
+        state.pop("meta_only", None)
+        self.read_only = False
+        state.pop("read_only", None)
+        for name in _PICKLED_AS_PUBLIC:
+            if name in state:
+                state[f"_{name}"] = state.pop(name)
         if "_prototype" in state:
             # pickled before prototypes became per-flavor
             state["_prototypes"] = {Flavors.DEFAULT_FLAVOR: state.pop("_prototype")}
@@ -1308,9 +1565,10 @@ class Function(Serializable):
             state.pop("_prototype_resolved", None)
         if "_graph" not in state:
             self._set_legacy_state(state)
-            return
-        for k, v in state.items():
-            setattr(self, k, v)
+        else:
+            for k, v in state.items():
+                setattr(self, k, v)
+        self._info._func = self
 
     def _set_legacy_state(self, state: dict) -> None:
         """
@@ -1367,7 +1625,18 @@ class Function(Serializable):
 
     def __getstate__(self):
         # the networkx views and node objects are caches. don't pickle them
-        d = {k: getattr(self, k) for k in self.__slots__ if k != "__weakref__"}
+        # Omit the new index slot entirely so earlier readers can still restore the function.
+        graph = self._graph
+        d = {
+            k: getattr(self, k)
+            for k in self.__slots__
+            if k not in {"__weakref__", "_block_ranges", "_function_graph", "read_only"}
+        }
+        # Earlier versions of angr expect these names without the underscore
+        for name in _PICKLED_AS_PUBLIC:
+            d[name] = d.pop(f"_{name}")
+        # earlier readers expect the graph under this key
+        d["_graph"] = graph
         d["_local_transition_graph"] = None
         d["_transition_graph"] = None
         d["_node_objs"] = {}
@@ -1443,7 +1712,7 @@ class Function(Serializable):
             l.error("Cannot generate pseudocode because the function is not associated with any angr project.")
             return None
         assert self._function_manager is not None
-        dec = self.project.analyses.Decompiler(self, cfg=self._function_manager._kb.cfgs.get_most_accurate())
+        dec = self.project.analyses.Decompiler(self, cfg=self._function_manager.kb.cfgs.get_most_accurate())
         return dec.codegen.text if dec.codegen else None
 
     @property
@@ -1451,7 +1720,13 @@ class Function(Serializable):
         return self._dirty
 
     def mark_dirty(self) -> None:
+        """
+        Record that this function was modified. We must call this method after the modification, so that the
+        FunctionManager can put an evicted function back into the cache.
+        """
         self._dirty = True
+        if self.evicted and self._function_manager is not None:
+            self._function_manager._readopt_function(self)
 
     @dirty_func
     def add_jumpout_site(self, node: CodeNode):
@@ -1500,8 +1775,8 @@ class Function(Serializable):
 
         self.is_default_name = False
         # Try to get a name from existing labels
-        if self._function_manager is not None and addr in self._function_manager._kb.labels:
-            name = self._function_manager._kb.labels[addr]
+        if self._function_manager is not None and addr in self._function_manager.kb.labels:
+            name = self._function_manager.kb.labels[addr]
 
         # try to get the name from a hook
         if name is None and self.project is not None:
@@ -1604,6 +1879,7 @@ class Function(Serializable):
         self._transition_graph = None
         self._node_objs = {}
         self._block_addrs_cache = None
+        self._block_ranges = None
         self._local_transition_graph = None
 
     @dirty_func
@@ -1771,6 +2047,8 @@ class Function(Serializable):
         Register a node with the function and return its ID. The first object that is registered
         for a fresh ID becomes the ID's canonical CodeNode object.
         """
+        if self.read_only:
+            self._check_writable()
         kind, addr, size, thumb = _node_key(node)
         idx, created, new_local, changed = self._graph.register_node(
             is_local, kind, addr, size, thumb, _node_delta(node)
@@ -1785,6 +2063,7 @@ class Function(Serializable):
         self.mark_dirty()
         self._local_transition_graph = None
         if new_local:
+            self._block_ranges = None
             if self._block_addrs_cache is not None:
                 self._block_addrs_cache.add(addr)
             if update_func_block_count:
@@ -1884,6 +2163,8 @@ class Function(Serializable):
         :return: None
         """
 
+        if self.read_only:
+            self._check_writable()
         assert self._function_manager is not None
 
         graph = self._graph
@@ -2126,6 +2407,34 @@ class Function(Serializable):
 
         return g
 
+    def _blocks_covering(self, addr: int):
+        """Lift only candidate blocks, preserving the graph's order for overlapping ranges."""
+        if type(self) is not Function or type(addr) is not int or self._graph.local_count() < 2:
+            return self.blocks
+        if self._block_ranges is None:
+            # A one-off query at the entry point usually needs only the first block.
+            if addr == self.addr:
+                return self.blocks
+            # Index the graph's bounds, not decoded instructions. The underlying bytes can change.
+            ranges = sorted(
+                (start, start + self._graph.node_size(idx), pos, idx)
+                for pos, (start, idx) in enumerate(self._graph.local_items())
+            )
+            # Even an earlier, longer block may extend past addr.
+            ends = list(itertools.accumulate((end for _, end, _, _ in ranges), max))
+            self._block_ranges = ranges, ends
+
+        ranges, ends = self._block_ranges
+        candidates = []
+        for i in range(bisect_right(ends, addr), len(ranges)):
+            start, end, pos, idx = ranges[i]
+            if start > addr:
+                break
+            if addr < end:
+                candidates.append((pos, start, idx))
+        candidates.sort()
+        return self._lift_local_blocks((start, idx) for _, start, idx in candidates)
+
     def instruction_size(self, insn_addr):
         """
         Get the size of the instruction specified by `insn_addr`.
@@ -2134,7 +2443,7 @@ class Function(Serializable):
         :return int: Size of the instruction in bytes, or None if the instruction is not found.
         """
 
-        for block in self.blocks:
+        for block in self._blocks_covering(insn_addr):
             if insn_addr in block.instruction_addrs:
                 index = block.instruction_addrs.index(insn_addr)
                 if index == len(block.instruction_addrs) - 1:
@@ -2156,8 +2465,7 @@ class Function(Serializable):
         :rtype:             int or None
         """
 
-        # TODO: Replace the linear search with binary search
-        for b in self.blocks:
+        for b in self._blocks_covering(addr):
             if b.addr <= addr < b.addr + b.size:
                 # found it
                 for i, instr_addr in enumerate(b.instruction_addrs):
@@ -2205,7 +2513,7 @@ class Function(Serializable):
         :param reg_offset:          The offset of the register to register.
         """
         assert self._function_manager is not None
-        if reg_offset in self._function_manager._arg_registers and reg_offset not in self._argument_registers:
+        if reg_offset in self._function_manager.arg_registers and reg_offset not in self._argument_registers:
             self._argument_registers.append(reg_offset)
 
     @dirty_func
@@ -2229,6 +2537,16 @@ class Function(Serializable):
     def callable(self):
         assert self.project is not None
         return self.project.factory.callable(self.addr)
+
+    @property
+    def has_cached_transition_graphs(self) -> bool:
+        return self._transition_graph is not None or self._local_transition_graph is not None
+
+    def clear_cache(self) -> None:
+        self._transition_graph = None
+        self._local_transition_graph = None
+        self._block_addrs_cache = None
+        self._block_ranges = None
 
     @dirty_func
     def normalize(self):
@@ -2256,10 +2574,8 @@ class Function(Serializable):
 
         self._graph.normalize(is_arm_arch(project.arch), branch_ins_addr)
 
-        # Clear the caches
-        self._transition_graph = None
-        self._local_transition_graph = None
-        self._block_addrs_cache = None
+        # Clear the cache
+        self.clear_cache()
 
         self.normalized = True
 
@@ -2584,8 +2900,9 @@ class Function(Serializable):
         return holes
 
     def copy(self):
+        graph = self._graph.copy()
         func = Function(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
-        func._graph = self._graph.copy()
+        func._graph = graph
         func.normalized = self.normalized
         func._project = self._project
         func.previous_names = list(self.previous_names)
@@ -2594,7 +2911,7 @@ class Function(Serializable):
         func.binary_name = self.binary_name
         func.bp_on_stack = self.bp_on_stack
         func.retaddr_on_stack = self.retaddr_on_stack
-        func.sp_delta = self.sp_delta
+        func._sp_delta = self._sp_delta
         func._calling_convention = self.calling_convention
         func._prototypes = {flavor: self._resolved_prototype(flavor) for flavor in self._prototypes}
         func._prototype_sources = dict(self._prototype_sources)
@@ -2606,6 +2923,51 @@ class Function(Serializable):
         func.tags = self.tags
         func._dirty = self._dirty
 
+        return func
+
+    def read_only_copy(self, meta_only: bool = False) -> Function:
+        """
+        Make a read-only copy of this function. The copy does not follow later changes of this function.
+
+        :param meta_only:   True to make a copy without the graph.
+        """
+        func = Function.__new__(Function)
+        func._init_slots(
+            self._function_manager,
+            self.addr,
+            FunctionGraph(self.addr) if meta_only or self.meta_only else self._function_graph.copy(),
+            self._calling_convention,
+            None,
+            self._prototype_libname,
+            PrototypeSource.NONE,
+            self._is_alignment,
+        )
+        func._normalized = self._normalized
+        func._is_syscall = self._is_syscall
+        func._is_simprocedure = self._is_simprocedure
+        func._is_plt = self._is_plt
+        func._name = self._name
+        func._is_default_name = self._is_default_name
+        func.previous_names = list(self.previous_names)
+        func._from_signature = self._from_signature
+        func._binary_name = self._binary_name
+        func.bp_on_stack = self.bp_on_stack
+        func.retaddr_on_stack = self.retaddr_on_stack
+        func._sp_delta = self._sp_delta
+        func._prototypes = dict(self._prototypes)
+        func._prototype_sources = dict(self._prototype_sources)
+        func._prototypes_resolved = set(self._prototypes_resolved)
+        func._returning = self._returning
+        func._info = self._info.copy(func)
+        func.tags = self.tags
+        func._cyclomatic_complexity = self._cyclomatic_complexity
+        func._argument_registers = list(self._argument_registers)
+        func._argument_stack_variables = list(self._argument_stack_variables)
+        func._project = self._project
+        func._ran_cca = self._ran_cca
+        func._dirty = False
+        func.meta_only = meta_only or self.meta_only
+        func.read_only = True
         return func
 
     def pp(self, **kwargs):

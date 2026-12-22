@@ -26,7 +26,7 @@ from angr.analyses import (
     VariableRecoveryFast,
 )
 from angr.analyses.complete_calling_conventions import CallingConventionAnalysisMode
-from angr.analyses.decompiler import DECOMPILATION_PRESETS
+from angr.analyses.decompiler import DECOMPILATION_PRESETS, DecompilationStage
 from angr.analyses.decompiler.clinic import Clinic
 from angr.analyses.decompiler.decompilation_options import (
     PARAM_TO_OPTION,
@@ -1574,7 +1574,10 @@ class TestDecompiler(unittest.TestCase):
         cfg = p.analyses[CFGFast].prep()(data_references=True, normalize=True)
         func = cfg.functions["main"]
 
-        binop_operators = {OpDescriptor(0x400A1D, 0, 0x400A27, "CmpGT"): "CmpLE"}
+        binop_operators = {
+            OpDescriptor(0x400A1D, 0, 0x400A27, ailment.BinaryOpKind.CmpGT, signed): ailment.BinaryOpKind.CmpLE
+            for signed in (False, True)
+        }
         return p, cfg, func, binop_operators
 
     @for_all_structuring_algos
@@ -5338,7 +5341,11 @@ class TestDecompiler(unittest.TestCase):
         for decompiler_options in decompiler_options_dict.values():
             snapshot.restore()
             d = proj.analyses[Decompiler].prep(fail_fast=True)(
-                f, cfg=cfg.model, options=decompiler_options, generate_code=False, save_unoptimized_graph=True
+                f,
+                cfg=cfg.model,
+                options=decompiler_options,
+                end_stage=DecompilationStage.REGION_SIMPLIFICATION,
+                save_unoptimized_graph=True,
             )
 
             # we should have skipped generating code
@@ -5357,6 +5364,24 @@ class TestDecompiler(unittest.TestCase):
                 1 for n in d.ail_graph.nodes if n.statements and isinstance(n.statements[-1], ailment.statement.Return)
             )
             assert unopt_rets < opt_rets
+
+    def test_end_stage(self):
+        proj, cfg, f = self._setup_ail_graph_access()
+        snapshot = KnowledgeBaseSnapshot(proj.kb, included_plugins=SNAPSHOT_PLUGINS)
+        for stage in DecompilationStage:
+            snapshot.restore()
+            d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, end_stage=stage)
+            assert d.clinic is not None and d.ail_graph is not None, stage
+            assert (d.region_identifier is not None) is (stage >= DecompilationStage.REGION_SIMPLIFICATION), stage
+            assert (d.seq_node is not None) is (stage >= DecompilationStage.STRUCTURING), stage
+            assert (d.codegen is not None) is (stage >= DecompilationStage.CODEGEN), stage
+
+        # generate_code=False is the deprecated spelling of end_stage=REGION_SIMPLIFICATION
+        snapshot.restore()
+        with self.assertWarns(DeprecationWarning):
+            d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, generate_code=False)
+        assert d.region_identifier is not None
+        assert d.seq_node is None and d.codegen is None
 
     def _setup_decompiling_cancel_sys_incorrect_memory_write_removal(self):
         bin_path = os.path.join(test_location, "x86_64", "windows", "cancel.sys")
@@ -6053,8 +6078,9 @@ class TestDecompiler(unittest.TestCase):
         d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
         assert d.codegen is not None and d.codegen.text is not None
         print_decompilation_result(d)
-        # should not crash, and should generate at least six switch-case contructs
-        assert d.codegen.text.count("switch") == 7
+        # should not crash, and should generate eight switch-case constructs. The four jumps after `rep movsd` with
+        # the index `edx & 3` are switches as well.
+        assert d.codegen.text.count("switch") == 8
 
     def test_decompiling_abnormal_switch_case_case3(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "windows", "msvcr120.dll")
@@ -6274,6 +6300,11 @@ class TestDecompiler(unittest.TestCase):
         assert re.search(r"if \(\w+ (<|>=) -180\.0f?\)", text) is not None
         assert re.search(r"if \(\w+ (<=|>) 180\.0f?\)", text) is not None
         assert re.search(r"\(v\d+ (<=|>) 180\.0f? \? ", text) is not None
+        # vldrgt only loads 360.0 when the comparison holds
+        assert (
+            re.search(r"\(v\d+ <= 180\.0f? \? v\d+ : 360\.0f?\)|\(v\d+ > 180\.0f? \? 360\.0f? : v\d+\)", text)
+            is not None
+        )
 
     def test_decompiling_msvcrt_IsExceptionObjectToBeDestroyed(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "vcruntime_test.exe")
@@ -7273,7 +7304,11 @@ class TestDecompiler(unittest.TestCase):
             if m is not None:
                 var_ids.append(m.group(1))
         assert len(var_ids) == 2, f"Expected two comparisons with [1] and 7, found {len(var_ids)}: {var_ids}"
-        assert len(set(var_ids)) == 1, f"Expected the same variable in both comparisons, found {var_ids}"
+        # cgc_receive() takes the pointer before the increment
+        m = re.search(r"v(\d+) = v(\d+) \+ 1;\s+if \(cgc_receive\(a0, v(\d+), 1, &v\d+\)\)", dec.codegen.text)
+        assert m is not None
+        assert m.group(2) == m.group(3)
+        assert m.group(1) != m.group(2)
 
     def test_decompiling_fauxware_wide_scrt_release_startup_lock(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "windows", "fauxware-wide.exe")
@@ -7393,15 +7428,21 @@ class TestDecompiler(unittest.TestCase):
         assert "sub_8003b7d()" in text
         assert "sub_8003219()" in text
         assert "field_20c" in text
+        # the basepri restore after the second loop used to be removed as a dead assignment
+        assert text.count("__set_BASEPRI(") == 6
 
         # with the raw libVEX lift, a dirty statement lands in a loop-condition comma expression; it must render
-        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression
+        # without a statement terminator. we disable LoopConditionMSERewriter to keep the comma expression, and the
+        # rewrite of system registers, whose calls would stay in the loop body
         orig_convert_vex = Clinic._convert_vex  # pylint: disable=protected-access
 
         def _raw_convert_vex(self, block):
             return self._convert_vex_fast(block) or orig_convert_vex(self, block)
 
-        with mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex):
+        with (
+            mock.patch.object(Clinic, "_convert_vex", _raw_convert_vex),
+            mock.patch("angr.analyses.decompiler.clinic.rewrite_system_register_accesses"),
+        ):
             text = _decompile(disable_opts=[LoopConditionMSERewriter])
         assert "__unsupported_jumpkind_Ijk_NoDecode(), " in text
         assert "__unsupported_jumpkind_Ijk_NoDecode();\n," not in text
@@ -7733,11 +7774,11 @@ class TestDecompiler(unittest.TestCase):
         fm.function(addr=func_addr, create=True)
         head = proj.factory.snippet(func_addr, size=0x17)
         dispatch = proj.factory.snippet(dispatch_addr, size=0x1E)
-        fm._add_node(func_addr, head)
-        fm._add_call_to(func_addr, head, 0x4028A0, retn_node=dispatch, stmt_idx=-2, ins_addr=0x4137D2)
-        fm._add_fakeret_to(func_addr, head, dispatch, confirmed=True)
+        fm.add_node(func_addr, head)
+        fm.add_call_to(func_addr, head, 0x4028A0, retn_node=dispatch, stmt_idx=-2, ins_addr=0x4137D2)
+        fm.add_fakeret_to(func_addr, head, dispatch, confirmed=True)
         for target in targets:
-            fm._add_outside_transition_to(
+            fm.add_outside_transition_to(
                 func_addr, dispatch, target, to_function_addr=target, ins_addr=0x4137EE, stmt_idx=-2
             )
         cfg.model.jump_tables[dispatch_addr] = IndirectJump(

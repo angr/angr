@@ -4,10 +4,11 @@ from collections import ChainMap
 from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING
 
-from angr.ailment import AILBlockRewriter, AILBlockViewer, UnaryOp
+from angr.ailment import AILBlockRewriter, AILBlockViewer, UnaryOp, UnaryOpKind
 from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
+    BinaryOpKind,
     Call,
     Const,
     Convert,
@@ -135,12 +136,16 @@ class GraphVVarDefs(Mapping[int, Expression]):
     something other than a phi. The defining block's Tmps are inlined; definitions that still depend on where they are
     evaluated (memory loads, calls, leftover Tmps, raw registers) are left out, so every expression returned is valid in
     any block the vvar is used in. Built on first lookup.
+
+    With `portable=False`, the definitions that depend on where they are evaluated are kept (leftover Tmps excepted).
+    Use it to reason about the value of a vvar, not to copy its definition elsewhere.
     """
 
-    __slots__ = ("_defs", "_graph", "_resolved")
+    __slots__ = ("_defs", "_graph", "_portable", "_resolved")
 
-    def __init__(self, graph: networkx.DiGraph):
+    def __init__(self, graph: networkx.DiGraph, portable: bool = True):
         self._graph = graph
+        self._portable = portable
         # varid -> (definition, Tmp definitions of its block, register offset of the vvar or None)
         self._defs: dict[int, tuple[Expression, dict[int, Expression], int | None]] | None = None
         self._resolved: dict[int, Expression | None] = {}
@@ -171,10 +176,14 @@ class GraphVVarDefs(Mapping[int, Expression]):
             src, tmps, _ = d
             inliner = _TmpInliner(tmps)
             src = inliner.walk_expression(src)
-            finder = _BlockBoundFinder()
-            finder.walk_expression(src)
-            if not inliner.unresolved and not finder.found:
-                expr = src
+            if not inliner.unresolved:
+                if self._portable:
+                    finder = _BlockBoundFinder()
+                    finder.walk_expression(src)
+                    if not finder.found:
+                        expr = src
+                else:
+                    expr = src
         self._resolved[varid] = expr
         return expr
 
@@ -340,7 +349,7 @@ def extract_partial_expr(base_expr: Expression, off: int, size: int, ail_manager
     base_mask = Const(ail_manager.next_atom(), base_mask, base_expr.bits)
     masked_base_expr = BinaryOp(
         ail_manager.next_atom(),
-        "And",
+        BinaryOpKind.And,
         [base_expr, base_mask],
         False,
         bits=base_expr.bits,
@@ -350,7 +359,7 @@ def extract_partial_expr(base_expr: Expression, off: int, size: int, ail_manager
         shift_amount = Const(ail_manager.next_atom(), off * byte_width, byte_width)
         shifted_vvar = BinaryOp(
             ail_manager.next_atom(),
-            "Shr",
+            BinaryOpKind.Shr,
             [
                 masked_base_expr,
                 shift_amount,
@@ -393,12 +402,11 @@ def is_expr_used_as_reg_base_value(stmt: Statement, expr: Expression, srda: SRDA
         return False
     if not expr.was_reg:
         return False
-    if expr.varid not in srda.phivarid_to_varids:
-        return False
-    if stmt.dst.varid not in srda.phivarid_to_varids[expr.varid]:
+    phi_sources = srda.get_phi_sources(expr.varid)
+    if phi_sources is None or stmt.dst.varid not in phi_sources:
         return False
 
-    if not (isinstance(stmt.src, BinaryOp) and stmt.src.op == "Or"):
+    if not (isinstance(stmt.src, BinaryOp) and stmt.src.op == BinaryOpKind.Or):
         return False
 
     operands = stmt.src.operands
@@ -411,7 +419,7 @@ def is_expr_used_as_reg_base_value(stmt: Statement, expr: Expression, srda: SRDA
             and op1.from_bits < op1.to_bits
         ):
             expected_mask = ((1 << op1.to_bits) - 1) ^ ((1 << op1.from_bits) - 1)
-            if isinstance(op0, BinaryOp) and op0.op == "And":
+            if isinstance(op0, BinaryOp) and op0.op == BinaryOpKind.And:
                 if (
                     isinstance(op0.operands[0], Const)
                     and op0.operands[0].value == expected_mask
@@ -478,7 +486,7 @@ def get_terminal_call(block: Block):
 def unwrap_stack_vvar_reference(expr) -> VirtualVariable | None:
     if (
         isinstance(expr, UnaryOp)
-        and expr.op == "Reference"
+        and expr.op == UnaryOpKind.Reference
         and isinstance(expr.operand, VirtualVariable)
         and expr.operand.was_stack
     ):
@@ -489,7 +497,7 @@ def unwrap_stack_vvar_reference(expr) -> VirtualVariable | None:
 def unwrap_combo_reg_vvar_reference(expr) -> VirtualVariable | None:
     if (
         isinstance(expr, UnaryOp)
-        and expr.op == "Reference"
+        and expr.op == UnaryOpKind.Reference
         and isinstance(expr.operand, VirtualVariable)
         and expr.operand.was_combo_reg
     ):
@@ -502,13 +510,13 @@ def deref_vvar_and_offset(expr) -> tuple[VirtualVariable, int] | tuple[None, Non
     If expr is a dereference of a VirtualVariable (possibly with an offset), return the VirtualVariable and offset.
     Otherwise, return (None, None).
     """
-    if isinstance(expr, UnaryOp) and expr.op == "Reference" and isinstance(expr.operand, VirtualVariable):
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference and isinstance(expr.operand, VirtualVariable):
         return expr.operand, 0
-    if isinstance(expr, BinaryOp) and expr.op == "Add":
+    if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Add:
         op0, op1 = expr.operands
         if (
             isinstance(op0, UnaryOp)
-            and op0.op == "Reference"
+            and op0.op == UnaryOpKind.Reference
             and isinstance(op0.operand, VirtualVariable)
             and isinstance(op1, Const)
         ):
@@ -533,12 +541,12 @@ def extract_vvar_and_offset(expr) -> tuple[VirtualVariable, int] | tuple[None, N
 
 
 def unwrap_stack_vvar_reference_with_offset(expr) -> tuple[VirtualVariable, int] | tuple[None, None]:
-    if isinstance(expr, UnaryOp) and expr.op == "Reference":
+    if isinstance(expr, UnaryOp) and expr.op == UnaryOpKind.Reference:
         if isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack:
             return expr.operand, 0
         if (
             isinstance(expr.operand, BinaryOp)
-            and expr.op == "Add"
+            and expr.operand.op == BinaryOpKind.Add
             and isinstance(expr.operand.operands[0], VirtualVariable)
             and expr.operand.operands[0].was_stack
             and isinstance(expr.operand.operands[1], Const)

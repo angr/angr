@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from angr.ailment.block import Block as AILBlock
-from angr.ailment.expression import BinaryOp, Expression
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Expression
 from angr.ailment.statement import Statement
 from angr.analyses.decompiler.ail_simplifier import AILBlockRewriter
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -27,15 +27,16 @@ class OuterWalker(SequenceWalker):
 
     def __init__(self, desc):
         super().__init__()
-        self.desc: dict[OpDescriptor, str] = desc
+        self.desc: dict[OpDescriptor, BinaryOpKind] = desc
 
     def _handle_Condition(self, node: ConditionNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_Condition(node, **kwargs)
@@ -43,10 +44,11 @@ class OuterWalker(SequenceWalker):
     def _handle_Loop(self, node: LoopNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_Loop(node, **kwargs)
@@ -54,16 +56,17 @@ class OuterWalker(SequenceWalker):
     def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
         for desc, new_op in self.desc.items():
             if (
-                node.condition is not None
+                isinstance(node.condition, BinaryOp)
                 and "ins_addr" in node.condition.tags
                 and node.condition.tags["ins_addr"] == desc.ins_addr
                 and node.condition.op == desc.op
+                and node.condition.signed == desc.signed
             ):
                 node.condition = self._swap_expr_op(new_op, node.condition)
         return super()._handle_ConditionalBreak(node, **kwargs)
 
     @staticmethod
-    def _swap_expr_op(new_op: str, atom: Expression) -> Expression | None:
+    def _swap_expr_op(new_op: BinaryOpKind, atom: BinaryOp) -> Expression:
         # swap
         return BinaryOp(
             atom.idx, new_op, (atom.operands[1], atom.operands[0]), atom.signed, bits=atom.bits, **atom.tags
@@ -91,17 +94,18 @@ class ExpressionReplacer(AILBlockRewriter):
 
 class OpDescriptor:
     """
-    Describes a specific operator. Serializes to JSON.
+    Describes a specific operator and its signedness. Serializes to JSON, where the operator is spelled by its name.
     """
 
-    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: str):
+    def __init__(self, block_addr: int, stmt_idx: int, ins_addr: int, op: BinaryOpKind, signed: bool = False):
         self.block_addr = block_addr
         self.stmt_idx = stmt_idx
         self.ins_addr = ins_addr
         self.op = op
+        self.signed = signed
 
     def __hash__(self):
-        return hash((OpDescriptor, self.block_addr, self.stmt_idx, self.ins_addr, self.op))
+        return hash((OpDescriptor, self.block_addr, self.stmt_idx, self.ins_addr, self.op, self.signed))
 
     def __eq__(self, other):
         return (
@@ -110,6 +114,7 @@ class OpDescriptor:
             and self.stmt_idx == other.stmt_idx
             and self.ins_addr == other.ins_addr
             and self.op == other.op
+            and self.signed == other.signed
         )
 
     #
@@ -121,7 +126,8 @@ class OpDescriptor:
             "block_addr": self.block_addr,
             "stmt_idx": self.stmt_idx,
             "ins_addr": self.ins_addr,
-            "op": self.op,
+            "op": self.op.name,
+            "signed": self.signed,
         }
 
     def to_json(self) -> str:
@@ -129,7 +135,9 @@ class OpDescriptor:
 
     @classmethod
     def from_jsonable(cls, d: dict[str, Any]) -> OpDescriptor:
-        return cls(d["block_addr"], d["stmt_idx"], d["ins_addr"], d["op"])
+        return cls(
+            d["block_addr"], d["stmt_idx"], d["ins_addr"], BinaryOpKind.from_name(d["op"]), d.get("signed", False)
+        )
 
     @classmethod
     def from_json(cls, s: str) -> OpDescriptor:
@@ -147,7 +155,7 @@ class ExprOpSwapper(SequenceOptimizationPass):
     NAME = "Swap operands of expressions as requested"
     DESCRIPTION = (__doc__ or "").strip()
 
-    def __init__(self, *args, binop_operators: dict[OpDescriptor, str] | None = None, **kwargs):
+    def __init__(self, *args, binop_operators: dict[OpDescriptor, BinaryOpKind] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self._expr_operators = {} if binop_operators is None else binop_operators
 

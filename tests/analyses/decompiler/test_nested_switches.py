@@ -10,7 +10,7 @@ import networkx
 
 import angr
 from angr.ailment import Block, Manager
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Load, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Convert, Load, Register
 from angr.ailment.statement import Jump, Return, SideEffectStatement
 from angr.analyses.decompiler.region_overlay import OverlayManager
 from angr.analyses.decompiler.structurer_nodes import IncompleteSwitchCaseNode, SequenceNode, SwitchCaseNode
@@ -35,8 +35,8 @@ class TestNestedSwitches(unittest.TestCase):
             return Const(manager.next_atom(), value, 32)
 
         def dispatch(addr, index, table):
-            offset = BinaryOp(manager.next_atom(), "Mul", [index, constant(4)], False, bits=32)
-            address = BinaryOp(manager.next_atom(), "Add", [offset, constant(table)], False, bits=32)
+            offset = BinaryOp(manager.next_atom(), BinaryOpKind.Mul, [index, constant(4)], False, bits=32)
+            address = BinaryOp(manager.next_atom(), BinaryOpKind.Add, [offset, constant(table)], False, bits=32)
             return Block(
                 addr,
                 4,
@@ -45,7 +45,7 @@ class TestNestedSwitches(unittest.TestCase):
 
         outer_index = BinaryOp(
             manager.next_atom(),
-            "And",
+            BinaryOpKind.And,
             [Call(manager.next_atom(), constant(0x500000), args=[], bits=32), constant(3 if duplicate_entries else 1)],
             False,
             bits=32,
@@ -61,7 +61,9 @@ class TestNestedSwitches(unittest.TestCase):
                 )
             ],
         )
-        comparison = BinaryOp(manager.next_atom(), "CmpEQ", [Register(manager.next_atom(), 8, 32), constant(0)], False)
+        comparison = BinaryOp(
+            manager.next_atom(), BinaryOpKind.CmpEQ, [Register(manager.next_atom(), 8, 32), constant(0)], False
+        )
         inner = dispatch(0x400030, Convert(manager.next_atom(), 1, 32, False, comparison), 0x600010)
         second = Block(0x400040, 4, statements=[Return(manager.next_atom(), [constant(20)])])
         third = Block(0x400050, 4, statements=[Return(manager.next_atom(), [constant(30)])])

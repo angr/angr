@@ -957,6 +957,29 @@ fn test_extract() -> Result<(), ClarirsError> {
 }
 
 #[test]
+fn test_concat_constant_runs_around_extracts() -> Result<(), ClarirsError> {
+    let ctx = Context::new();
+    let x = ctx.bvs("x", 16)?;
+    let concat = ctx.concat([
+        ctx.bvv(BitVec::from((0xa, 4)))?,
+        ctx.bvv(BitVec::from((0xb, 4)))?,
+        ctx.bvv(BitVec::from((0xc, 4)))?,
+        ctx.extract(&x, 15, 8)?,
+        ctx.extract(&x, 7, 0)?,
+        ctx.bvv(BitVec::from((0, 8)))?,
+        ctx.bvv(BitVec::from((0xde, 8)))?,
+        ctx.bvv(BitVec::from((0xf, 4)))?,
+    ])?;
+    let expected = ctx.concat([
+        ctx.bvv(BitVec::from((0xabc, 12)))?,
+        x,
+        ctx.bvv(BitVec::from((0xdef, 20)))?,
+    ])?;
+    assert_eq!(concat.simplify()?, expected);
+    Ok(())
+}
+
+#[test]
 fn test_extract_concat() -> Result<(), ClarirsError> {
     let ctx = Context::new();
 

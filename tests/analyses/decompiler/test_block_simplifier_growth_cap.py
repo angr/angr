@@ -7,7 +7,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Const, Register
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Register
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.block_simplifier import AILCodeLocation, BlockSimplifier
@@ -22,12 +22,20 @@ def _wide(manager, leaves):
     level = [Const(manager.next_atom(), i + 1, 64) for i in range(leaves)]
     while len(level) > 1:
         level = [
-            BinaryOp(manager.next_atom(), "Add", [level[i], level[i + 1]], False, bits=64)
+            BinaryOp(manager.next_atom(), BinaryOpKind.Add, [level[i], level[i + 1]], False, bits=64)
             if i + 1 < len(level)
             else level[i]
             for i in range(0, len(level), 2)
         ]
     return level[0]
+
+
+def _registers(expr) -> set[Register]:
+    if isinstance(expr, Register):
+        return {expr}
+    if isinstance(expr, BinaryOp):
+        return _registers(expr.operands[0]) | _registers(expr.operands[1])
+    return set()
 
 
 class TestBlockSimplifierReplacementGrowthCap(unittest.TestCase):
@@ -39,7 +47,7 @@ class TestBlockSimplifierReplacementGrowthCap(unittest.TestCase):
         level = list(regs)
         while len(level) > 1:
             level = [
-                BinaryOp(manager.next_atom(), "Add", [level[i], level[i + 1]], False, bits=64)
+                BinaryOp(manager.next_atom(), BinaryOpKind.Add, [level[i], level[i + 1]], False, bits=64)
                 if i + 1 < len(level)
                 else level[i]
                 for i in range(0, len(level), 2)
@@ -72,6 +80,26 @@ class TestBlockSimplifierReplacementGrowthCap(unittest.TestCase):
         _, new_block = BlockSimplifier.replace_and_build(block, replacements, manager, max_stmt_size=2000)
         # something was substituted: the statement is no longer the bare register chain
         assert len(str(new_block.statements[0])) > len(str(block.statements[0]))
+
+    def test_the_cap_reports_the_replacements_that_it_rejects(self):
+        block, replacements, manager = self._case()
+        rejections = []
+        _, new_block = BlockSimplifier.replace_and_build(
+            block, replacements, manager, max_stmt_size=2000, limit_rejections=rejections
+        )
+        assert {loc for loc, _ in rejections} == {AILCodeLocation(0x1000, 0, 0)}
+        rejected = {old for _, old in rejections}
+        assert 0 < len(rejected) < LEAVES
+        assert rejected == _registers(new_block.statements[0].src)
+
+    def test_a_too_large_statement_reports_every_replacement(self):
+        block, replacements, manager = self._case()
+        rejections = []
+        changed, _ = BlockSimplifier.replace_and_build(
+            block, replacements, manager, max_stmt_size=10, limit_rejections=rejections
+        )
+        assert not changed
+        assert {old for _, old in rejections} == set(replacements[AILCodeLocation(0x1000, 0, 0)])
 
 
 class TestAILStatementTextSize(unittest.TestCase):

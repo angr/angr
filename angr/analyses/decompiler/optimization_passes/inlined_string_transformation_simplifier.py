@@ -9,7 +9,7 @@ import archinfo
 from archinfo import Endness
 
 from angr import claripy
-from angr.ailment import AILBlockViewer
+from angr.ailment import AILBlockViewer, BinaryOpKind, UnaryOpKind
 from angr.ailment.expression import (
     BinaryOp,
     Call,
@@ -152,10 +152,11 @@ class InlinedStringTransformationAILEngine(
     A simple AIL execution engine
     """
 
-    def __init__(self, project, nodes: dict[int, Any], start: int, end: int, step_limit: int):
+    def __init__(self, project, nodes: dict[int, Any], start: int, loop_addr: int, end: int, step_limit: int):
         super().__init__(project)
         self.nodes: dict[int, Any] = nodes
         self.start: int = start
+        self.loop_addr: int = loop_addr
         self.end: int = end
         self.step_limit: int = step_limit
 
@@ -180,6 +181,8 @@ class InlinedStringTransformationAILEngine(
                 break
             block = self.nodes[self.pc]
             self.process(state, block=block, whitelist=None)
+            if self.has_disqualifying_effects():
+                break
             if self.pc is None:
                 # not sure where to jump...
                 break
@@ -206,7 +209,11 @@ class InlinedStringTransformationAILEngine(
         if isinstance(expr, StackBaseOffset):
             return True
         if isinstance(expr, UnaryOp):
-            return expr.op == "Reference" and isinstance(expr.operand, VirtualVariable) and expr.operand.was_stack
+            return (
+                expr.op == UnaryOpKind.Reference
+                and isinstance(expr.operand, VirtualVariable)
+                and expr.operand.was_stack
+            )
         if isinstance(expr, VirtualVariable):
             return expr.was_reg and expr.varid in self.state.stack_pointer_vvars
         if isinstance(expr, Phi):
@@ -217,9 +224,9 @@ class InlinedStringTransformationAILEngine(
                     return self._is_stack_pointer(vvar)
             return False
         if isinstance(expr, BinaryOp):
-            if expr.op == "Add":
+            if expr.op == BinaryOpKind.Add:
                 return self._is_stack_pointer(expr.operands[0]) != self._is_stack_pointer(expr.operands[1])
-            if expr.op == "Sub":
+            if expr.op == BinaryOpKind.Sub:
                 return self._is_stack_pointer(expr.operands[0]) and not self._is_stack_pointer(expr.operands[1])
         return False
 
@@ -231,6 +238,14 @@ class InlinedStringTransformationAILEngine(
 
     def _record_effect(self, kind: str) -> None:
         self.effects[self.block.addr].add(kind)
+
+    def has_disqualifying_effects(self) -> bool:
+        """
+        Check if the recorded effects rule out an inlined string transformation. The loop body must not have any
+        effect beyond register vvars and the transformed stack bytes, and nothing in the predecessor may write to
+        unknown locations.
+        """
+        return bool(self.effects.get(self.loop_addr)) or "unresolved_write" in self.effects.get(self.start, ())
 
     def _handle_stmt_Assignment(self, stmt):
         dst = stmt.dst
@@ -419,6 +434,7 @@ class InlinedStringTransformationAILEngine(
     def _handle_unop_Default(self, expr: UnaryOp):
         return None
 
+    _handle_unop_AbsF = _handle_unop_Abs
     _handle_unop_Clz = _handle_unop_Default
     _handle_unop_Ctz = _handle_unop_Default
     _handle_unop_Dereference = _handle_unop_Default
@@ -430,7 +446,6 @@ class InlinedStringTransformationAILEngine(
         return None
 
     _handle_unop_GetMSBs = _handle_unop_Default
-    _handle_unop_unpack = _handle_unop_Default
     _handle_unop_Sqrt = _handle_unop_Default
     _handle_unop_RSqrtEst = _handle_unop_Default
 
@@ -585,6 +600,8 @@ class InlinedStringTransformationAILEngine(
     _handle_binop_ExpCmpNE = _handle_binop_Default
     _handle_binop_SarNV = _handle_binop_Default
     _handle_binop_ShrNV = _handle_binop_Default
+    _handle_binop_RolNV = _handle_binop_Default
+    _handle_binop_RorNV = _handle_binop_Default
     _handle_binop_ShlNV = _handle_binop_Default
     _handle_binop_CmpEQV = _handle_binop_Default
     _handle_binop_CmpNEV = _handle_binop_Default
@@ -796,7 +813,7 @@ class InlinedStringTransformationSimplifier(OptimizationPass):
             if not _may_transform_stack_bytes(loop_node):
                 continue
             engine = InlinedStringTransformationAILEngine(
-                self.project, {pred.addr: pred, loop_node.addr: loop_node}, pred.addr, succ.addr, 1024
+                self.project, {pred.addr: pred, loop_node.addr: loop_node}, pred.addr, loop_node.addr, succ.addr, 1024
             )
             if not engine.finished:
                 continue
@@ -809,9 +826,7 @@ class InlinedStringTransformationSimplifier(OptimizationPass):
     def _make_descriptor(
         self, engine: InlinedStringTransformationAILEngine, pred, loop_node
     ) -> InlineStringTransformationDescriptor | None:
-        # the loop body must not have any effect beyond register vvars and the transformed stack bytes, and nothing in
-        # the predecessor may write to unknown locations
-        if engine.effects.get(loop_node.addr) or "unresolved_write" in engine.effects.get(pred.addr, ()):
+        if engine.has_disqualifying_effects():
             return None
 
         # find the longest slide where the last stack accesses of each byte are like the following:

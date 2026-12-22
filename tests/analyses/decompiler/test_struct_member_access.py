@@ -4,23 +4,29 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os.path
+import re
 import unittest
 
 import archinfo
 
 import angr
-from angr import default_cc
+from angr import ailment, default_cc
 from angr.analyses.decompiler.structured_codegen.c import (
     CBinaryOp,
     CExpression,
     CStructuredCodeGenerator,
+    FieldReferenceCleanup,
 )
 from angr.sim_type import (
     PointerDisposition,
     SimCppClass,
+    SimStruct,
+    SimTypeArray,
+    SimTypeChar,
     SimTypeInt,
     SimTypePointer,
 )
+from angr.sim_variable import SimRegisterVariable
 from tests.common import bin_location, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -62,6 +68,216 @@ class TestStructMemberAccess(unittest.TestCase):
         assert '.a = "123"' in text
         assert ".b.a = 2" in text
         assert ".b.b = 3" in text
+
+    @staticmethod
+    def _decompile_dec(func_name: str, *callee_names: str):
+        # we decompile the callees first so that the caller sees their prototypes
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "stack_composite_leading_member")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(recover_variables=False)
+        for name in callee_names:
+            proj.analyses.Decompiler(proj.kb.functions[name], cfg=cfg.model, fail_fast=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_name], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        return proj, dec
+
+    def _decompile(self, func_name: str, *callee_names: str) -> str:
+        return self._decompile_dec(func_name, *callee_names)[1].codegen.text
+
+    @staticmethod
+    def _store_of_typed_zero(proj, dec, ty) -> str:
+        # we render the `stack vvar = 0` statement of the caller again with the constant typed as ty
+        stmt = next(
+            stmt
+            for block in dec.clinic.graph.nodes
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.Const)
+        )
+        src = ailment.Expr.Const(None, 0, stmt.src.bits, type=ty.with_arch(proj.arch), **stmt.src.tags)
+        typed = ailment.Stmt.Assignment(None, stmt.dst, src, **stmt.tags)
+        return dec.codegen._handle_Stmt_Assignment(typed).c_repr().strip()
+
+    def test_read_leading_member_of_stack_struct(self):
+        # the function loads a pointer from the start of a stack struct and reads 4 bytes through the pointer
+        text = self._decompile("read_pointer_in_stack_struct", "init_record")
+        m = re.search(r"^\s+st_\w+ (v\d+);", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        # the pointer in the first member is dereferenced, and the struct itself is never cast to a scalar
+        assert re.search(rf"\({var}\.field_0 \+ 4\)", text) is not None, text
+        assert re.search(rf"\)\s*{var}\b(?!\.)", text) is None, text
+
+    def test_read_leading_element_of_stack_array(self):
+        # the function loads a pointer from the start of a stack array and reads 4 bytes through the pointer
+        text = self._decompile("read_pointer_in_stack_array", "sum_elements")
+        m = re.search(r"^\s+unsigned long long (v\d+)\[\d+\];", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        # the pointer in the first element is dereferenced, not the address of the array
+        assert re.search(rf"\((\*{var}|{var}\[0\]) \+ 4\)", text) is not None, text
+
+    def test_write_leading_element_of_stack_array(self):
+        # the function stores its argument at the start of a stack array
+        text = self._decompile("write_stack_array_element", "sum_elements")
+        m = re.search(r"^\s+unsigned long long (v\d+)\[\d+\];", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        # an array is not assignable
+        assert re.search(rf"^\s+(\*{var}|{var}\[0\]) = ", text, re.MULTILINE) is not None, text
+        assert re.search(rf"^\s+{var} = ", text, re.MULTILINE) is None, text
+
+    def test_read_stack_array_of_the_same_size(self):
+        # the function returns the 8 bytes of a stack array of two 4-byte elements
+        text = self._decompile("read_whole_stack_array", "init_int_pair")
+        m = re.search(r"^\s+unsigned int (v\d+)\[2\];", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        # the 8 bytes in the array are returned, not its address
+        assert re.search(rf"return \*\(\w+ \*\){var};", text) is not None, text
+
+    def test_write_stack_array_of_the_same_size(self):
+        # the function stores an 8-byte zero to a stack array of two 4-byte elements
+        proj, dec = self._decompile_dec("zero_whole_stack_array", "init_int_pair")
+        text = dec.codegen.text
+        m = re.search(r"^\s+unsigned int (v\d+)\[2\];", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        assert re.search(rf"^\s+\*\(\w+ \*\){var} = 0;", text, re.MULTILINE) is not None, text
+        # a constant typed as the array itself is still the 8 bytes stored
+        typed = self._store_of_typed_zero(proj, dec, SimTypeArray(SimTypeInt(signed=False), 2))
+        assert re.fullmatch(rf"\*\(\w+ \*\){var} = 0;", typed) is not None, typed
+
+    def test_write_leading_member_of_stack_struct_composite_constant(self):
+        # the function stores an 8-byte zero to the 8-byte leading member of a stack struct
+        proj, dec = self._decompile_dec("zero_stack_struct_member", "init_record")
+        # a constant typed as a struct of the size of the store is still an integer
+        pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
+        typed = self._store_of_typed_zero(proj, dec, pair)
+        assert re.fullmatch(r"v\d+\.field_0 = 0;", typed) is not None, typed
+
+    def test_write_leading_member_of_stack_struct_narrow(self):
+        # the function stores a 1-byte zero to the 8-byte leading member of a stack struct
+        proj, dec = self._decompile_dec("zero_stack_struct_byte", "init_record")
+        assert re.search(r"^\s+\*\(char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
+        # one byte is written when the constant is typed as a struct of another size
+        pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
+        typed = self._store_of_typed_zero(proj, dec, pair)
+        assert re.fullmatch(r"\*\(uint8_t \*\)&v\d+\.field_0 = 0;", typed) is not None, typed
+
+    def test_write_leading_member_of_stack_struct_struct_source(self):
+        # the function stores its 8-byte argument over the two 4-byte leading members of a stack struct
+        proj, dec = self._decompile_dec("write_two_stack_struct_members", "init_wide_record")
+        stmt = next(
+            stmt
+            for block in dec.clinic.graph.nodes
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.src, ailment.Expr.VirtualVariable)
+        )
+        assert isinstance(stmt.dst, ailment.Expr.VirtualVariable) and stmt.dst.was_stack
+        # the source is typed as a struct of the size of the store, so the two leading members are copied as a struct
+        codegen = dec.codegen
+        pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P").with_arch(proj.arch)
+        src_var = codegen._variable_map.variable(stmt.src)
+        proj.kb.dec_variables[codegen._func.addr].set_variable_type(src_var, pair)
+        codegen.ailexpr2cnode.clear()
+        text = codegen._handle_Stmt_Assignment(stmt).c_repr().strip()
+        assert re.match(r"\*\(struct P \*\)&v\d+\.field_0 = ", text) is not None, text
+
+    def test_leading_member_only_at_variable_base(self):
+        # the function loads a pointer from the start of a stack array and reads 4 bytes through the pointer
+        _, dec = self._decompile_dec("read_pointer_in_stack_array", "sum_elements")
+        ret = next(
+            stmt
+            for block in dec.clinic.graph.nodes
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Return)
+        )
+        vvar = ret.ret_exprs[0].addr.operands[0]
+        assert isinstance(vvar, ailment.Expr.VirtualVariable) and vvar.was_stack
+        codegen = dec.codegen
+        var = codegen._variable_map.variable(vvar)
+        assert re.fullmatch(r"\*v\d+", codegen._handle_VirtualVariable(vvar).c_repr()) is not None
+        # the vvar is not the leading element when it is linked 4 bytes into the variable
+        codegen._variable_map.set_variable(vvar, var, 4)
+        assert re.fullmatch(r"v\d+", codegen._handle_VirtualVariable(vvar).c_repr()) is not None
+
+    def test_register_carried_variable_typed_as_array_stays_plain(self):
+        # two scalars that live in registers are spilled to stack slots
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "du.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions["process_file"], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        codegen = dec.codegen
+        spills = [
+            stmt
+            for block in dec.clinic.graph.nodes
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Assignment)
+            and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
+            and stmt.dst.was_stack
+            and isinstance(codegen._variable_map.variable(stmt.dst), SimRegisterVariable)
+        ]
+        assert spills
+        for stmt in spills:
+            # the register variable is typed char[8]
+            var = codegen._variable_map.variable(stmt.dst)
+            ty = SimTypeArray(SimTypeChar(), stmt.dst.size).with_arch(proj.arch)
+            proj.kb.dec_variables[codegen._func.addr].set_variable_type(var, ty)
+            codegen.ailexpr2cnode.clear()
+            # its stack accesses read like its register accesses
+            assert re.fullmatch(r"\w+", codegen._handle_VirtualVariable(stmt.dst).c_repr()) is not None
+            assert re.match(r"\w+ = ", codegen._handle_Stmt_Assignment(stmt).c_repr().strip()) is not None
+
+    def test_no_cast_to_array_type(self):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "head.o")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        dec = proj.analyses.Decompiler(proj.kb.functions["elide_tail_lines_seekable"], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        # a scalar that lives in rbp is typed char[8]
+        m = re.search(r"^\s+char (\w+)\[8\];  // rbp", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        assert re.search(rf"^\s+{var} = \w", text, re.MULTILINE) is not None, text
+        assert re.search(r"\(\w+\[\d+\]\)", text) is None, text
+
+    def test_extract_from_dereferenced_leading_member(self):
+        # the function reads the leading 8 bytes and the leading 4 bytes of a stack struct with 16 bytes of padding
+        text = self._decompile("read_stack_struct_padding", "init_record_tail", "add_one")
+        m = re.search(r"^\s+st_\w+ (v\d+);", text, re.MULTILINE)
+        assert m is not None, text
+        var = m.group(1)
+        # the low 4 of the leading 8 bytes are read without taking the address of a dereference
+        assert re.search(rf"\(\*\(unsigned int \*\)&?{var}\.padding_0(\[0\])?\)", text) is not None, text
+        assert "&*" not in text, text
+
+    def test_extract_beyond_leading_array_member(self):
+        # the function reads the leading 4 bytes of a stack struct with 2 bytes of padding and returns the third byte
+        _, dec = self._decompile_dec("read_byte_past_stack_struct_padding", "init_padded_record")
+        text = dec.codegen.text
+        assert re.search(r"^\s+char padding_0\[2\];", text, re.MULTILINE) is not None, text
+        ret = next(
+            stmt
+            for block in dec.clinic.graph.nodes
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Return)
+        )
+        vvar = ret.ret_exprs[0].operands[0].operands[0]
+        assert isinstance(vvar, ailment.Expr.VirtualVariable) and vvar.was_stack and vvar.bits == 32
+
+        def byte_at(offset: int) -> str:
+            extract = ailment.Expr.Extract(None, 8, vvar, ailment.Expr.Const(None, offset, 64), archinfo.Endness.LE)
+            return FieldReferenceCleanup().handle(dec.codegen._handle(extract)).c_repr()
+
+        assert re.fullmatch(r"\*&v\d+\.padding_0\[1\]", byte_at(1)) is not None, byte_at(1)
+        # byte 2 is past the 2-byte padding, so it is not an element of the padding
+        assert re.search(r"padding_0\)?\[", byte_at(2)) is None, byte_at(2)
+        assert re.search(r"\+ 2\)$", byte_at(2)) is not None, byte_at(2)
 
 
 class _MinimalCodegen(CStructuredCodeGenerator):

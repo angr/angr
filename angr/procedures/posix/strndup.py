@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import angr
+from angr import claripy
 
 
 class strndup(angr.SimProcedure):
@@ -15,5 +16,7 @@ class strndup(angr.SimProcedure):
         new_s = self.inline_call(malloc, src_len + 1).ret_expr
 
         self.inline_call(memcpy, new_s, s, src_len)
+        # the copy never includes a terminator, since at most n bytes are copied from s
+        self.state.memory.store(new_s + src_len, claripy.BVV(0, self.state.arch.byte_width))
 
         return new_s

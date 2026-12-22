@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from angr.ailment.expression import BinaryOpKind
+
 from .dsl import PAssign, PBinOp, PBlockPat, PCondJump, PConst, PGraphPat, PLoad, PStmtSeq, PStore, PVVar
 from .gating import KERNEL_TARGET, LINUX_KERNEL
 from .layouts import list_next_offset, list_prev_offset
@@ -46,12 +48,12 @@ _POISON2_LOW = 0x122
 
 
 def _field(cap: str, off: int, size: int) -> PLoad:
-    addr = PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    addr = PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
     return PLoad(addr, size=size)
 
 
 def _addr(cap: str, off: int):
-    return PVVar(cap) if off == 0 else PBinOp("Add", (PVVar(cap), PConst(off)))
+    return PVVar(cap) if off == 0 else PBinOp(BinaryOpKind.Add, (PVVar(cap), PConst(off)))
 
 
 def _build_is_list_empty(ctx: PatternContext) -> KnownPattern:
@@ -60,7 +62,7 @@ def _build_is_list_empty(ctx: PatternContext) -> KnownPattern:
         name="is_list_empty",
         display_name="IsListEmpty",
         call_name="IsListEmpty",
-        pattern=PBinOp("CmpEQ", (_field("list", list_next_offset(ctx), ctx.word_size), PVVar("list"))),
+        pattern=PBinOp(BinaryOpKind.CmpEQ, (_field("list", list_next_offset(ctx), ctx.word_size), PVVar("list"))),
         params=(PatternParam("list"),),
         returnty="int",
     )
@@ -236,7 +238,7 @@ def _build_hlist_del(ctx: PatternContext) -> KnownPattern:
                             PAssign(PVVar("next"), _field("node", nx, ws)),
                             PAssign(PVVar("pprev"), _field("node", pv, ws)),
                             PStore(PVVar("pprev"), PVVar("next"), size=ws),
-                            PCondJump(PBinOp("CmpEQ", (PVVar("next"), PConst(0)))),
+                            PCondJump(PBinOp(BinaryOpKind.CmpEQ, (PVVar("next"), PConst(0)))),
                         ),
                         allow_gaps=False,
                     ),

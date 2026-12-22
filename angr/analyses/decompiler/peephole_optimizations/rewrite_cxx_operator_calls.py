@@ -4,7 +4,7 @@ from __future__ import annotations
 from archinfo import Endness
 
 from angr.ailment.constant import UNDETERMINED_SIZE
-from angr.ailment.expression import BinaryOp, Call, Const, Load, UnaryOp, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Load, UnaryOp, UnaryOpKind, VirtualVariable
 from angr.ailment.statement import SideEffectStatement, WeakAssignment
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.knowledge_plugins.key_definitions import atoms
@@ -59,7 +59,7 @@ class RewriteCxxOperatorCalls(PeepholeOptimizationStmtBase):
             stmt.expr.args
             and len(stmt.expr.args) == 2
             and isinstance(stmt.expr.args[0], UnaryOp)
-            and stmt.expr.args[0].op == "Reference"
+            and stmt.expr.args[0].op == UnaryOpKind.Reference
         ):
             prototype = variable_map_of(self.manager).prototype(stmt.expr)
             dst = stmt.expr.args[0].operand
@@ -90,13 +90,15 @@ class RewriteCxxOperatorCalls(PeepholeOptimizationStmtBase):
             and stmt.expr.args
             and len(stmt.expr.args) == 3
             and isinstance(stmt.expr.args[1], UnaryOp)
-            and stmt.expr.args[1].op == "Reference"
+            and stmt.expr.args[1].op == UnaryOpKind.Reference
             and isinstance(stmt.expr.args[1].operand, VirtualVariable)
             and isinstance(stmt.expr.args[2], Const)
             and isinstance(stmt.ret_expr, VirtualVariable)
         ):
             arg2 = Load(self.manager.next_atom(), stmt.expr.args[2], UNDETERMINED_SIZE, Endness.BE, **stmt.tags)
-            addition = BinaryOp(self.manager.next_atom(), "Add", [stmt.expr.args[1].operand, arg2], **stmt.tags)
+            addition = BinaryOp(
+                self.manager.next_atom(), BinaryOpKind.Add, [stmt.expr.args[1].operand, arg2], **stmt.tags
+            )
             type_ = None
             prototype = variable_map_of(self.manager).prototype(stmt.expr)
             if prototype is not None:
@@ -113,13 +115,15 @@ class RewriteCxxOperatorCalls(PeepholeOptimizationStmtBase):
             and stmt.src.args
             and len(stmt.src.args) == 3
             and isinstance(stmt.src.args[1], UnaryOp)
-            and stmt.src.args[1].op == "Reference"
+            and stmt.src.args[1].op == UnaryOpKind.Reference
             and isinstance(stmt.src.args[1].operand, VirtualVariable)
             and isinstance(stmt.src.args[2], Const)
             and isinstance(stmt.dst, VirtualVariable)
         ):
             arg2 = Load(self.manager.next_atom(), stmt.src.args[2], UNDETERMINED_SIZE, Endness.BE, **stmt.tags)
-            addition = BinaryOp(self.manager.next_atom(), "Add", [stmt.src.args[1].operand, arg2], **stmt.tags)
+            addition = BinaryOp(
+                self.manager.next_atom(), BinaryOpKind.Add, [stmt.src.args[1].operand, arg2], **stmt.tags
+            )
             type_ = None
             prototype = variable_map_of(self.manager).prototype(stmt.src)
             if prototype is not None:

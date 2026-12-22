@@ -355,6 +355,7 @@ class PatternGenerator:
                     self._gen_expr(expr.operands[0], capture_of, const_promote, fuzzy=fuzzy),
                     self._gen_expr(expr.operands[1], capture_of, const_promote, fuzzy=fuzzy),
                 ),
+                signed=expr.signed,
             )
         if isinstance(expr, UnaryOp):
             return PUnaryOp(expr.op, self._gen_expr(expr.operand, capture_of, const_promote, fuzzy=fuzzy))

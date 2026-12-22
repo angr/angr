@@ -14,6 +14,19 @@ class AngrValueError(AngrError, ValueError):
     pass
 
 
+class AngrMetaOnlyFunctionError(AngrError):
+    """
+    Raised when graph-derived data is requested from a function that was loaded with `meta_only=True`.
+    """
+
+
+class AngrReadOnlyFunctionError(AngrError):
+    """
+    Raised when a read-only Function is modified. Get the function without `read_only=True` and `meta_only=True` to
+    modify it.
+    """
+
+
 class AngrLifterError(AngrError):
     pass
 

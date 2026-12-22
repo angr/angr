@@ -15,7 +15,7 @@ The rustlib surface is intentionally minimal:
 * ``Block`` -- the AIL Block container
 * ``Manager`` -- atom-index allocation + per-conversion scratch state
 * ``VEXIRSBConverter`` -- the VEX -> AIL converter
-* ``VirtualVariableCategory`` / ``ConvertType`` -- the AIL enums
+* ``VirtualVariableCategory`` / ``ConvertType`` / ``UnaryOpKind`` / ``BinaryOpKind`` -- the AIL enums
 * ``TagsView`` / ``TagsKeyIter`` -- the tag plumbing
 
 Variant-specific properties (``Const.value``, ``BinaryOp.op``, ...)
@@ -83,6 +83,164 @@ class ConvertType:
     def name(self) -> str: ...
     @staticmethod
     def _from_int_py(v: int) -> ConvertType: ...
+
+class UnaryOpKind:
+    """Operator of a ``UnaryOp`` expression."""
+
+    Not: ClassVar[UnaryOpKind]
+    BitwiseNeg: ClassVar[UnaryOpKind]
+    Neg: ClassVar[UnaryOpKind]
+    Abs: ClassVar[UnaryOpKind]
+    NegF: ClassVar[UnaryOpKind]
+    AbsF: ClassVar[UnaryOpKind]
+    Reference: ClassVar[UnaryOpKind]
+    Dereference: ClassVar[UnaryOpKind]
+    Clz: ClassVar[UnaryOpKind]
+    ClzNat: ClassVar[UnaryOpKind]
+    Ctz: ClassVar[UnaryOpKind]
+    CtzNat: ClassVar[UnaryOpKind]
+    PopCount: ClassVar[UnaryOpKind]
+    CmpNEZ: ClassVar[UnaryOpKind]
+    Sqrt: ClassVar[UnaryOpKind]
+    RSqrtEst: ClassVar[UnaryOpKind]
+    RSqrtEstF: ClassVar[UnaryOpKind]
+    RoundF: ClassVar[UnaryOpKind]
+    Sin: ClassVar[UnaryOpKind]
+    Cos: ClassVar[UnaryOpKind]
+    Tan: ClassVar[UnaryOpKind]
+    Exp2: ClassVar[UnaryOpKind]
+    Log2: ClassVar[UnaryOpKind]
+    IsNaN: ClassVar[UnaryOpKind]
+    IsInf: ClassVar[UnaryOpKind]
+    IsFinite: ClassVar[UnaryOpKind]
+    IsNormal: ClassVar[UnaryOpKind]
+    SignBit: ClassVar[UnaryOpKind]
+    SqrtV: ClassVar[UnaryOpKind]
+    Dup: ClassVar[UnaryOpKind]
+    GetMSBs: ClassVar[UnaryOpKind]
+    MovMskPS: ClassVar[UnaryOpKind]
+    MovMskPD: ClassVar[UnaryOpKind]
+    Reverse: ClassVar[UnaryOpKind]
+    @staticmethod
+    def from_name(name: str) -> UnaryOpKind:
+        """The member with this name."""
+    @property
+    def name(self) -> str: ...
+    def __hash__(self) -> int: ...
+
+class BinaryOpKind:
+    """Operator of a ``BinaryOp`` expression."""
+
+    Add: ClassVar[BinaryOpKind]
+    Sub: ClassVar[BinaryOpKind]
+    Mul: ClassVar[BinaryOpKind]
+    Mull: ClassVar[BinaryOpKind]
+    Div: ClassVar[BinaryOpKind]
+    Mod: ClassVar[BinaryOpKind]
+    DivMod: ClassVar[BinaryOpKind]
+    Max: ClassVar[BinaryOpKind]
+    QAdd: ClassVar[BinaryOpKind]
+    QSub: ClassVar[BinaryOpKind]
+    And: ClassVar[BinaryOpKind]
+    Or: ClassVar[BinaryOpKind]
+    Xor: ClassVar[BinaryOpKind]
+    Shl: ClassVar[BinaryOpKind]
+    Shr: ClassVar[BinaryOpKind]
+    Sar: ClassVar[BinaryOpKind]
+    Rol: ClassVar[BinaryOpKind]
+    Ror: ClassVar[BinaryOpKind]
+    Concat: ClassVar[BinaryOpKind]
+    LogicalAnd: ClassVar[BinaryOpKind]
+    LogicalOr: ClassVar[BinaryOpKind]
+    LogicalXor: ClassVar[BinaryOpKind]
+    CmpEQ: ClassVar[BinaryOpKind]
+    CmpNE: ClassVar[BinaryOpKind]
+    CmpLT: ClassVar[BinaryOpKind]
+    CmpLE: ClassVar[BinaryOpKind]
+    CmpGT: ClassVar[BinaryOpKind]
+    CmpGE: ClassVar[BinaryOpKind]
+    CmpORD: ClassVar[BinaryOpKind]
+    CmpF: ClassVar[BinaryOpKind]
+    CasCmpEQ: ClassVar[BinaryOpKind]
+    CasCmpNE: ClassVar[BinaryOpKind]
+    ExpCmpNE: ClassVar[BinaryOpKind]
+    Carry: ClassVar[BinaryOpKind]
+    SCarry: ClassVar[BinaryOpKind]
+    SBorrow: ClassVar[BinaryOpKind]
+    AddF: ClassVar[BinaryOpKind]
+    SubF: ClassVar[BinaryOpKind]
+    MulF: ClassVar[BinaryOpKind]
+    DivF: ClassVar[BinaryOpKind]
+    MaxF: ClassVar[BinaryOpKind]
+    MinF: ClassVar[BinaryOpKind]
+    CmpEQF: ClassVar[BinaryOpKind]
+    CmpNEF: ClassVar[BinaryOpKind]
+    CmpLTF: ClassVar[BinaryOpKind]
+    CmpLEF: ClassVar[BinaryOpKind]
+    CmpGTF: ClassVar[BinaryOpKind]
+    CmpGEF: ClassVar[BinaryOpKind]
+    CmpUN: ClassVar[BinaryOpKind]
+    Round: ClassVar[BinaryOpKind]
+    Atan2: ClassVar[BinaryOpKind]
+    PRem: ClassVar[BinaryOpKind]
+    PRem1: ClassVar[BinaryOpKind]
+    Scale: ClassVar[BinaryOpKind]
+    AddV: ClassVar[BinaryOpKind]
+    SubV: ClassVar[BinaryOpKind]
+    MulV: ClassVar[BinaryOpKind]
+    MullV: ClassVar[BinaryOpKind]
+    MulHiV: ClassVar[BinaryOpKind]
+    DivV: ClassVar[BinaryOpKind]
+    MaxV: ClassVar[BinaryOpKind]
+    MinV: ClassVar[BinaryOpKind]
+    QAddV: ClassVar[BinaryOpKind]
+    QSubV: ClassVar[BinaryOpKind]
+    HAddV: ClassVar[BinaryOpKind]
+    HSubV: ClassVar[BinaryOpKind]
+    ShlV: ClassVar[BinaryOpKind]
+    ShrV: ClassVar[BinaryOpKind]
+    SarV: ClassVar[BinaryOpKind]
+    ShlNV: ClassVar[BinaryOpKind]
+    ShrNV: ClassVar[BinaryOpKind]
+    SarNV: ClassVar[BinaryOpKind]
+    RolNV: ClassVar[BinaryOpKind]
+    RorNV: ClassVar[BinaryOpKind]
+    CmpEQV: ClassVar[BinaryOpKind]
+    CmpNEV: ClassVar[BinaryOpKind]
+    CmpLTV: ClassVar[BinaryOpKind]
+    CmpLEV: ClassVar[BinaryOpKind]
+    CmpGTV: ClassVar[BinaryOpKind]
+    CmpGEV: ClassVar[BinaryOpKind]
+    CmpUNV: ClassVar[BinaryOpKind]
+    AddFV: ClassVar[BinaryOpKind]
+    SubFV: ClassVar[BinaryOpKind]
+    MulFV: ClassVar[BinaryOpKind]
+    DivFV: ClassVar[BinaryOpKind]
+    MaxFV: ClassVar[BinaryOpKind]
+    MinFV: ClassVar[BinaryOpKind]
+    CmpEQFV: ClassVar[BinaryOpKind]
+    CmpNEFV: ClassVar[BinaryOpKind]
+    CmpLTFV: ClassVar[BinaryOpKind]
+    CmpLEFV: ClassVar[BinaryOpKind]
+    CmpGTFV: ClassVar[BinaryOpKind]
+    CmpGEFV: ClassVar[BinaryOpKind]
+    InterleaveLOV: ClassVar[BinaryOpKind]
+    InterleaveHIV: ClassVar[BinaryOpKind]
+    CatEvenLanesV: ClassVar[BinaryOpKind]
+    CatOddLanesV: ClassVar[BinaryOpKind]
+    PermV: ClassVar[BinaryOpKind]
+    PermOrZeroV: ClassVar[BinaryOpKind]
+    GetElemV: ClassVar[BinaryOpKind]
+    QNarrowBinV: ClassVar[BinaryOpKind]
+    Set: ClassVar[BinaryOpKind]
+    ExpandBitsTo: ClassVar[BinaryOpKind]
+    ExpandBitsToInt: ClassVar[BinaryOpKind]
+    @staticmethod
+    def from_name(name: str) -> BinaryOpKind:
+        """The member with this name."""
+    @property
+    def name(self) -> str: ...
+    def __hash__(self) -> int: ...
 
 class ExpressionKind:
     Const: ClassVar[ExpressionKind]
@@ -194,9 +352,6 @@ class Expression:
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    @property
-    def pykind(self) -> int:
-        """Cached ``Py<int>`` form of the kind tag. Pre-materialized at construction; access is a single ``clone_ref``."""
     def clear_hash(self) -> None: ...
     # ``variable`` / ``variable_offset`` are side-channel utility accessors
     # shared across the atom-shaped variants; kept on the base rather than
@@ -243,7 +398,7 @@ class Expression:
     ) -> Expression: ...
     @staticmethod
     def _new_unary_op(
-        idx: int, op: str, operand: Expression, bits: int | None = ..., floating_point: bool = ..., **tags: Any
+        idx: int, op: UnaryOpKind, operand: Expression, bits: int | None = ..., **tags: Any
     ) -> Expression: ...
     @staticmethod
     def _new_convert(
@@ -270,12 +425,11 @@ class Expression:
     @staticmethod
     def _new_binary_op(
         idx: int,
-        op: str,
+        op: BinaryOpKind,
         operands: Any,
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        floating_point: bool = ...,
         rounding_mode: RoundingMode | Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
@@ -403,9 +557,6 @@ class Statement:
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    @property
-    def pykind(self) -> int:
-        """Cached ``Py<int>`` form of the kind tag. Pre-materialized at construction; access is a single ``clone_ref``."""
     @property
     def depth(self) -> int:
         """Assignment/WeakAssignment/Store/CJump/SES/Return/CAS/Dirty depth"""
@@ -624,13 +775,6 @@ class Atom(Expression):
 class Op(Expression):
     """isinstance-only union marker for op-shaped expressions."""
 
-    @property
-    def op(self) -> str:
-        """UnaryOp.op / BinaryOp.op / Call.op (== "call") / DirtyExpression.op / VEXCCallExpression.op (== callee) / Let.op (== "let") / Macro.op + FunctionLikeMacro.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
-
 # --- Atom subclasses -------------------------------------------------------
 
 class Const(Atom):
@@ -761,11 +905,6 @@ class Phi(Atom):
     """Phi.src_and_vvars  Returns a Python list of ``((src_addr, src_idx), vvar)`` tuples. The ``vvar`` slot is a ``VirtualVariable`` Expression (or ``None``)."""
 
     src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]
-    @property
-    def op(self) -> str: ...
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -782,28 +921,27 @@ class UnaryOp(Op):
     operands: Any
     """UnaryOp.operands (single-element list, legacy quirk)"""
     @property
-    def floating_point(self) -> bool:
-        """UnaryOp.floating_point"""
+    def op(self) -> UnaryOpKind:
+        """UnaryOp.op"""
     def __init__(
         self,
         idx: int | None,
-        op: str,
+        op: UnaryOpKind,
         operand: Expression,
         bits: int | None = ...,
-        floating_point: bool = ...,
         **tags: Any,
     ) -> None: ...
 
 class BinaryOp(Op):
-    COMPARISON_NEGATION: ClassVar[dict[str, str]]
+    COMPARISON_NEGATION: ClassVar[dict[BinaryOpKind, BinaryOpKind]]
     operands: Any
     """BinaryOp.operands"""
     @property
+    def op(self) -> BinaryOpKind:
+        """BinaryOp.op"""
+    @property
     def signed(self) -> bool:
         """BinaryOp.signed"""
-    @property
-    def floating_point(self) -> bool:
-        """BinaryOp.floating_point"""
     @property
     def rounding_mode(self) -> RoundingMode | Expression | None:
         """BinaryOp.rounding_mode"""
@@ -816,12 +954,11 @@ class BinaryOp(Op):
     def __init__(
         self,
         idx: int | None,
-        op: str,
+        op: BinaryOpKind,
         operands: Any,
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        floating_point: bool = ...,
         rounding_mode: RoundingMode | Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
@@ -942,12 +1079,6 @@ class Call(Expression):
     args: Any
     arg_vvars: Any
     """Call.arg_vvars"""
-    @property
-    def op(self) -> str:
-        """Call.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -965,12 +1096,6 @@ class DirtyExpression(Expression):
     """DirtyExpression.operands"""
     guard: Expression | None
     """DirtyExpression.guard"""
-    @property
-    def op(self) -> str:
-        """DirtyExpression.op"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     @property
     def mfx(self) -> str | None:
         """DirtyExpression.mfx"""
@@ -1015,12 +1140,6 @@ class FunctionLikeMacro(Expression):
     @property
     def delimiter(self) -> str:
         """FunctionLikeMacro.delimiter"""
-    @property
-    def op(self) -> str:
-        """FunctionLikeMacro.op (== "call")"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(
         self,
         idx: int | None,
@@ -1132,12 +1251,6 @@ class VEXCCallExpression(Expression):
     """VEXCCallExpression.callee"""
     operands: Any
     """VEXCCallExpression.operands"""
-    @property
-    def op(self) -> str:
-        """VEXCCallExpression.op (== callee)"""
-    @property
-    def verbose_op(self) -> str:
-        """``verbose_op`` -- defaults to ``op`` for the regular operator variants (UnaryOp / BinaryOp / Convert / Reinterpret) so callers that look up an op-handler via ``mapping[expr.verbose_op]`` find a match regardless of variant. A signed (non-floating-point) BinaryOp carries an ``s`` suffix (``CmpLEs``), as the Python classes did before the port."""
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
 
 # ---------------------------------------------------------------------------
@@ -1473,6 +1586,45 @@ def collect_uses_defs(
     insertion order and overwrite semantics of the original whole-graph scan in ``angr.utils.ssa``.
     """
 
+def spropagator_run(
+    blocks: Iterable[Block],
+    func_graph: Any | None,
+    func_args: Iterable[Expression] | None,
+    only_consts: bool,
+    stack_arg_offsets: set[int] | None,
+    sp_tracker: Any | None,
+    arch_info: tuple[int | None, int | None, int | None, int | None, int] | None,
+    bp_as_gpr: Callable[[], bool],
+    func_addr: int | None,
+    ail_manager: Manager,
+    replacements: dict,
+) -> set[int]:
+    """
+    Run ``SPropagator`` over blocks and fill ``replacements``. Returns the set of dead vvar IDs. Raises ValueError on
+    an input that the implementation does not support.
+    """
+
+def replace_and_build(
+    block: Block,
+    replacements: Mapping[Any, Mapping[Expression, Expression]],
+    ail_manager: Manager,
+    replace_assignment_dsts: bool,
+    replace_loads: bool,
+    gp: int | None,
+    replace_registers: bool,
+    max_expr_depth: int | None,
+    max_stmt_size: int,
+    growth_watch_min_replacements: int,
+    limit_rejections: list[tuple[Any, Expression]] | None = None,
+) -> tuple[bool, Block]:
+    """
+    Apply the replacements of ``SPropagator`` to a block. Returns ``(replaced, block)``. Raises ValueError on an input
+    that the implementation does not support.
+
+    ``limit_rejections`` records ``(location, old expression)`` of each replacement that the depth limit or the
+    statement size limit rejects.
+    """
+
 def block_defuse_is_cached(block: Block) -> bool:
     """Whether the block's memoized def/use lists are present and still valid."""
 
@@ -1480,6 +1632,28 @@ def block_tmp_defs_uses(block: Block) -> tuple[dict[int, int], dict[int, set[int
     """
     ``({tmp_idx: statement index of its definition}, {tmp_idx: statement indices of its uses})`` of a block, from
     its memoized def/use sites; None when the block defines no tmp.
+    """
+
+def block_has_ccalls(block: Block) -> bool:
+    """Whether any statement of the block holds a VEX ccall, including nested statements and expressions."""
+
+def block_has_dirty_or_reinterpret(block: Block) -> bool:
+    """
+    Whether any statement of the block holds a dirty statement, a dirty expression or a Reinterpret, including nested
+    statements and expressions.
+    """
+
+def block_fp_source_stmts(block: Block) -> list[tuple[int, int]]:
+    """
+    ``(statement index, flags)`` of the statements of a block that hold an x87 status word source (flag 1: CmpF,
+    ``__fxam``, an fprem helper, a C2 boolean or an unrewritten fxam ccall) or a float comparison or NaN test (flag 2),
+    including nested statements and expressions.
+    """
+
+def expr_has_fp_source(expr: Expression) -> bool:
+    """
+    Whether an expression holds an x87 status word source, a float comparison or a NaN test, including nested
+    statements and expressions.
     """
 
 class UsesDefs:
@@ -1495,18 +1669,6 @@ class UsesDefs:
     ) -> dict[int, tuple[VirtualVariable, AILCodeLocation]]:
         """Every vvar definition. ``phi_vvars`` is filled with the source varids of each phi vvar."""
 
-    def fill_model(
-        self,
-        varid_to_vvar: dict[int, VirtualVariable],
-        definitions: dict[int, AILCodeLocation],
-        uses: dict[int, list[tuple[VirtualVariable | None, AILCodeLocation]]],
-        func_args: Iterable[VirtualVariable] | None = ...,
-    ) -> dict[int, set[int | None]]:
-        """
-        Fill the dicts of a new ``SRDAModel`` with every definition, the function arguments that are not defined
-        in the blocks (at an extern location), and the uses of both. Returns the source varids of each phi vvar.
-        """
-
     def argless_call_stmts(self) -> list[tuple[tuple[int, int], int]]:
         """``((addr, idx), stmt_idx)`` of the call statements, call assignments and call returns without ``args``."""
 
@@ -1520,6 +1682,85 @@ class UsesDefs:
         """The varids that are used, in first-use order."""
 
     def has_vvar_uses(self, varid: int) -> bool: ...
+    def has_vvar_def(self, varid: int) -> bool: ...
+    def vvar_def_count(self) -> int: ...
+    def vvar_def_ids(self) -> list[int]:
+        """The varids that are defined, in definition order."""
+
+    def undefined_vvar_use_ids(self) -> list[int]:
+        """The varids that are used and not defined, in first-use order."""
+
+    def vvar_def_ids_in_block(self, addr: int, idx: int) -> list[int]:
+        """The varids whose definitions are in one block."""
+
+    def vvar(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the definition of one varid. None if no block defines it."""
+
+    def first_vvar_use(self, varid: int) -> VirtualVariable | None:
+        """The vvar at the first use of one varid. None if no block uses it."""
+
+    def vvar_def(self, varid: int) -> tuple[VirtualVariable, AILCodeLocation] | None:
+        """The definition of one vvar. None if no block defines it."""
+
+    def vvar_def_loc(self, varid: int) -> AILCodeLocation | None:
+        """The location of the definition of one vvar. None if no block defines it."""
+
+    def vvar_use_locs(self, varid: int) -> list[AILCodeLocation]:
+        """The locations of the uses of one vvar, in the order of ``vvar_uses``."""
+
+    def uses_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids used at one statement, once per use."""
+
+    def defs_at(self, addr: int, idx: int, stmt_idx: int) -> list[int]:
+        """The varids defined at one statement."""
+
+    def phi_vvars(self, with_unknown: bool = ...) -> dict[int, set[int | None]]:
+        """
+        The source varids of every phi vvar. None stands for an unknown source. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
+
+    def is_phi(self, varid: int) -> bool: ...
+    def phi_count(self) -> int: ...
+    def phi_ids(self) -> list[int]:
+        """The varids of the phi vvars, in the order of ``phi_vvars``."""
+
+    def phi_sources(self, varid: int, with_unknown: bool = ...) -> set[int | None] | None:
+        """
+        The source varids of one phi vvar. None if the varid is not a phi vvar. The unknown sources are left out
+        when ``with_unknown`` is False.
+        """
+
+    def with_edited_blocks(self, edited_blocks: Iterable[Block]) -> UsesDefs:
+        """
+        The sites of the same blocks, with each edited block in place of the one with its ``(addr, idx)``. An edited
+        block that is not one of the blocks is added after the blocks.
+        """
+
+    def cyclic_phi_and_dirty_vvars(self, dead: set[int], implicit_uses: set[int]) -> set[int]:
+        """
+        The vvars of every cycle of phi, dirty/ccall and call-free register assignments that nothing outside the
+        cycle uses. ``dead`` holds the varids to leave out, ``implicit_uses`` those used without an expression.
+
+        A cycle is not dead when a statement that is kept for its side effects defines a member of the cycle.
+        """
+
+    def dead_statements(
+        self,
+        removed: set[int],
+        propagator_dead: set[int],
+        func_args: Iterable[VirtualVariable] | None,
+        implicit_uses: list[tuple[int, int, int, int]],
+        retpoints: set[tuple[int, int]],
+        stackarg_vvars: set[int] | None,
+        remove_dead_memdefs: bool,
+    ) -> tuple[dict[tuple[int, int], set[int]], dict[tuple[int, int], set[int]], set[int]]:
+        """
+        The statements that dead assignment removal removes and keeps, each as ``{(addr, idx): {stmt_idx}}``, and the
+        dead varids. ``implicit_uses`` holds ``(varid, block addr, block idx, stmt_idx)`` of the uses without an
+        expression. ``stackarg_vvars`` is None when there is no stack argument manager.
+        """
+
     def vvar_uses(self, varid: int) -> list[tuple[VirtualVariable, AILCodeLocation]]:
         """The uses of one vvar; the same list on every call."""
 

@@ -80,6 +80,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         func_graphs: dict[int, networkx.DiGraph] | None = None,
         target_functions: set[int] | None = None,
         flavor: str | None = None,
+        clear_func_graphs: bool = True,
     ):
         """
 
@@ -98,6 +99,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         :param workers:             Number of multiprocessing workers.
         :param flavor:              The decompilation flavor whose prototypes the analysis reads and writes (None:
                                     the default flavor).
+        :param clear_func_graphs:   Clear the function graphs after calling convention analysis to reduce memory usage.
         """
         self._flavor = flavor
 
@@ -119,6 +121,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
         self._func_graphs = func_graphs or {}
         self._target_functions = target_functions
         self.prototype_libnames: set[str] = set()
+        self._clear_func_graphs = clear_func_graphs
 
         # sanity check
         if self.mode not in {
@@ -151,20 +154,15 @@ class CompleteCallingConventionsAnalysis(Analysis):
         Infer calling conventions for all functions in the current project.
         """
 
-        # special case: if both _prioritize_func_addrs and _skip_other_funcs are set, we only need to sort part of
-        # the call graph; even better, if there is only one function set, we don't need to sort the call graph at all!
+        # The sorter reads successor addresses, which are unique even with parallel call edges.
+        # Use the call graph directly so a small selection never copies the entire program.
+        directed_callgraph = self.kb.functions.callgraph
         if self._prioritize_func_addrs and self._skip_other_funcs:
             if len(self._prioritize_func_addrs) == 1:
                 self._func_addrs = list(self._prioritize_func_addrs)
                 self._total_funcs = 1
                 return
-            directed_callgraph = networkx.DiGraph(self.kb.functions.callgraph)
             directed_callgraph = directed_callgraph.subgraph(self._prioritize_func_addrs)
-        else:
-            # get an ordering of functions based on the call graph
-            # note that the call graph is a multi-digraph. we convert it to a digraph to speed up topological sort
-            directed_callgraph = networkx.DiGraph(self.kb.functions.callgraph)
-        assert isinstance(directed_callgraph, networkx.DiGraph)
         sorted_funcs = GraphUtils.quasi_topological_sort_nodes(directed_callgraph)
 
         total_funcs = 0
@@ -464,6 +462,9 @@ class CompleteCallingConventionsAnalysis(Analysis):
             collect_facts_arg_passthru=self.mode == CallingConventionAnalysisMode.FASTISH,
             flavor=self._flavor,
         )
+        if self._clear_func_graphs:
+            # drop transition graphs that are just generated to reduce GC pressure
+            func.clear_cache()
 
         if cc_analysis.cc is not None:
             _l.info("Determined calling convention and prototype for %r.", func)
@@ -471,7 +472,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
                 cc_analysis.cc,
                 cc_analysis.prototype,
                 cc_analysis.prototype_libname if cc_analysis.prototype_libname is not None else func.prototype_libname,
-                PrototypeSource.SIMPROC if cc_analysis.proto_from_symbol else PrototypeSource.CCA_LOW,
+                cc_analysis.prototype_source,
                 self._variable_manager_of(func_addr),
             )
         _l.info("Cannot determine calling convention for %r.", func)

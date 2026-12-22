@@ -9,8 +9,8 @@ import unittest
 
 import angr
 from angr.ailment import Manager
-from angr.ailment.expression import ITE, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
-from angr.ailment.statement import Assignment
+from angr.ailment.expression import ITE, Const, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, IncompleteSwitchCaseHeadStatement
 from angr.analyses.decompiler.dephication.rewriting_engine import SimEngineDephiRewriting
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
@@ -39,7 +39,7 @@ class TestDephicationRewriting(unittest.TestCase):
             # a source that is not a bare vvar; this is what used to discard the remapped destination
             UnaryOp(
                 m.next_atom(),
-                "Reference",
+                UnaryOpKind.Reference,
                 VirtualVariable(m.next_atom(), 4575, 128, VirtualVariableCategory.STACK),
                 bits=64,
             ),
@@ -63,6 +63,29 @@ class TestDephicationRewriting(unittest.TestCase):
         out = engine._handle_stmt_Assignment(stmt)
         assert isinstance(out, Assignment)
         assert out.dst.varid == 3
+
+    def test_switch_head_variable_is_remapped(self):
+        _, engine = self._engine({7: 3})
+        m = Manager()
+        head = IncompleteSwitchCaseHeadStatement(
+            m.next_atom(),
+            VirtualVariable(m.next_atom(), 7, 64, VirtualVariableCategory.REGISTER),
+            [],
+            ins_addr=0x400100,
+        )
+
+        out = engine._handle_stmt_IncompleteSwitchCaseHeadStatement(head)
+        assert isinstance(out, IncompleteSwitchCaseHeadStatement)
+        assert out.switch_variable.varid == 3
+        assert out.tags["ins_addr"] == 0x400100
+
+        unmapped = IncompleteSwitchCaseHeadStatement(
+            m.next_atom(),
+            VirtualVariable(m.next_atom(), 9, 64, VirtualVariableCategory.REGISTER),
+            [],
+            ins_addr=0x400100,
+        )
+        assert engine._handle_stmt_IncompleteSwitchCaseHeadStatement(unmapped) is None
 
     def test_self_assignment_is_still_dropped(self):
         # the reason the return used to sit behind the both-sides-are-vvars guard: once both sides map onto the same

@@ -62,7 +62,7 @@ struct Fuzzer {
 impl Fuzzer {
     #[new]
     #[pyo3(signature = (base_state, corpus, solutions, apply_fn, timeout=None, seed=0, max_mutations=None, mutator=None, engine=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn py_new(
         base_state: Bound<PyAny>,
         corpus: Bound<PyAny>,

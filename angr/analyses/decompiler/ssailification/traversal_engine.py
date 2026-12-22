@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 
 from angr.ailment.expression import (
     ITE,
+    BinaryOpKind,
     ComboRegister,
     Const,
     Convert,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from angr.calling_conventions import SimCC
     from angr.project import Project
 
+FRAME_LOW_SLACK = 0x1000
 CUTOFF = 15  # arbitrary; be mindful of performance as various parts will be O(N^2)
 
 
@@ -104,6 +106,13 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         self.simos = simos
         self.flavor = flavor
         self.sp_tracker = sp_tracker
+        # no object starts below the deepest stack pointer the function reaches (with a page of slack); a stack
+        # "pointer" there is a pointer difference such as &buf - &global
+        self.frame_low: int | None = None
+        if stackvars and sp_tracker is not None:
+            lowest = sp_tracker.lowest_offset(project.arch.sp_offset)
+            if lowest is not None:
+                self.frame_low = lowest - FRAME_LOW_SLACK
         self.bp_as_gpr = bp_as_gpr
         self.stackvars = stackvars
         self.use_tmps = use_tmps
@@ -251,6 +260,14 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
         return definfo
 
+    def _out_of_frame_base(self, base_offset: int, extra_offset: int) -> bool:
+        # the base lies below the frame but the access lands inside it: address the accessed bytes directly
+        return (
+            extra_offset != 0
+            and self.frame_low is not None
+            and base_offset < self.frame_low <= base_offset + extra_offset
+        )
+
     def stackvar_get(self, base_offset: int, extra_offset: int, base_size: int) -> Value:
         if extra_offset > 1 << (self.project.arch.bits - 1):
             extra_offset -= 1 << self.project.arch.bits
@@ -258,6 +275,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             # a negative offset from the saved-frame-pointer slot (rbp = sp-8 after the prologue) addresses a local,
             # not an object that starts at the base; treat it as a plain access at the concrete address. pointers
             # into the middle of a stack array (p = &arr[1]; p[-1]) must keep extending the array backwards.
+            return self.stackvar_get(base_offset + extra_offset, 0, base_size)
+        if self._out_of_frame_base(base_offset, extra_offset):
             return self.stackvar_get(base_offset + extra_offset, 0, base_size)
         concrete_offset = base_offset + extra_offset
         offset = min(concrete_offset, base_offset)
@@ -332,6 +351,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             # see stackvar_get
             self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
             return
+        if self._out_of_frame_base(base_offset, extra_offset):
+            self.stackvar_set(base_offset + extra_offset, 0, base_size, value)
+            return
         concrete_offset = base_offset + extra_offset
         offset = min(concrete_offset, base_offset)
         end_offset = max(concrete_offset, base_offset) + base_size
@@ -395,7 +417,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             for popped_offset in popped:
                 secret_stash[popped_offset].update(self.state.register_defs.pop(popped_offset, set()))
                 for def2 in secret_stash[popped_offset]:
-                    self.state.register_defs[full_offset].add(def2)
+                    self.state.register_defs[full_offset] |= {def2}
                     definfo = self.def_info[def2]
                     if definfo.variable_offset < full_offset or definfo.variable_endoffset > full_offset + full_size:
                         # UH OH. We have information from a parallel timeline about how big this var actually is...
@@ -436,8 +458,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             def_as = defs
 
         if def_as is not None:
+            frozen_def_as = frozenset(def_as)
             for suboff in range(full_offset, full_offset + full_size):
-                self.state.register_defs[suboff] = def_as
+                self.state.register_defs[suboff] = frozen_def_as
 
         return (
             self.state.live_registers[offset]
@@ -473,8 +496,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
         self.perform_def("reg", def_, offset, size, offset, size)
 
+        defs = frozenset((def_,))
         for suboff in range(offset, offset + size):
-            self.state.register_defs[suboff] = {def_}
+            self.state.register_defs[suboff] = defs
 
     def _handle_stmt_Assignment(self, stmt):
         src = self._expr(stmt.src)
@@ -794,9 +818,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         a0 = self._expr(expr.operands[0])
         a1 = self._expr(expr.operands[1])
 
-        if expr.op == "Add":
+        if expr.op == BinaryOpKind.Add:
             sign = 1
-        elif expr.op == "Sub":
+        elif expr.op == BinaryOpKind.Sub:
             sign = -1
         else:
             return set()
@@ -906,6 +930,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
     _handle_binop_ExpCmpNE = _unreachable
     _handle_binop_SarNV = _unreachable
     _handle_binop_ShrNV = _unreachable
+    _handle_binop_RolNV = _unreachable
+    _handle_binop_RorNV = _unreachable
     _handle_binop_ShlNV = _unreachable
     _handle_binop_CmpEQV = _unreachable
     _handle_binop_CmpNEV = _unreachable
@@ -930,6 +956,5 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
     _handle_unop_Clz = _unreachable
     _handle_unop_Ctz = _unreachable
     _handle_unop_GetMSBs = _unreachable
-    _handle_unop_unpack = _unreachable
     _handle_unop_Sqrt = _unreachable
     _handle_unop_RSqrtEst = _unreachable

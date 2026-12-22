@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from angr.analyses.decompiler.optimization_passes.combo_register_rewriter import ComboRegisterRewriter
+from angr.analyses.decompiler.optimization_passes.ret_expr_rewriter import RetExprRewriter
+
 from .cleanup_code_remover import CleanupCodeRemover
-from .combo_register_rewriter import ComboRegisterRewriter
 from .deref_coercion_simplifier import DerefCoercionSimplifier
 from .deref_coercion_simplifier_uninlined import DerefCoercionSimplifierUninlined
 from .error_propagation_simplifier import ErrorPropagationSimplifier
@@ -15,7 +17,6 @@ from .outliners.vec_outliner import VecOutliner
 from .pattern_match_simplifier import PatternMatchSimplifier
 from .pre_pattern_match_simplifier import PrePatternMatchSimplifier
 from .redundant_block_remover import RedundantBlockRemover
-from .ret_expr_rewriter import RetExprRewriter
 from .rust_calling_convention import RustCallingConvention
 from .security_check_remover import SecurityCheckRemover
 from .str_argument_simplifier import StrArgumentSimplifier

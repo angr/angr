@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment import Expr
+from angr.ailment.expression import BinaryOpKind
 from angr.engines.vex.claripy.ccall import (
     ARMG_CC_OP_ADC,
     ARMG_CC_OP_ADD,
@@ -43,17 +44,17 @@ _FLAG_CALLEES = {
 }
 
 # condition code -> (comparison, signed) for flags computed from ``dep_1 - dep_2``
-_SUB_CMP_OPS: dict[int, tuple[str, bool]] = {
-    ARMCondEQ: ("CmpEQ", False),
-    ARMCondNE: ("CmpNE", False),
-    ARMCondHS: ("CmpGE", False),
-    ARMCondLO: ("CmpLT", False),
-    ARMCondHI: ("CmpGT", False),
-    ARMCondLS: ("CmpLE", False),
-    ARMCondGE: ("CmpGE", True),
-    ARMCondLT: ("CmpLT", True),
-    ARMCondGT: ("CmpGT", True),
-    ARMCondLE: ("CmpLE", True),
+_SUB_CMP_OPS: dict[int, tuple[BinaryOpKind, bool]] = {
+    ARMCondEQ: (BinaryOpKind.CmpEQ, False),
+    ARMCondNE: (BinaryOpKind.CmpNE, False),
+    ARMCondHS: (BinaryOpKind.CmpGE, False),
+    ARMCondLO: (BinaryOpKind.CmpLT, False),
+    ARMCondHI: (BinaryOpKind.CmpGT, False),
+    ARMCondLS: (BinaryOpKind.CmpLE, False),
+    ARMCondGE: (BinaryOpKind.CmpGE, True),
+    ARMCondLT: (BinaryOpKind.CmpLT, True),
+    ARMCondGT: (BinaryOpKind.CmpGT, True),
+    ARMCondLE: (BinaryOpKind.CmpLE, True),
 }
 _UNSIGNED_CONDS = {ARMCondHS, ARMCondLO, ARMCondHI, ARMCondLS}
 _SIGNED_CONDS = {ARMCondGE, ARMCondLT, ARMCondGT, ARMCondLE}
@@ -148,8 +149,10 @@ class ARMCCallRewriter(CCallRewriterBase):
             return self._cmp(ccall, cmp_op, dep_1, dep_2, signed)
         if cond in {ARMCondMI, ARMCondPL}:
             # N is the sign of the (wrapped) difference, not the signed comparison
-            res = dep_1 if self._is_const(dep_2, 0) else self._binop(ccall, "Sub", dep_1, dep_2)
-            return self._cmp(ccall, "CmpLT" if cond == ARMCondMI else "CmpGE", res, self._const(ccall, 0), True)
+            res = dep_1 if self._is_const(dep_2, 0) else self._binop(ccall, BinaryOpKind.Sub, dep_1, dep_2)
+            return self._cmp(
+                ccall, BinaryOpKind.CmpLT if cond == ARMCondMI else BinaryOpKind.CmpGE, res, self._const(ccall, 0), True
+            )
         return None
 
     def _cond_add(
@@ -168,21 +171,27 @@ class ARMCCallRewriter(CCallRewriterBase):
                 return self._cmp(ccall, cmp_op, dep_1, self._const(ccall, (-c) & _MASK32), signed)
             return None
 
-        res = self._binop(ccall, "Add", dep_1, dep_2)
+        res = self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2)
         zero = self._const(ccall, 0)
         if cond in {ARMCondEQ, ARMCondNE}:
-            return self._cmp(ccall, "CmpEQ" if cond == ARMCondEQ else "CmpNE", res, zero, False)
+            return self._cmp(ccall, BinaryOpKind.CmpEQ if cond == ARMCondEQ else BinaryOpKind.CmpNE, res, zero, False)
         if cond in {ARMCondMI, ARMCondPL}:
-            return self._cmp(ccall, "CmpLT" if cond == ARMCondMI else "CmpGE", res, zero, True)
+            return self._cmp(ccall, BinaryOpKind.CmpLT if cond == ARMCondMI else BinaryOpKind.CmpGE, res, zero, True)
         if cond in {ARMCondHS, ARMCondLO}:
-            return self._cmp(ccall, "CmpLT" if cond == ARMCondHS else "CmpGE", res, dep_1, False)
+            return self._cmp(ccall, BinaryOpKind.CmpLT if cond == ARMCondHS else BinaryOpKind.CmpGE, res, dep_1, False)
         if cond == ARMCondHI:
             return self._logical(
-                ccall, "LogicalAnd", self._cmp(ccall, "CmpLT", res, dep_1, False), self._cmp(ccall, "CmpNE", res, zero)
+                ccall,
+                BinaryOpKind.LogicalAnd,
+                self._cmp(ccall, BinaryOpKind.CmpLT, res, dep_1, False),
+                self._cmp(ccall, BinaryOpKind.CmpNE, res, zero),
             )
         if cond == ARMCondLS:
             return self._logical(
-                ccall, "LogicalOr", self._cmp(ccall, "CmpGE", res, dep_1, False), self._cmp(ccall, "CmpEQ", res, zero)
+                ccall,
+                BinaryOpKind.LogicalOr,
+                self._cmp(ccall, BinaryOpKind.CmpGE, res, dep_1, False),
+                self._cmp(ccall, BinaryOpKind.CmpEQ, res, zero),
             )
         return None
 
@@ -191,10 +200,12 @@ class ARMCCallRewriter(CCallRewriterBase):
     ) -> Expr.Expression | None:
         # res = dep_1 - dep_2 - 1
         if cond in {ARMCondHS, ARMCondLO}:
-            return self._cmp(ccall, "CmpGT" if cond == ARMCondHS else "CmpLE", dep_1, dep_2, False)
+            return self._cmp(
+                ccall, BinaryOpKind.CmpGT if cond == ARMCondHS else BinaryOpKind.CmpLE, dep_1, dep_2, False
+            )
         if cond in {ARMCondEQ, ARMCondNE}:
-            rhs = self._binop(ccall, "Add", dep_2, self._const(ccall, 1))
-            return self._cmp(ccall, "CmpEQ" if cond == ARMCondEQ else "CmpNE", dep_1, rhs)
+            rhs = self._binop(ccall, BinaryOpKind.Add, dep_2, self._const(ccall, 1))
+            return self._cmp(ccall, BinaryOpKind.CmpEQ if cond == ARMCondEQ else BinaryOpKind.CmpNE, dep_1, rhs)
         return None
 
     def _cond_carry_result(
@@ -210,9 +221,9 @@ class ARMCCallRewriter(CCallRewriterBase):
         res = self._carry_result(ccall, op, dep_1, dep_2, dep_3)
         zero = self._const(ccall, 0)
         if cond in {ARMCondEQ, ARMCondNE}:
-            return self._cmp(ccall, "CmpEQ" if cond == ARMCondEQ else "CmpNE", res, zero)
+            return self._cmp(ccall, BinaryOpKind.CmpEQ if cond == ARMCondEQ else BinaryOpKind.CmpNE, res, zero)
         if cond in {ARMCondMI, ARMCondPL}:
-            return self._cmp(ccall, "CmpLT" if cond == ARMCondMI else "CmpGE", res, zero, True)
+            return self._cmp(ccall, BinaryOpKind.CmpLT if cond == ARMCondMI else BinaryOpKind.CmpGE, res, zero, True)
         return None
 
     def _cond_logic(
@@ -220,25 +231,33 @@ class ARMCCallRewriter(CCallRewriterBase):
     ) -> Expr.Expression | None:
         zero = self._const(ccall, 0)
         if cond in {ARMCondEQ, ARMCondNE}:
-            return self._cmp(ccall, "CmpEQ" if cond == ARMCondEQ else "CmpNE", res, zero)
+            return self._cmp(ccall, BinaryOpKind.CmpEQ if cond == ARMCondEQ else BinaryOpKind.CmpNE, res, zero)
         if cond in {ARMCondMI, ARMCondPL}:
-            return self._cmp(ccall, "CmpLT" if cond == ARMCondMI else "CmpGE", res, zero, True)
+            return self._cmp(ccall, BinaryOpKind.CmpLT if cond == ARMCondMI else BinaryOpKind.CmpGE, res, zero, True)
         if op == ARMG_CC_OP_LOGIC:
             if cond in {ARMCondHS, ARMCondLO}:
                 return self._is_nonzero(ccall, shco, cond == ARMCondHS)
             if cond == ARMCondHI:
                 return self._logical(
-                    ccall, "LogicalAnd", self._is_nonzero(ccall, shco, True), self._cmp(ccall, "CmpNE", res, zero)
+                    ccall,
+                    BinaryOpKind.LogicalAnd,
+                    self._is_nonzero(ccall, shco, True),
+                    self._cmp(ccall, BinaryOpKind.CmpNE, res, zero),
                 )
             if cond == ARMCondLS:
                 return self._logical(
-                    ccall, "LogicalOr", self._is_nonzero(ccall, shco, False), self._cmp(ccall, "CmpEQ", res, zero)
+                    ccall,
+                    BinaryOpKind.LogicalOr,
+                    self._is_nonzero(ccall, shco, False),
+                    self._cmp(ccall, BinaryOpKind.CmpEQ, res, zero),
                 )
         return None
 
     def _cond_copy(self, ccall: Expr.VEXCCallExpression, cond: int, nzcv: Expr.Expression) -> Expr.Expression | None:
         def flag(shift: int, is_set: bool) -> Expr.Expression:
-            return self._is_nonzero(ccall, self._binop(ccall, "And", nzcv, self._const(ccall, 1 << shift)), is_set)
+            return self._is_nonzero(
+                ccall, self._binop(ccall, BinaryOpKind.And, nzcv, self._const(ccall, 1 << shift)), is_set
+            )
 
         if cond in {ARMCondEQ, ARMCondNE}:
             return flag(ARMG_CC_SHIFT_Z, cond == ARMCondEQ)
@@ -249,25 +268,29 @@ class ARMCCallRewriter(CCallRewriterBase):
         if cond in {ARMCondVS, ARMCondVC}:
             return flag(ARMG_CC_SHIFT_V, cond == ARMCondVS)
         if cond == ARMCondHI:
-            return self._logical(ccall, "LogicalAnd", flag(ARMG_CC_SHIFT_C, True), flag(ARMG_CC_SHIFT_Z, False))
+            return self._logical(
+                ccall, BinaryOpKind.LogicalAnd, flag(ARMG_CC_SHIFT_C, True), flag(ARMG_CC_SHIFT_Z, False)
+            )
         if cond == ARMCondLS:
-            return self._logical(ccall, "LogicalOr", flag(ARMG_CC_SHIFT_C, False), flag(ARMG_CC_SHIFT_Z, True))
+            return self._logical(
+                ccall, BinaryOpKind.LogicalOr, flag(ARMG_CC_SHIFT_C, False), flag(ARMG_CC_SHIFT_Z, True)
+            )
         # N != V: bit 31 xor bit 28
         n_xor_v = self._binop(
             ccall,
-            "And",
-            self._binop(ccall, "Xor", self._shr(ccall, nzcv, ARMG_CC_SHIFT_N - ARMG_CC_SHIFT_V), nzcv),
+            BinaryOpKind.And,
+            self._binop(ccall, BinaryOpKind.Xor, self._shr(ccall, nzcv, ARMG_CC_SHIFT_N - ARMG_CC_SHIFT_V), nzcv),
             self._const(ccall, 1 << ARMG_CC_SHIFT_V),
         )
         if cond in {ARMCondGE, ARMCondLT}:
             return self._is_nonzero(ccall, n_xor_v, cond == ARMCondLT)
         if cond == ARMCondGT:
             return self._logical(
-                ccall, "LogicalAnd", flag(ARMG_CC_SHIFT_Z, False), self._is_nonzero(ccall, n_xor_v, False)
+                ccall, BinaryOpKind.LogicalAnd, flag(ARMG_CC_SHIFT_Z, False), self._is_nonzero(ccall, n_xor_v, False)
             )
         if cond == ARMCondLE:
             return self._logical(
-                ccall, "LogicalOr", flag(ARMG_CC_SHIFT_Z, True), self._is_nonzero(ccall, n_xor_v, True)
+                ccall, BinaryOpKind.LogicalOr, flag(ARMG_CC_SHIFT_Z, True), self._is_nonzero(ccall, n_xor_v, True)
             )
         return None
 
@@ -288,69 +311,81 @@ class ARMCCallRewriter(CCallRewriterBase):
 
         if flag == "c":
             if op == ARMG_CC_OP_SUB:
-                return self._cmp(ccall, "CmpGE", dep_1, dep_2, False)
+                return self._cmp(ccall, BinaryOpKind.CmpGE, dep_1, dep_2, False)
             if op == ARMG_CC_OP_ADD:
-                return self._cmp(ccall, "CmpLT", self._binop(ccall, "Add", dep_1, dep_2), dep_1, False)
+                return self._cmp(
+                    ccall, BinaryOpKind.CmpLT, self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2), dep_1, False
+                )
             if op == ARMG_CC_OP_SBB and self._is_const(dep_3, 0):
-                return self._cmp(ccall, "CmpGT", dep_1, dep_2, False)
+                return self._cmp(ccall, BinaryOpKind.CmpGT, dep_1, dep_2, False)
             if op == ARMG_CC_OP_LOGIC:
                 return dep_2
             if op in {ARMG_CC_OP_MUL, ARMG_CC_OP_MULL}:
-                return self._binop(ccall, "And", self._shr(ccall, dep_3, 1), one)
+                return self._binop(ccall, BinaryOpKind.And, self._shr(ccall, dep_3, 1), one)
             if op == ARMG_CC_OP_COPY:
-                return self._binop(ccall, "And", self._shr(ccall, dep_1, ARMG_CC_SHIFT_C), one)
+                return self._binop(ccall, BinaryOpKind.And, self._shr(ccall, dep_1, ARMG_CC_SHIFT_C), one)
             return None
 
         if flag == "n":
             if op == ARMG_CC_OP_SUB:
-                res = dep_1 if self._is_const(dep_2, 0) else self._binop(ccall, "Sub", dep_1, dep_2)
-                return self._cmp(ccall, "CmpLT", res, zero, True)
+                res = dep_1 if self._is_const(dep_2, 0) else self._binop(ccall, BinaryOpKind.Sub, dep_1, dep_2)
+                return self._cmp(ccall, BinaryOpKind.CmpLT, res, zero, True)
             if op == ARMG_CC_OP_ADD:
-                return self._cmp(ccall, "CmpLT", self._binop(ccall, "Add", dep_1, dep_2), zero, True)
+                return self._cmp(
+                    ccall, BinaryOpKind.CmpLT, self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2), zero, True
+                )
             if op in {ARMG_CC_OP_ADC, ARMG_CC_OP_SBB}:
-                return self._cmp(ccall, "CmpLT", self._carry_result(ccall, op, dep_1, dep_2, dep_3), zero, True)
+                return self._cmp(
+                    ccall, BinaryOpKind.CmpLT, self._carry_result(ccall, op, dep_1, dep_2, dep_3), zero, True
+                )
             if op in {ARMG_CC_OP_LOGIC, ARMG_CC_OP_MUL}:
-                return self._cmp(ccall, "CmpLT", dep_1, zero, True)
+                return self._cmp(ccall, BinaryOpKind.CmpLT, dep_1, zero, True)
             if op == ARMG_CC_OP_MULL:
-                return self._cmp(ccall, "CmpLT", dep_2, zero, True)
+                return self._cmp(ccall, BinaryOpKind.CmpLT, dep_2, zero, True)
             if op == ARMG_CC_OP_COPY:
-                return self._binop(ccall, "And", self._shr(ccall, dep_1, ARMG_CC_SHIFT_N), one)
+                return self._binop(ccall, BinaryOpKind.And, self._shr(ccall, dep_1, ARMG_CC_SHIFT_N), one)
             return None
 
         if flag == "z":
             if op == ARMG_CC_OP_SUB:
-                return self._cmp(ccall, "CmpEQ", dep_1, dep_2)
+                return self._cmp(ccall, BinaryOpKind.CmpEQ, dep_1, dep_2)
             if op == ARMG_CC_OP_ADD:
-                return self._cmp(ccall, "CmpEQ", self._binop(ccall, "Add", dep_1, dep_2), zero)
+                return self._cmp(ccall, BinaryOpKind.CmpEQ, self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2), zero)
             if op in {ARMG_CC_OP_ADC, ARMG_CC_OP_SBB}:
-                return self._cmp(ccall, "CmpEQ", self._carry_result(ccall, op, dep_1, dep_2, dep_3), zero)
+                return self._cmp(ccall, BinaryOpKind.CmpEQ, self._carry_result(ccall, op, dep_1, dep_2, dep_3), zero)
             if op in {ARMG_CC_OP_LOGIC, ARMG_CC_OP_MUL}:
-                return self._cmp(ccall, "CmpEQ", dep_1, zero)
+                return self._cmp(ccall, BinaryOpKind.CmpEQ, dep_1, zero)
             if op == ARMG_CC_OP_MULL:
-                return self._cmp(ccall, "CmpEQ", self._binop(ccall, "Or", dep_1, dep_2), zero)
+                return self._cmp(ccall, BinaryOpKind.CmpEQ, self._binop(ccall, BinaryOpKind.Or, dep_1, dep_2), zero)
             if op == ARMG_CC_OP_COPY:
-                return self._binop(ccall, "And", self._shr(ccall, dep_1, ARMG_CC_SHIFT_Z), one)
+                return self._binop(ccall, BinaryOpKind.And, self._shr(ccall, dep_1, ARMG_CC_SHIFT_Z), one)
             return None
 
         if flag == "v":
             if op == ARMG_CC_OP_SUB:
-                res = self._binop(ccall, "Sub", dep_1, dep_2)
+                res = self._binop(ccall, BinaryOpKind.Sub, dep_1, dep_2)
                 v = self._binop(
-                    ccall, "And", self._binop(ccall, "Xor", dep_1, dep_2), self._binop(ccall, "Xor", dep_1, res)
+                    ccall,
+                    BinaryOpKind.And,
+                    self._binop(ccall, BinaryOpKind.Xor, dep_1, dep_2),
+                    self._binop(ccall, BinaryOpKind.Xor, dep_1, res),
                 )
                 return self._shr(ccall, v, 31)
             if op == ARMG_CC_OP_ADD:
-                res = self._binop(ccall, "Add", dep_1, dep_2)
+                res = self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2)
                 v = self._binop(
-                    ccall, "And", self._binop(ccall, "Xor", res, dep_1), self._binop(ccall, "Xor", res, dep_2)
+                    ccall,
+                    BinaryOpKind.And,
+                    self._binop(ccall, BinaryOpKind.Xor, res, dep_1),
+                    self._binop(ccall, BinaryOpKind.Xor, res, dep_2),
                 )
                 return self._shr(ccall, v, 31)
             if op == ARMG_CC_OP_LOGIC:
                 return dep_3
             if op in {ARMG_CC_OP_MUL, ARMG_CC_OP_MULL}:
-                return self._binop(ccall, "And", dep_3, one)
+                return self._binop(ccall, BinaryOpKind.And, dep_3, one)
             if op == ARMG_CC_OP_COPY:
-                return self._binop(ccall, "And", self._shr(ccall, dep_1, ARMG_CC_SHIFT_V), one)
+                return self._binop(ccall, BinaryOpKind.And, self._shr(ccall, dep_1, ARMG_CC_SHIFT_V), one)
             return None
 
         return None
@@ -374,10 +409,10 @@ class ARMCCallRewriter(CCallRewriterBase):
         dep_3: Expr.Expression,
     ) -> Expr.BinaryOp:
         if op == ARMG_CC_OP_ADC:
-            return self._binop(ccall, "Add", self._binop(ccall, "Add", dep_1, dep_2), dep_3)
+            return self._binop(ccall, BinaryOpKind.Add, self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2), dep_3)
         # SBB: dep_1 - dep_2 - (dep_3 ^ 1)
-        borrow = self._binop(ccall, "Xor", dep_3, self._const(ccall, 1))
-        return self._binop(ccall, "Sub", self._binop(ccall, "Sub", dep_1, dep_2), borrow)
+        borrow = self._binop(ccall, BinaryOpKind.Xor, dep_3, self._const(ccall, 1))
+        return self._binop(ccall, BinaryOpKind.Sub, self._binop(ccall, BinaryOpKind.Sub, dep_1, dep_2), borrow)
 
     @staticmethod
     def _is_const(expr: Expr.Expression, value: int) -> bool:
@@ -386,22 +421,29 @@ class ARMCCallRewriter(CCallRewriterBase):
     def _const(self, ccall: Expr.VEXCCallExpression, value: int, bits: int = 32) -> Expr.Const:
         return Expr.Const(self.ail_manager.next_atom(), value, bits, **ccall.tags)
 
-    def _binop(self, ccall: Expr.VEXCCallExpression, op: str, a: Expr.Expression, b: Expr.Expression) -> Expr.BinaryOp:
+    def _binop(
+        self, ccall: Expr.VEXCCallExpression, op: BinaryOpKind, a: Expr.Expression, b: Expr.Expression
+    ) -> Expr.BinaryOp:
         return Expr.BinaryOp(self.ail_manager.next_atom(), op, (a, b), False, **ccall.tags)
 
     def _shr(self, ccall: Expr.VEXCCallExpression, a: Expr.Expression, amount: int) -> Expr.BinaryOp:
-        return self._binop(ccall, "Shr", a, self._const(ccall, amount, 8))
+        return self._binop(ccall, BinaryOpKind.Shr, a, self._const(ccall, amount, 8))
 
     def _cmp(
-        self, ccall: Expr.VEXCCallExpression, op: str, a: Expr.Expression, b: Expr.Expression, signed: bool = False
+        self,
+        ccall: Expr.VEXCCallExpression,
+        op: BinaryOpKind,
+        a: Expr.Expression,
+        b: Expr.Expression,
+        signed: bool = False,
     ) -> Expr.BinaryOp:
         return Expr.BinaryOp(self.ail_manager.next_atom(), op, (a, b), signed, bits=1, **ccall.tags)
 
     def _is_nonzero(self, ccall: Expr.VEXCCallExpression, a: Expr.Expression, nonzero: bool) -> Expr.BinaryOp:
-        return self._cmp(ccall, "CmpNE" if nonzero else "CmpEQ", a, self._const(ccall, 0, a.bits))
+        return self._cmp(ccall, BinaryOpKind.CmpNE if nonzero else BinaryOpKind.CmpEQ, a, self._const(ccall, 0, a.bits))
 
     def _logical(
-        self, ccall: Expr.VEXCCallExpression, op: str, a: Expr.Expression, b: Expr.Expression
+        self, ccall: Expr.VEXCCallExpression, op: BinaryOpKind, a: Expr.Expression, b: Expr.Expression
     ) -> Expr.BinaryOp:
         return Expr.BinaryOp(self.ail_manager.next_atom(), op, (a, b), False, bits=1, **ccall.tags)
 

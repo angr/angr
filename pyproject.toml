@@ -6,13 +6,15 @@
 requires = [
     "setuptools>=77.0.0",
     "setuptools-rust",
-    "pyvex==10.0.9.dev0",
-    "grpcio-tools>=1.80,<1.86",
+    "scikit-build-core[setuptools]>=1.1",
+    "nanobind>=3.1.0",
+    "pyvex==10.0.10.dev0",
+    "grpcio-tools>=1.80,<1.87",
     "protobuf>=6.31.1,<8",
-    "z3-solver==5.4.1.0",
+    "z3-solver==5.5.0.0",
     "pefile; sys_platform == 'win32'",
 ]
-build-backend = "setuptools.build_meta"
+build-backend = "scikit_build_core.setuptools.build_meta"
 
 [project]
 name = "angr"
@@ -30,12 +32,12 @@ requires-python = ">=3.12"
 dependencies = [
     "cxxheaderparser~=2.0",
     "GitPython",
-    "angr-data~=0.3.0",
-    "archinfo==10.0.9.dev0",
+    "angr-data~=0.4.1",
+    "archinfo==10.0.10.dev0",
     "cachetools>=7.0,<9.0",
     "capstone==5.0.9",
     "cffi>=1.14.0",
-    "cle==10.0.9.dev0",
+    "cle==10.0.10.dev0",
     "lmdb==3.0.0",
     "msgspec; implementation_name == 'cpython'",
     "mulpyplexer",
@@ -46,11 +48,11 @@ dependencies = [
     "platformdirs>=4.0,<5.0",
     "pydemumble~=0.1.3",
     "pypcode==4.1.0",
-    "pyvex==10.0.9.dev0",
+    "pyvex==10.0.10.dev0",
     "rich>=13.1.0",
     "sortedcontainers~=2.4.0",
     "typing-extensions",
-    "z3-solver==5.4.1.0",
+    "z3-solver==5.5.0.0",
     "colorama;platform_system=='Windows'",
 ]
 dynamic = ["version"]
@@ -115,6 +117,10 @@ version = { attr = "angr.__version__" }
 target = "angr.rustylib"
 path = "native/angr/Cargo.toml"
 debug = false
+
+[tool.scikit-build]
+cmake.source-dir = "native/unicornlib"
+editable.mode = "inplace"
 
 [tool.distutils.bdist_wheel]
 py_limited_api = "cp312"
@@ -181,9 +187,7 @@ ignore = [
     "N999",
 ]
 "angr/procedures/definitions/*" = [ # TODO: Move to exclude
-    "F601", # TODO: BUG! This hides bugs! See: https://github.com/angr/angr/issues/3685
     "E501", # No line length check
-    "F401",
 ]
 "angr/state_plugins/solver.py" = [
     "E501", # Long docstrings with examples

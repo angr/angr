@@ -15,6 +15,11 @@ class KnowledgeBasePlugin:
         super().__init__()
         self._kb = kb
 
+    @property
+    def kb(self) -> KnowledgeBase:
+        """The knowledge base that this plugin belongs to."""
+        return self._kb
+
     def copy(self):
         raise NotImplementedError
 

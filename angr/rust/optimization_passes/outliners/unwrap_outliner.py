@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from angr.ailment.expression import BinaryOp, Call, Const, Load, StringLiteral, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Load, StringLiteral, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, SideEffectStatement
+from angr.analyses.decompiler.mixins import CFAMixin, CFGTransformationMixin, DFAMixin, SRDAMixin, SSAVariableMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.analyses.decompiler.variable_map import variable_map_of
-from angr.rust.mixins import CFAMixin, CFGTransformationMixin, DFAMixin, SRDAMixin, SSAVariableMixin
 from angr.rust.sim_type import RustSimTypeFunction, RustSimTypeInt, RustSimTypeOption, RustSimTypeResult
-from angr.rust.utils.ail import unwrap_stack_vvar_reference
+from angr.utils.ail import unwrap_stack_vvar_reference
 
 RESULT_UNWRAP_FAILED_FUNCTION = "core::result::unwrap_failed"
 OPTION_UNWRAP_FAILED_FUNCTION = "core::option::unwrap_failed"
@@ -45,7 +45,7 @@ class UnwrapSimplifierState:
         if isinstance(condition.operands[1], Const):
             op = condition.op
             if (
-                op == "CmpEQ"
+                op == BinaryOpKind.CmpEQ
                 and isinstance(jump.true_target, Const)
                 and (jump.true_target.value, jump.true_target_idx)
                 == (
@@ -53,7 +53,7 @@ class UnwrapSimplifierState:
                     self.unwrap_failed_block.idx,
                 )
             ) or (
-                op == "CmpNE"
+                op == BinaryOpKind.CmpNE
                 and isinstance(jump.false_target, Const)
                 and (jump.false_target.value, jump.false_target_idx)
                 == (

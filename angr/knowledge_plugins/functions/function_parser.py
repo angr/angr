@@ -120,6 +120,7 @@ class FunctionParser:
             flavored.prototype_source = function.prototype_sources[flavor].value
         obj.info = function.info.to_json().encode("utf-8") if function.info else b""
         obj.ran_cca = function.ran_cca
+        obj.sp_delta = function.sp_delta
         obj.previous_names.extend(function.previous_names)
 
         # signature matched?
@@ -172,6 +173,7 @@ class FunctionParser:
     def parse_from_cmsg(cmsg, function_manager=None, project=None, meta_only: bool = False):
         """
         :param cmsg: The data to instantiate the <Function> from.
+        :param meta_only: Only load the metadata of the function. The graph of the function is not decoded.
 
         :return Function:
         """
@@ -187,7 +189,7 @@ class FunctionParser:
         if cmsg.HasField("returning"):
             returning = cmsg.returning
 
-        if cmsg.graph_blob:
+        if cmsg.graph_blob and not meta_only:
             graph = FunctionGraph.from_bytes(cmsg.graph_blob)
             if graph.func_addr != cmsg.ea:
                 raise ValueError(f"Function graph of {graph.func_addr:#x} stored under {cmsg.ea:#x}")
@@ -211,7 +213,7 @@ class FunctionParser:
         obj._is_simprocedure = cmsg.is_simprocedure
         obj._is_plt = cmsg.is_plt
         obj._name = cmsg.name
-        obj.binary_name = cmsg.binary_name or obj._get_initial_binary_name()
+        obj._binary_name = cmsg.binary_name or obj._get_initial_binary_name()
         if returning is not None:
             obj.returning = returning
         for flavored in cmsg.flavored_prototypes:
@@ -224,7 +226,7 @@ class FunctionParser:
             # a SimProcedure (or syscall) overrides the stored prototype and calling convention
             obj._init_prototype_and_calling_convention()
         obj._project = project
-        obj.normalized = cmsg.normalized
+        obj._normalized = cmsg.normalized
         if cmsg.info:
             info = _decode_info(cmsg.info)
             obj._info.data = info
@@ -232,8 +234,9 @@ class FunctionParser:
                 for key, value in info.items():
                     if key.startswith("is_") and value is True:
                         function_manager.add_key_func_addr(key[3:], cmsg.ea)
-        obj.is_default_name = cmsg.is_default_name
-        obj.ran_cca = cmsg.ran_cca
+        obj._is_default_name = cmsg.is_default_name
+        obj._ran_cca = cmsg.ran_cca
+        obj._sp_delta = cmsg.sp_delta
         obj.previous_names = list(cmsg.previous_names)
 
         # signature matched?
@@ -246,16 +249,20 @@ class FunctionParser:
         else:
             raise ValueError(f"Cannot convert SignatureSource enum {cmsg.matched_from} to Function.from_signature.")
 
+        if meta_only:
+            # a meta-only function does not have a graph
+            obj.meta_only = True
+            obj.read_only = True
+            obj._dirty = False
+            return obj
+
         if cmsg.graph_blob:
             obj._block_addrs_cache = None
-            if meta_only:
-                obj.meta_only = True  # can't be serialized again when evicted from the cache
-            else:
-                obj.update_func_block_count()
+            obj.update_func_block_count()
             obj._dirty = False
             return obj
 
         # Fall back to angrDb V1 legacy function record.
         from angr.angrdb.v1 import AngrDbV1  # pylint:disable=import-outside-toplevel
 
-        return AngrDbV1.parse_function(cmsg, obj, project, meta_only)
+        return AngrDbV1.parse_function(cmsg, obj, project)

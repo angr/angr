@@ -40,8 +40,7 @@ else:
         _kind: SK
         _kinds: frozenset[SK]
         _match_kinds: frozenset[SK]
-        _match_kind_ints: frozenset[int]
-        _match_kind_int_single: int | None
+        _match_kind_single: SK | None
 
         def __init__(cls, name, bases, namespace, **kwargs):
             super().__init__(name, bases, namespace, **kwargs)
@@ -53,21 +52,17 @@ else:
                     cls._match_kinds = frozenset({kind})
             else:
                 cls._match_kinds = kinds if isinstance(kinds, frozenset) else frozenset(kinds)
-            # Mirror as a plain-int frozenset; see
-            # ``expression._AilMarkerMeta`` for rationale.
             if hasattr(cls, "_match_kinds"):
-                cls._match_kind_ints = frozenset(int(k) for k in cls._match_kinds)
-                cls._match_kind_int_single = (
-                    next(iter(cls._match_kind_ints)) if len(cls._match_kind_ints) == 1 else None
-                )
+                cls._match_kind_single = next(iter(cls._match_kinds)) if len(cls._match_kinds) == 1 else None
 
         def __instancecheck__(cls, instance: Any) -> bool:
             if type(instance) is not _Statement:
                 return False
-            k = cls._match_kind_int_single
+            kind = instance.kind
+            k = cls._match_kind_single
             if k is not None:
-                return instance.pykind == k
-            return instance.pykind in cls._match_kind_ints
+                return kind == k
+            return kind in cls._match_kinds
 
         def __subclasscheck__(cls, subclass: type) -> bool:
             return subclass is cls

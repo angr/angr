@@ -20,6 +20,7 @@ import cle
 import pefile
 
 from angr import sim_options as o
+from angr.analyses.unpacker.binary_data import get_binary_data
 from angr.engines.unicorn import SimEngineUnicorn
 from angr.errors import (
     AngrError,
@@ -31,7 +32,7 @@ from angr.errors import (
 )
 from angr.procedures.definitions import SIM_LIBRARIES, load_win32api_definitions
 from angr.simos.windows import SecurityCookieInit
-from angr.state_plugins.unicorn_engine import STOP
+from angr.unicornlib import StopReason as UnicornStopReason
 
 from .apis import (
     API_HANDLERS,
@@ -298,8 +299,7 @@ class WindowsEmulator:
         self.image_base: int = main.mapped_base
         name = ntpath.basename(project.filename or "sample.exe")
         self.image_path = image_path or ("C:\\Users\\admin\\Desktop\\" + (name if "." in name else "sample.exe"))
-        with open(main.binary, "rb") as f:
-            self.image_file: bytes = f.read()
+        self.image_file: bytes = get_binary_data(main)
         self.pe = pefile.PE(data=self.image_file, fast_load=True)
         self.pe.parse_data_directories(
             directories=[
@@ -485,7 +485,6 @@ class WindowsEmulator:
         Write memory that may hold code that has already run.
         """
         self.write(addr, data)
-        self.state.unicorn.uncache_region(addr, len(data))
 
     def _commit(self, addr: int, size: int) -> bool:
         """
@@ -644,7 +643,6 @@ class WindowsEmulator:
         for page in range(start, end, PAGE):
             page_perms = perms & ~4 if self._is_watched(page) else perms
             self.state.memory.permissions(page, page_perms, priv=True)
-        self.state.unicorn.uncache_region(start, end - start)
 
     def add_stop_point(self, addr: int) -> None:
         """
@@ -1482,13 +1480,10 @@ class WindowsEmulator:
         self.state = state.copy()
         for page in pages:
             self.state.memory.permissions(page, self.perms(page) | 4, priv=True)
-            self.state.unicorn.uncache_region(page, PAGE)
         try:
             yield
         finally:
             self.state = state
-            for page in pages:
-                state.unicorn.uncache_region(page, PAGE)
 
     def _trace_step(self, max_blocks: int) -> bool:
         """
@@ -1572,7 +1567,6 @@ class WindowsEmulator:
         for page in range(begin, end, PAGE):
             perms = self.perms(page)
             self.state.memory.permissions(page, perms | 4 if executable else perms & ~4, priv=True)
-        self.state.unicorn.uncache_region(begin, end - begin)
 
     def watch_page_after_leaving(self, page: int) -> None:
         """
@@ -1773,7 +1767,10 @@ class WindowsEmulator:
 
     @staticmethod
     def _take_unmapped_fault(state: SimState) -> int | None:
-        if state.unicorn.stop_reason not in (STOP.STOP_ERROR, STOP.STOP_SEGFAULT) or not state.unicorn.error:
+        if (
+            state.unicorn.stop_reason not in (UnicornStopReason.STOP_ERROR, UnicornStopReason.STOP_SEGFAULT)
+            or not state.unicorn.error
+        ):
             return None
         match = _UNMAPPED_RE.search(state.unicorn.error)
         state.unicorn.error = None
@@ -1903,7 +1900,7 @@ class WindowsEmulator:
             fault = None
             if successors.sort == "Unicorn":
                 fault = self._take_unmapped_fault(new_state)
-                if new_state.unicorn.stop_reason in (STOP.STOP_ERROR, STOP.STOP_SEGFAULT):
+                if new_state.unicorn.stop_reason in (UnicornStopReason.STOP_ERROR, UnicornStopReason.STOP_SEGFAULT):
                     # The engine never retries a block natively once the block faulted. Our faults come from lazy
                     # commits and execution traps and are transient, so we forget them.
                     self._forget_native_failures()
@@ -1916,7 +1913,7 @@ class WindowsEmulator:
             if (
                 len(self.threads) > 1
                 and successors.sort == "Unicorn"
-                and new_state.unicorn.stop_reason == STOP.STOP_NORMAL
+                and new_state.unicorn.stop_reason == UnicornStopReason.STOP_NORMAL
                 and new_state.addr not in self.api_slots
                 and new_state.addr not in self._continuations
             ):

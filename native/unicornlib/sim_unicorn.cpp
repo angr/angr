@@ -29,15 +29,12 @@ extern "C" {
 
 
 #include "sim_unicorn.hpp"
-//#include "log.h"
 
-std::map<uint64_t, caches_t> global_cache;
-
-State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls):
+State::State(uc_engine *_uc, simos_t curr_os, bool symb_addrs, bool symb_cond, bool symb_syscalls):
   uc(_uc), simos(curr_os), handle_symbolic_addrs(symb_addrs), handle_symbolic_conditions(symb_cond),
   handle_symbolic_syscalls(symb_syscalls) {
 	hooked = false;
-	h_read = h_write = h_block = h_prot = 0;
+	h_read = h_write = h_block = h_prot = h_intr = 0;
 	max_steps = cur_steps = 0;
 	stopped = true;
 	stop_details.stop_reason = STOP_NOSTART;
@@ -50,16 +47,6 @@ State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addr
 	vex_guest = VexArch_INVALID;
 	syscall_count = 0;
 	uc_context_alloc(uc, &saved_regs);
-	executed_pages_iterator = NULL;
-	mem_updates_head = NULL;
-
-	auto it = global_cache.find(cache_key);
-	if (it == global_cache.end()) {
-		page_cache = new PageCache();
-		global_cache[cache_key] = {page_cache};
-	} else {
-		page_cache = it->second.page_cache;
-	}
 	arch = *((uc_arch*)uc); // unicorn hides all its internals...
 	unicorn_mode = *((uc_mode*)((uc_arch*)uc + 1));
 	curr_block_details.reset();
@@ -77,21 +64,13 @@ State::State(uc_engine *_uc, uint64_t cache_key, simos_t curr_os, bool symb_addr
  */
 void State::hook() {
 	if (hooked) {
-		//LOG_D("already hooked");
 		return ;
 	}
-	uc_err err;
-	err = uc_hook_add(uc, &h_read, UC_HOOK_MEM_READ, (void *)hook_mem_read, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_write, UC_HOOK_MEM_WRITE, (void *)hook_mem_write, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_block, UC_HOOK_BLOCK, (void *)hook_block, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_prot, UC_HOOK_MEM_PROT, (void *)hook_mem_prot, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_unmap, UC_HOOK_MEM_UNMAPPED, (void *)hook_mem_unmapped, this, 1, 0);
-
-	err = uc_hook_add(uc, &h_intr, UC_HOOK_INTR, (void *)hook_intr, this, 1, 0);
+	uc_hook_add(uc, &h_read, UC_HOOK_MEM_READ, (void *)hook_mem_read, this, 1, 0);
+	uc_hook_add(uc, &h_write, UC_HOOK_MEM_WRITE, (void *)hook_mem_write, this, 1, 0);
+	uc_hook_add(uc, &h_block, UC_HOOK_BLOCK, (void *)hook_block, this, 1, 0);
+	uc_hook_add(uc, &h_prot, UC_HOOK_MEM_PROT, (void *)hook_mem_prot, this, 1, 0);
+	uc_hook_add(uc, &h_intr, UC_HOOK_INTR, (void *)hook_intr, this, 1, 0);
 
 	hooked = true;
 }
@@ -100,16 +79,14 @@ void State::unhook() {
 	if (!hooked)
 		return ;
 
-	uc_err err;
-	err = uc_hook_del(uc, h_read);
-	err = uc_hook_del(uc, h_write);
-	err = uc_hook_del(uc, h_block);
-	err = uc_hook_del(uc, h_prot);
-	err = uc_hook_del(uc, h_unmap);
-	err = uc_hook_del(uc, h_intr);
+	uc_hook_del(uc, h_read);
+	uc_hook_del(uc, h_write);
+	uc_hook_del(uc, h_block);
+	uc_hook_del(uc, h_prot);
+	uc_hook_del(uc, h_intr);
 
 	hooked = false;
-	h_read = h_write = h_block = h_prot = h_unmap = 0;
+	h_read = h_write = h_block = h_prot = h_intr = 0;
 }
 
 uc_err State::start(address_t pc, uint64_t step) {
@@ -252,25 +229,6 @@ bool State::step(address_t current_address, int32_t size, bool check_stop_points
 }
 
 void State::commit() {
-	// mark memory sync status
-	// we might miss some dirty bits, this happens if hitting the memory
-	// write before mapping
-	/*  THIS SHOULDN'T BE REQUIRED, we have the same logic to do this in the page activation code
-	for (auto it = mem_writes.begin(); it != mem_writes.end(); it++) {
-		if (it->clean == -1) {
-			taint_t *bitmap = page_lookup(it->address);
-			if (it->is_symbolic) {
-				memset(&bitmap[it->address & 0xFFFULL], TAINT_SYMBOLIC, sizeof(taint_t) * it->size);
-			}
-			else {
-				memset(&bitmap[it->address & 0xFFFULL], TAINT_DIRTY, sizeof(taint_t) * it->size);
-				it->clean = (1 << it->size) - 1;
-				//LOG_D("commit: lazy initialize mem_write [%#lx, %#lx]", it->address, it->address + it->size);
-			}
-		}
-	}
-	*/
-
 	// clear memory rollback status
 	mem_writes.clear();
 	cur_steps++;
@@ -428,7 +386,6 @@ void State::rollback() {
 	for (auto rit = mem_writes.rbegin(); rit != mem_writes.rend(); rit++) {
 		uc_err err = uc_mem_write(uc, rit->address, rit->value.data(), rit->size);
 		if (err) {
-			//LOG_I("rollback: %s", uc_strerror(err));
 			break;
 		}
 		auto page = page_lookup(rit->address);
@@ -448,8 +405,13 @@ void State::rollback() {
 	// restore registers
 	uc_context_restore(uc, saved_regs);
 
-	if (track_bbls) bbl_addrs.pop_back();
-	if (track_stack) stack_pointers.pop_back();
+	// Forget the block that was in progress, keeping one entry per committed block. A stop can roll back more than
+	// once, or after it committed the block that it stops in, so count the entries rather than pop one.
+	// cur_steps is -1 until the first block is hooked.
+	if (cur_steps != (uint64_t)-1) {
+		if (track_bbls) bbl_addrs.resize(cur_steps);
+		if (track_stack) stack_pointers.resize(cur_steps);
+	}
 }
 
 /*
@@ -498,59 +460,26 @@ void State::page_activate(address_t address, uint8_t *taint, uint8_t *data) {
 			// I'm not 100% sure that this is necessarily a bug condition.
 		}
 	}
-
-	/*  SHOULD NOT BE NECESSARY
-	for (auto a = mem_writes.begin(); a != mem_writes.end(); a++)
-		if (a->clean == -1 && (a->address & ~0xFFFULL) == address) {
-			// This mapping was prompted by this write.
-			// initialize this memory access immediately so that the
-			// record is valid.
-			//printf("page_activate: lazy initialize mem_write [%#lx, %#lx]\n", a->address, a->address + a->size);
-			if (data == NULL) {
-				memset(&bitmap[a->address & 0xFFFULL], TAINT_DIRTY, sizeof(taint_t) * a->size);
-				a->clean = (1ULL << a->size) - 1;
-			} else {
-				a->clean = 0;
-				for (int i = 0; i < a->size; i++) {
-					if (bitmap[(a->address & 0xFFFULL) + i] == TAINT_SYMBOLIC) {
-						a->clean |= 1 << i;
-					}
-				}
-				memset(&bitmap[a->address & 0xFFFULL], TAINT_CLEAN, sizeof(taint_t) * a->size);
-				memcpy(a->value, &data[a->address & 0xFFFULL], a->size);
-			}
-		}
-	*/
 }
 
-mem_update_t *State::sync() {
+std::vector<std::pair<address_t, uint64_t>> State::sync() {
+	std::vector<std::pair<address_t, uint64_t>> updates;
 	for (auto it = active_pages.begin(); it != active_pages.end(); it++) {
 		uint8_t *dirty = it->second.dirty;
 		if (dirty == NULL) {
 			// nothing to sync, direct mapped :)
 			continue;
 		}
-		//LOG_D("found active page %#lx (%p)", it->first, dirty);
 		for (uint64_t i = 0; i < ANGR_PAGE_SIZE; i++)
 			if (bitmap_get(dirty, i)) {
 				uint64_t j = i;
 				while (j < ANGR_PAGE_SIZE && bitmap_get(dirty, j)) j++;
-
-				char buf[ANGR_PAGE_SIZE];
-				uc_mem_read(uc, it->first + i, buf, j - i);
-				//LOG_D("sync [%#lx, %#lx] = %#lx", it->first + i, it->first + j, *(uint64_t *)buf);
-
-				mem_update_t *range = new mem_update_t;
-				range->address = it->first + i;
-				range->length = j - i;
-				range->next = mem_updates_head;
-				mem_updates_head = range;
-
+				updates.emplace_back(it->first + i, j - i);
 				i = j;
 			}
 	}
 
-	return mem_updates_head;
+	return updates;
 }
 
 void State::set_last_block_details(address_t block_addr, int64_t curr_count, int64_t tot_count) {
@@ -565,99 +494,6 @@ void State::set_stops(uint64_t count, address_t *stops) {
 	for (auto i = 0; i < count; i++) {
 		stop_points.insert(stops[i]);
 	}
-}
-
-std::pair<address_t, size_t> State::cache_page(address_t address, size_t size, char* bytes, uint64_t permissions) {
-	assert(address % 0x1000 == 0);
-	assert(size % 0x1000 == 0);
-
-	for (auto offset = 0; offset < size; offset += 0x1000) {
-		auto page = page_cache->find(address+offset);
-		if (page != page_cache->end()) {
-			fprintf(stderr, "[%#" PRIx64 ", %#" PRIx64 "](%#zx) already in cache.\n", address+offset, address+offset + 0x1000, 0x1000lu);
-			assert(page->second.size == 0x1000);
-			assert(memcmp(page->second.bytes, bytes + offset, 0x1000) == 0);
-
-			continue;
-		}
-
-		uint8_t *copy = (uint8_t *)malloc(0x1000);
-		CachedPage cached_page = {
-			0x1000,
-			copy,
-			permissions
-		};
-		// address should be aligned to 0x1000
-		memcpy(copy, &bytes[offset], 0x1000);
-		page_cache->insert(std::pair<address_t, CachedPage>(address+offset, cached_page));
-	}
-	return std::make_pair(address, size);
-}
-
-void State::wipe_page_from_cache(address_t address) {
-	auto page = page_cache->find(address);
-	if (page != page_cache->end()) {
-		//printf("Internal: unmapping %#llx size %#x, result %#x", page->first, page->second.size, uc_mem_unmap(uc, page->first, page->second.size));
-		uc_err err = uc_mem_unmap(uc, page->first, page->second.size);
-		//if (err) {
-		//	fprintf(stderr, "wipe_page_from_cache [%#lx, %#lx]: %s\n", page->first, page->first + page->second.size, uc_strerror(err));
-		//}
-		free(page->second.bytes); // might explode
-		page_cache->erase(page);
-	}
-	else {
-		//printf("Uh oh! Couldn't find page at %#llx\n", address);
-	}
-}
-
-void State::uncache_pages_touching_region(address_t address, uint64_t length) {
-	address &= ~(0x1000-1);
-	for (auto offset = 0; offset < length; offset += 0x1000) {
-				wipe_page_from_cache(address + offset);
-	}
-
-}
-
-void State::clear_page_cache() {
-	while (!page_cache->empty()) {
-		wipe_page_from_cache(page_cache->begin()->first);
-	}
-}
-
-bool State::map_cache(address_t address, size_t size) {
-	assert(address % 0x1000 == 0);
-	assert(size % 0x1000 == 0);
-
-	bool success = true;
-
-	for (auto offset = 0; offset < size; offset += 0x1000) {
-		auto page = page_cache->find(address+offset);
-		if (page == page_cache->end())
-		{
-			success = false;
-			continue;
-		}
-
-		auto cached_page = page->second;
-		size_t page_size = cached_page.size;
-		uint8_t *bytes = cached_page.bytes;
-		uint64_t permissions = cached_page.perms;
-
-		assert(page_size == 0x1000);
-
-		//LOG_D("hit cache [%#lx, %#lx]", address, address + size);
-		uc_err err = uc_mem_map_ptr(uc, page->first, page_size, permissions, bytes);
-		if (err) {
-			fprintf(stderr, "map_cache [%#lx, %#lx]: %s\n", address, address + size, uc_strerror(err));
-			success = false;
-			continue;
-		}
-	}
-	return success;
-}
-
-bool State::in_cache(address_t address) const {
-	return page_cache->find(address) != page_cache->end();
 }
 
 // Finds tainted data in the provided range and returns the address.
@@ -719,7 +555,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 	record.value.resize(size);
 	uc_err err = uc_mem_read(uc, address, record.value.data(), size);
 	if (err == UC_ERR_READ_UNMAPPED) {
-		if (py_mem_callback(uc, UC_MEM_WRITE_UNMAPPED, address, size, 0, (void*)0)) {
+		if (py_mem_callback(UC_MEM_WRITE_UNMAPPED, address, size, 0)) {
 			// the callback mapped the page, so we can now read the bytes that a rollback restores
 			err = uc_mem_read(uc, address, record.value.data(), size);
 		}
@@ -2759,8 +2595,6 @@ void State::perform_cgc_receive() {
 }
 
 void State::perform_cgc_transmit() {
-	// basically an implementation of the cgc transmit syscall
-	//printf(".. TRANSMIT!\n");
 	uint32_t fd, buf, count, tx_bytes;
 	uc_err err;
 
@@ -2778,9 +2612,8 @@ void State::perform_cgc_transmit() {
 
 		err = uc_mem_read(uc, buf, dup_buf, count);
 		if (err == UC_ERR_READ_UNMAPPED) {
-			py_mem_callback(uc, UC_MEM_READ_UNMAPPED, buf, count, 0, (void*)0);
+			py_mem_callback(UC_MEM_READ_UNMAPPED, buf, count, 0);
 			if (uc_mem_read(uc, buf, dup_buf, count) != UC_ERR_OK) {
-				//printf("... fault on buf\n");
 				free(dup_buf);
 				return;
 			}
@@ -2792,7 +2625,6 @@ void State::perform_cgc_transmit() {
 		}
 
 		if (!handle_symbolic_syscalls && (find_tainted(buf, count) != -1)) {
-			//printf("... symbolic data\n");
 			free(dup_buf);
 			return;
 		}
@@ -2800,7 +2632,6 @@ void State::perform_cgc_transmit() {
 		step(cgc_transmit_bbl, 0, false);
 		commit();
 		if (stopped) {
-			//printf("... stopped after step()\n");
 			free(dup_buf);
 			return;
 		}
@@ -2831,9 +2662,6 @@ void State::perform_cgc_transmit() {
 }
 
 static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	// uc_mem_read(uc, address, &value, size);
-	// //LOG_D("mem_read [%#lx, %#lx] = %#lx", address, address + size);
-	//LOG_D("mem_read [%#lx, %#lx]", address, address + size);
 	State *state = (State *)user_data;
 	state->propagate_taint_of_mem_read_instr_and_continue(address, size);
 	return;
@@ -2849,7 +2677,6 @@ static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int
  */
 
 static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	//LOG_D("mem_write [%#lx, %#lx]", address, address + size);
 	State *state = (State *)user_data;
 
 	if (state->ignore_next_selfmod) {
@@ -2866,8 +2693,6 @@ static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, in
 }
 
 static void hook_block(uc_engine *uc, uint64_t address, int32_t size, void *user_data) {
-	//LOG_I("block [%#lx, %#lx]", address, address + size);
-
 	State *state = (State *)user_data;
 	if (state->ignore_next_block) {
 		state->ignore_next_block = false;
@@ -2903,7 +2728,6 @@ static void hook_intr(uc_engine *uc, uint32_t intno, void *user_data) {
 
 			uint32_t sysno;
 			uc_reg_read(uc, UC_X86_REG_EAX, &sysno);
-			//printf("SYSCALL: %d\n", sysno);
 			if ((sysno == state->cgc_transmit_sysno) && (state->cgc_transmit_bbl != 0)) {
 				state->perform_cgc_transmit();
 			}
@@ -2917,414 +2741,8 @@ static void hook_intr(uc_engine *uc, uint32_t intno, void *user_data) {
 	}
 }
 
-static bool hook_mem_unmapped(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
-	State *state = (State *)user_data;
-	uint64_t start = address & ~0xFFFULL;
-	uint64_t end = (address + size - 1) & ~0xFFFULL;
-
-	// only hook nonwritable pages
-	if (type != UC_MEM_WRITE_UNMAPPED && state->map_cache(start, 0x1000) && (start == end || state->map_cache(end, 0x1000))) {
-		//LOG_D("handle unmapped page natively");
-		return true;
-	}
-
-	return false;
-}
-
 static bool hook_mem_prot(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
 	State *state = (State *)user_data;
-	//printf("Segfault data: %d %#llx %d %#llx\n", type, address, size, value);
 	state->stop(STOP_SEGFAULT);
 	return false;
-}
-
-/*
- * C style bindings makes it simple and dirty
- */
-
-extern "C"
-State *simunicorn_alloc(uc_engine *uc, uint64_t cache_key, simos_t simos, bool handle_symbolic_addrs,
-  bool handle_symb_cond, bool handle_symb_syscalls) {
-	State *state = new State(uc, cache_key, simos, handle_symbolic_addrs, handle_symb_cond, handle_symb_syscalls);
-	return state;
-}
-
-extern "C"
-void simunicorn_dealloc(State *state) {
-	delete state;
-}
-
-extern "C"
-uint64_t *simunicorn_bbl_addrs(State *state) {
-	return &(state->bbl_addrs[0]);
-}
-
-extern "C"
-uint64_t *simunicorn_stack_pointers(State *state) {
-	return &(state->stack_pointers[0]);
-}
-
-extern "C"
-uint64_t simunicorn_bbl_addr_count(State *state) {
-	return state->bbl_addrs.size();
-}
-
-extern "C"
-uint64_t simunicorn_syscall_count(State *state) {
-	return state->syscall_count;
-}
-
-extern "C"
-void simunicorn_hook(State *state) {
-	state->hook();
-}
-
-extern "C"
-void simunicorn_unhook(State *state) {
-	state->unhook();
-}
-
-extern "C"
-uc_err simunicorn_start(State *state, uint64_t pc, uint64_t step) {
-	return state->start(pc, step);
-}
-
-extern "C"
-void simunicorn_stop(State *state, stop_t reason) {
-	state->stop(reason);
-}
-
-extern "C"
-mem_update_t *simunicorn_sync(State *state) {
-	return state->sync();
-}
-
-extern "C"
-uint64_t simunicorn_step(State *state) {
-	return state->cur_steps;
-}
-
-extern "C"
-void simunicorn_set_last_block_details(State *state, address_t block_addr, uint64_t curr_count, uint64_t total_count) {
-	state->set_last_block_details(block_addr, curr_count, total_count);
-}
-
-extern "C"
-void simunicorn_set_random_syscall_data(State *state, uint64_t *values, uint64_t *sizes, uint64_t count) {
-	state->init_random_bytes(values, sizes, count);
-}
-
-extern "C"
-void simunicorn_set_stops(State *state, uint64_t count, uint64_t *stops)
-{
-	state->set_stops(count, stops);
-}
-
-extern "C"
-void simunicorn_activate_page(State *state, uint64_t address, uint8_t *taint, uint8_t *data) {
-    state->page_activate(address, taint, data);
-}
-
-extern "C"
-uint64_t simunicorn_executed_pages(State *state) { // this is HORRIBLE
-	if (state->executed_pages_iterator == NULL) {
-		state->executed_pages_iterator = new std::unordered_set<address_t>::iterator;
-		*state->executed_pages_iterator = state->executed_pages.begin();
-	}
-
-	if (*state->executed_pages_iterator == state->executed_pages.end()) {
-		delete state->executed_pages_iterator;
-		state->executed_pages_iterator = NULL;
-		return -1;
-	}
-
-	uint64_t out = **state->executed_pages_iterator;
-	(*state->executed_pages_iterator)++;
-	return out;
-}
-
-//
-// Stop analysis
-//
-
-extern "C"
-stop_details_t simunicorn_get_stop_details(State *state) {
-	return state->stop_details;
-}
-
-//
-// Symbolic register tracking
-//
-
-extern "C"
-void simunicorn_symbolic_register_data(State *state, uint64_t count, uint64_t *offsets)
-{
-	state->symbolic_registers.clear();
-	for (auto i = 0; i < count; i++) {
-		state->symbolic_registers.insert(offsets[i]);
-	}
-}
-
-extern "C"
-uint64_t simunicorn_get_symbolic_registers(State *state, uint64_t *output)
-{
-	int i = 0;
-	for (auto r : state->symbolic_registers) {
-		output[i] = r;
-		i++;
-	}
-	return i;
-}
-
-extern "C"
-void simunicorn_enable_symbolic_reg_tracking(State *state, VexArch guest, VexArchInfo archinfo) {
-	state->vex_guest = guest;
-	state->vex_archinfo = archinfo;
-}
-
-// VexArchInfo is passed by value from Python through a hand-written ctypes mirror. A mirror that has
-// drifted from the libVEX headers we were built against silently feeds garbage to the lifter (e.g. a
-// zero x86_cr0 makes the x86 front end decode 16-bit real-mode code), so publish the real layout and
-// let the Python side verify it at load time. Writes sizeof(VexArchInfo) followed by the byte offset
-// of each field in declaration order; returns the number of entries the layout has, so a caller with
-// a too-small buffer detects the mismatch instead of overflowing.
-extern "C"
-uint64_t simunicorn_vex_archinfo_layout(uint32_t *out, uint64_t count) {
-	const uint32_t layout[] = {
-		(uint32_t)sizeof(VexArchInfo),
-		(uint32_t)offsetof(VexArchInfo, hwcaps),
-		(uint32_t)offsetof(VexArchInfo, endness),
-		(uint32_t)offsetof(VexArchInfo, hwcache_info),
-		(uint32_t)offsetof(VexArchInfo, ppc_icache_line_szB),
-		(uint32_t)offsetof(VexArchInfo, ppc_dcbz_szB),
-		(uint32_t)offsetof(VexArchInfo, ppc_scv_supported),
-		(uint32_t)offsetof(VexArchInfo, ppc_dcbzl_szB),
-		(uint32_t)offsetof(VexArchInfo, arm64_dMinLine_lg2_szB),
-		(uint32_t)offsetof(VexArchInfo, arm64_iMinLine_lg2_szB),
-		(uint32_t)offsetof(VexArchInfo, arm64_cache_block_size),
-		(uint32_t)offsetof(VexArchInfo, arm64_requires_fallback_LLSC),
-		(uint32_t)offsetof(VexArchInfo, x86_cr0),
-	};
-	const uint64_t num_entries = sizeof(layout) / sizeof(layout[0]);
-	for (uint64_t i = 0; (i < num_entries) && (i < count); i++) {
-		out[i] = layout[i];
-	}
-	return num_entries;
-}
-
-extern "C"
-void simunicorn_disable_symbolic_reg_tracking(State *state) {
-	state->vex_guest = VexArch_INVALID;
-}
-
-//
-// Concrete transmits
-//
-
-extern "C"
-bool simunicorn_is_interrupt_handled(State *state) {
-	return state->interrupt_handled;
-}
-
-extern "C"
-void simunicorn_set_cgc_syscall_details(State *state, uint32_t transmit_num, uint64_t transmit_bbl,
-  uint32_t receive_num, uint64_t receive_bbl, uint64_t receive_size, uint32_t random_num, uint64_t random_bbl) {
-	state->cgc_random_sysno = random_num;
-	state->cgc_random_bbl = random_bbl;
-	state->cgc_receive_sysno = receive_num;
-	state->cgc_receive_bbl = receive_bbl;
-	state->cgc_receive_max_size = receive_size;
-	state->cgc_transmit_sysno = transmit_num;
-	state->cgc_transmit_bbl = transmit_bbl;
-}
-
-extern "C"
-bool simunicorn_set_ucproc(State *state, uint64_t hook_addr, char *proc_name) {
-  void (*func)(State *) = nullptr;
-  std::string name(proc_name);
-  if (name == "malloc") {
-    func = ucproc_malloc;
-  } else if (name == "memset") {
-    func = ucproc_memset;
-  } else {
-    return false;
-  }
-
-  state->uc_procedures[hook_addr] = func;
-  return true;
-}
-
-extern "C"
-uint64_t simunicorn_get_heap_base(State *state) {
-  return state->heap_base;
-}
-
-extern "C"
-void simunicorn_set_heap_base(State *state, uint64_t base) {
-  state->heap_base = base;
-}
-
-extern "C"
-transmit_record_t *simunicorn_process_transmit(State *state, uint32_t num) {
-	if (num >= state->transmit_records.size()) {
-		for (auto record_iter = state->transmit_records.begin();
-				record_iter != state->transmit_records.end();
-				record_iter++) {
-			free(record_iter->data);
-		}
-		state->transmit_records.clear();
-		return NULL;
-	} else {
-		transmit_record_t *out = &state->transmit_records[num];
-		return out;
-	}
-}
-
-/*
- * Set concrete bytes of an open file for use in tracing
- */
-
-extern "C"
-void simunicorn_set_fd_bytes(State *state, uint64_t fd, char *input, taint_t *taints, uint64_t len, uint64_t read_pos) {
-	state->fd_init_bytes(fd, input, taints, len, read_pos);
-	return;
-}
-
-/*
- * Page cache
- */
-
-extern "C"
-bool simunicorn_cache_page(State *state, uint64_t address, uint64_t length, char *bytes, uint64_t permissions) {
-	//LOG_I("caching [%#lx, %#lx]", address, address + length);
-
-	auto actual = state->cache_page(address, length, bytes, permissions);
-	if (!state->map_cache(actual.first, actual.second)) {
-		return false;
-	}
-	return true;
-}
-
-extern "C"
-void simunicorn_uncache_pages_touching_region(State *state, uint64_t address, uint64_t length) {
-	state->uncache_pages_touching_region(address, length);
-}
-
-extern "C"
-void simunicorn_clear_page_cache(State *state) {
-	state->clear_page_cache();
-}
-
-// Tracking settings
-extern "C"
-void simunicorn_set_tracking(State *state, bool track_bbls, bool track_stack) {
-	state->track_bbls = track_bbls;
-	state->track_stack = track_stack;
-}
-
-extern "C"
-bool simunicorn_in_cache(State *state, uint64_t address) {
-	return state->in_cache(address);
-}
-
-extern "C"
-void simunicorn_set_map_callback(State *state, uc_cb_eventmem_t cb) {
-    state->py_mem_callback = cb;
-}
-
-// VEX artificial registers list
-extern "C"
-void simunicorn_set_artificial_registers(State *state, uint64_t *offsets, uint64_t count) {
-	state->artificial_vex_registers.clear();
-	for (auto i = 0; i < count; i++) {
-		state->artificial_vex_registers.emplace(offsets[i]);
-	}
-	return;
-}
-
-// VEX register offsets to unicorn register ID mappings
-extern "C"
-void simunicorn_set_vex_to_unicorn_reg_mappings(State *state, uint64_t *vex_offsets, uint64_t *unicorn_ids,
-  uint64_t *reg_sizes, uint64_t count) {
-	state->vex_to_unicorn_map.clear();
-	for (auto i = 0; i < count; i++) {
-		state->vex_to_unicorn_map.emplace(vex_offsets[i], std::make_pair(unicorn_ids[i], reg_sizes[i]));
-	}
-	return;
-}
-
-// Mapping details for flags registers
-extern "C"
-void simunicorn_set_cpu_flags_details(State *state, uint64_t *flag_vex_id, uint64_t *uc_reg_id, uint64_t *bitmasks, uint64_t count) {
-	state->cpu_flags.clear();
-	for (auto i = 0; i < count; i++) {
-		state->cpu_flags.emplace(flag_vex_id[i], std::make_pair(uc_reg_id[i], bitmasks[i]));
-	}
-	return;
-}
-
-extern "C"
-void simunicorn_set_register_blacklist(State *state, uint64_t *reg_list, uint64_t count) {
-	state->blacklisted_registers.clear();
-	for (auto i = 0; i < count; i++) {
-		state->blacklisted_registers.emplace(reg_list[i]);
-	}
-	return;
-}
-
-extern "C"
-void simunicorn_set_vex_cc_reg_data(State *state, uint64_t *reg_offsets, uint64_t *reg_sizes, uint64_t count) {
-	state->vex_cc_regs.clear();
-	for (auto i = 0; i < count; i++) {
-		state->vex_cc_regs.emplace(reg_offsets[i], reg_sizes[i]);
-	}
-	return;
-}
-
-// VEX re-execution data
-
-extern "C"
-uint64_t simunicorn_get_count_of_blocks_with_symbolic_vex_stmts(State *state) {
-	return state->block_details_to_return.size();
-}
-
-extern "C"
-void simunicorn_get_details_of_blocks_with_symbolic_vex_stmts(State *state, sym_block_details_ret_t *ret_block_details) {
-	for (auto i = 0; i < state->block_details_to_return.size(); i++) {
-		ret_block_details[i].block_addr = state->block_details_to_return[i].block_addr;
-		ret_block_details[i].block_size = state->block_details_to_return[i].block_size;
-		ret_block_details[i].block_trace_ind = state->block_details_to_return[i].block_trace_ind;
-		ret_block_details[i].has_symbolic_exit = state->block_details_to_return[i].has_symbolic_exit;
-		ret_block_details[i].symbolic_stmts = &(state->block_details_to_return[i].symbolic_stmts[0]);
-		ret_block_details[i].symbolic_stmts_count = state->block_details_to_return[i].symbolic_stmts.size();
-		ret_block_details[i].register_values = &(state->block_details_to_return[i].register_values[0]);
-		ret_block_details[i].register_values_count = state->block_details_to_return[i].register_values.size();
-	}
-	return;
-}
-
-// Concrete writes to re-execute
-extern "C"
-uint64_t simunicorn_get_count_of_writes_to_reexecute(State *state) {
-	return state->concrete_writes_to_reexecute.size();
-}
-
-extern "C"
-void simunicorn_get_concrete_writes_to_reexecute(State *state, uint64_t *addrs, uint8_t *values) {
-	uint64_t count = 0;
-	for (auto &entry: state->concrete_writes_to_reexecute) {
-		addrs[count] = entry.first;
-		values[count] = entry.second;
-		count++;
-	}
-	return;
- }
-
-extern "C"
-void simunicorn_set_fp_regs_fp_ops_vex_codes(State *state, uint64_t start_offset, uint64_t size, uint64_t *ops, uint32_t op_count) {
-	state->fp_reg_vex_data.first = start_offset;
-	state->fp_reg_vex_data.second = size;
-	for (auto i = 0; i < op_count; i++) {
-		state->fp_ops_to_avoid.emplace(ops[i]);
-	}
 }

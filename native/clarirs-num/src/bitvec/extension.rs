@@ -1,5 +1,6 @@
 use num_bigint::BigUint;
 use num_traits::Zero;
+use smallvec::SmallVec;
 
 use super::BitVec;
 use super::BitVecError;
@@ -61,41 +62,37 @@ impl BitVec {
     }
 
     pub fn concat(&self, other: &Self) -> Result<BitVec, BitVecError> {
-        let mut new_bv = other.words.clone();
-        let shift = other.length % 64;
+        Self::concat_many([self, other].into_iter())
+    }
 
-        if shift == 0 {
-            // Words are perfectly aligned, just extend
-            new_bv.extend(self.words.iter().copied());
-        } else {
-            // Handle unaligned case
-
-            // Combine the words with appropriate shifting
-            for (i, &word) in self.words.iter().enumerate() {
-                if i == 0 {
-                    // First word needs to be merged with the last word of self
-                    if let Some(last) = new_bv.last_mut() {
-                        *last |= word << shift;
-                    }
-                    // Push the remaining bits to the next word
-                    new_bv.push(word >> (64 - shift));
-                } else {
-                    // Subsequent words need to be split across two words
-                    if let Some(last) = new_bv.last_mut() {
-                        *last |= word << shift;
-                        new_bv.push(word >> (64 - shift));
+    /// Concatenate parts from most to least significant, allocating the result once.
+    pub fn concat_many<'a>(
+        parts: impl DoubleEndedIterator<Item = &'a Self> + Clone,
+    ) -> Result<Self, BitVecError> {
+        let length = parts
+            .clone()
+            .try_fold(0u32, |n, part| n.checked_add(part.length))
+            .ok_or(BitVecError::ConversionError)?;
+        let mut words = SmallVec::from_elem(0, length.div_ceil(64) as usize);
+        let mut offset = 0u32;
+        // Words are stored least significant first. A part that starts mid-word
+        // shares its first word with the previous part.
+        for part in parts.rev() {
+            let dest = &mut words[(offset / 64) as usize..];
+            let shift = offset % 64;
+            if shift == 0 {
+                dest[..part.words.len()].copy_from_slice(&part.words);
+            } else {
+                for (i, &word) in part.words.iter().enumerate() {
+                    dest[i] |= word << shift;
+                    if let Some(high) = dest.get_mut(i + 1) {
+                        *high = word >> (64 - shift);
                     }
                 }
             }
-
-            // Check if we have an extra word
-            let expected_words = (self.len() + other.len()).div_ceil(64) as usize;
-            if new_bv.len() > expected_words {
-                new_bv.pop();
-            }
+            offset += part.length;
         }
-
-        BitVec::new(new_bv, self.length + other.length)
+        Self::new(words, length)
     }
 
     pub fn zero_extend(&self, additional_bits: u32) -> Result<BitVec, BitVecError> {

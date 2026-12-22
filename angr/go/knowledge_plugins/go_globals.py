@@ -28,7 +28,7 @@ class GoGlobals(KnowledgeBasePlugin):
         """Run :class:`GoGlobalsRecovery` once; later calls are no-ops."""
         if self._loaded:
             return
-        project = self._kb._project
+        project = self._kb.project
         if project is None:
             self._loaded = True
             return

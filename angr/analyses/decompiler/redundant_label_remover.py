@@ -40,6 +40,8 @@ class RedundantLabelRemover:
         self._walker1 = SequenceWalker(handlers=handlers1)
         self._walker1.walk(self.root)
         self.result = self.root
+        # We drop the walkers, whose handlers reference this object, to avoid reference cycles
+        del self._walker0, self._walker1
 
     def _update_jump_targets(self) -> None:
         """

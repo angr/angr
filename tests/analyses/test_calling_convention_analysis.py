@@ -11,6 +11,7 @@ import unittest
 from functools import wraps
 
 import archinfo
+import networkx
 
 import angr
 from angr.analyses import Decompiler
@@ -44,6 +45,7 @@ from angr.sim_type import (
     SimTypeLongLong,
     SimTypePointer,
 )
+from angr.utils.graph import GraphUtils
 from angr.utils.ssa import get_reg_offset_base
 from tests.common import bin_location, load_project_with_scoped_cfg, requires_binaries_private
 
@@ -71,9 +73,53 @@ def _reg_names(locs: list[SimFunctionArgument]) -> list[str]:
     return names
 
 
+def _callsite_arg_count(
+    binary: tuple[str, str], func_addr: int, block_addr: int, insn_addr: int, window: int, include_plt: bool = False
+) -> int:
+    proj, _ = load_project_with_scoped_cfg(
+        os.path.join(test_location, *binary),
+        func_addr,
+        window=window,
+        expand_call_tree=False,
+        include_plt=include_plt,
+        run_ccc=False,
+        project_kwargs={"auto_load_libs": False},
+    )
+    cca = proj.analyses.CallingConvention(
+        None,
+        analyze_callsites=True,
+        caller_func_addr=func_addr,
+        callsite_block_addr=block_addr,
+        callsite_insn_addr=insn_addr,
+    )
+    assert cca.prototype is not None
+    return len(cca.prototype.args)
+
+
 # pylint: disable=missing-class-docstring
 # pylint: disable=no-self-use
 class TestCallingConventionAnalysis(unittest.TestCase):
+    def test_schedule_parallel_calls_and_recursion(self):
+        # pylint: disable=protected-access
+        proj = angr.load_shellcode(b"\xc3" * 8, arch="amd64")
+        for addr in range(8):
+            proj.kb.functions.function(addr=addr, create=True)
+        graph = proj.kb.functions.callgraph
+        graph.add_edges_from([(0, 1), (0, 1), (1, 2), (2, 1), (2, 3), (3, 3), (3, 5), (5, 6)])
+        before = list(graph.edges(keys=True))
+        # Include an isolated function, an absent address, parallel edges, and a recursive pair.
+        for selected in (None, {0, 1, 2, 3, 4, 42}):
+            with self.subTest(selected=selected):
+                simple = networkx.DiGraph(graph)
+                if selected:
+                    simple = simple.subgraph(selected)
+                expected = GraphUtils.quasi_topological_sort_nodes(simple)
+                analysis = proj.analyses.CompleteCallingConventions(
+                    prioritize_func_addrs=selected, skip_other_funcs=bool(selected), force=True, auto_start=False
+                )
+                assert analysis._func_addrs == expected[::-1]
+                assert list(graph.edges(keys=True)) == before
+
     def test_itanium_qualified_free_function_does_not_gain_this(self):
         """Machine facts must disambiguate namespace functions from members."""
         binary = os.path.join(test_location, "x86_64", "cpp_qualified_symbols.so")
@@ -1055,6 +1101,88 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         )
         assert cc.prototype is not None
         assert len(cc.prototype.args) == 1
+
+    def test_plt_stub_keeps_the_prototype_source_of_its_target(self):
+        bin_path = os.path.join(test_location, "x86_64", "ALLSTAR_android-libzipfile-dev_liblog.so.0.21.0")
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path, 0x401B60, include_plt=True, run_ccc=False, project_kwargs={"auto_load_libs": False}
+        )
+        stubs = {f.name: f.addr for f in proj.kb.functions.values() if f.is_plt}
+        targets = {f.name: f.addr for f in proj.kb.functions.values() if f.is_simprocedure and f.name in stubs}
+        assert {"strtoul", "__strdup", "free", "android_closeEventTagMap"} <= set(stubs)
+        proj.analyses.CompleteCallingConventions(
+            cfg=cfg.model,
+            prioritize_func_addrs=sorted(targets.values()) + sorted(stubs.values()),
+            skip_other_funcs=True,
+        )
+
+        # a prototype is a guess on the stub when it is a guess on the external function
+        guessed = 0
+        for name, addr in targets.items():
+            target = proj.kb.functions[addr]
+            stub = proj.kb.functions[stubs[name]]
+            if target.prototype is None:
+                continue
+            assert stub.prototype is not None
+            assert stub.prototype_source == target.prototype_source, name
+            guessed += target.is_prototype_guessed
+        assert guessed > 0
+        # the target of this stub is a function of the binary that we did not analyze
+        assert proj.kb.functions[stubs["android_closeEventTagMap"]].is_prototype_guessed
+        # the declaration of __strdup is the one of strdup, and the SimProcedure of free comes with a declaration
+        for name in ("__strdup", "free"):
+            for addr in (targets[name], stubs[name]):
+                func = proj.kb.functions[addr]
+                assert func.prototype is not None
+                assert func.prototype_libname == "libc.so.0"
+                assert not func.is_prototype_guessed
+                assert func.is_prototype_groundtruth
+
+    def test_tail_jump_to_a_plt_stub_passes_arguments(self):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "lighttpd")
+        # fdevent_dup_cloexec sets two more arguments and jumps to the PLT stub of fcntl64
+        func_addr = 0x432D00
+        # fdevent_fcntl_set_nb_cloexec_sock calls fcntl64, so there is a call site to guess the prototype from
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path,
+            func_addr,
+            extra_func_addrs=(0x432BC0,),
+            include_plt=True,
+            run_ccc=False,
+            project_kwargs={"auto_load_libs": False},
+        )
+        stub = next(f for f in proj.kb.functions.values() if f.is_plt and f.name == "fcntl64")
+        target = next(f for f in proj.kb.functions.values() if f.is_simprocedure and f.name == "fcntl64")
+        proj.analyses.CompleteCallingConventions(
+            cfg=cfg.model, prioritize_func_addrs=[target.addr, stub.addr, func_addr], skip_other_funcs=True
+        )
+        stub_proto = proj.kb.functions[stub.addr].prototype
+        assert stub_proto is not None
+        assert len(stub_proto.args) >= 1
+        proto = proj.kb.functions[func_addr].prototype
+        assert proto is not None
+        assert len(proto.args) == 1
+
+    def test_callsite_arguments_in_mips_delay_slots(self):
+        # addiu $a1, $zero, 0x30; jalr $t9; move $a0, $s1 calls strchr
+        assert _callsite_arg_count(("mips", "dir"), 0x4178E0, 0x4178E0, 0x4178E8, 0x100, include_plt=True) == 2
+        # move $a1, $s1; jalr $t9; move $a0, $s0
+        assert _callsite_arg_count(("mips", "busybox"), 0x44A68C, 0x44A708, 0x44A71C, 0x200) == 2
+        # bal 0x402690; daddiu $a0, $s1, 6
+        assert _callsite_arg_count(("mips64", "ld.so.1"), 0x402EA8, 0x405CB0, 0x405CB8, 0x3200) == 1
+        # the delay slot stores the fifth argument with sw $v0, 0x10($sp)
+        assert _callsite_arg_count(("mipsel", "busybox"), 0x462564, 0x4632E8, 0x46330C, 0x1000) == 5
+
+    def test_callsite_arguments_are_not_inherited_from_the_preceding_call(self):
+        # abort is called after a call with four arguments
+        assert (
+            _callsite_arg_count(("mips64", "true"), 0x120002450, 0x1200024B0, 0x1200024B8, 0x100, include_plt=True) == 0
+        )
+        assert _callsite_arg_count(("mips", "dir"), 0x417440, 0x4174A0, 0x4174A8, 0x100, include_plt=True) == 0
+        # sync is called after a call with one argument
+        assert _callsite_arg_count(("mipsel", "busybox"), 0x4506DC, 0x450700, 0x450708, 0x100, include_plt=True) == 0
+        # mov w19, w0; bl 0x413210 after a call with five arguments
+        assert _callsite_arg_count(("aarch64", "ld-linux-aarch64.so.1"), 0x410BC4, 0x410C7C, 0x410C80, 0x200) == 1
 
 
 if __name__ == "__main__":

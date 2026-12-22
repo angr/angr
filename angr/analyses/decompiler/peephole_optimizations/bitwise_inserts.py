@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 
-from angr.ailment.expression import BinaryOp, Const, Convert, Extract, Insert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Extract, Insert
 
 from .base import PeepholeOptimizationExprBase
 
@@ -21,7 +21,7 @@ class SimplifyBitwiseInserts(PeepholeOptimizationExprBase):
 
     def optimize(self, expr, **kwargs):
         pb1l = [(0, expr.base)]
-        if isinstance(expr.base, BinaryOp) and expr.base.op == "Concat":
+        if isinstance(expr.base, BinaryOp) and expr.base.op == BinaryOpKind.Concat:
             if isinstance(expr.base.operands[0], Const) and expr.base.operands[0].value == 0:
                 pb1l.append((expr.base.bits, expr.base.operands[1]))
             else:
@@ -32,7 +32,7 @@ class SimplifyBitwiseInserts(PeepholeOptimizationExprBase):
 
         if not isinstance(expr.value, BinaryOp):
             return None
-        if expr.value.op not in ("Or", "Xor"):
+        if expr.value.op not in (BinaryOpKind.Or, BinaryOpKind.Xor):
             return None
         pb2l = []
         for potential_base, other_base in zip(expr.value.operands, reversed(expr.value.operands)):
@@ -74,7 +74,9 @@ class SimplifyBitwiseInserts(PeepholeOptimizationExprBase):
             pb2x = Const(self.manager.next_atom(), pb2x.value << pb1o, expr.bits)
         elif pb1o != 0:
             # pb2x.bits == pb2.bits
-            pb2x = BinaryOp(self.manager.next_atom(), "Shl", [pb2x, Const(self.manager.next_atom(), pb1o, pb2x.bits)])
+            pb2x = BinaryOp(
+                self.manager.next_atom(), BinaryOpKind.Shl, [pb2x, Const(self.manager.next_atom(), pb1o, pb2x.bits)]
+            )
 
         if pb2x.bits == pb1.bits:
             result = BinaryOp(self.manager.next_atom(), expr.value.op, [pb1, pb2x])

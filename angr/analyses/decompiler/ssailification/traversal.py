@@ -42,7 +42,10 @@ class TraversalAnalysis:
         ail_manager=None,
         start_state_blocks: set[tuple[int, int]] | None = None,
         flavor: str = Flavors.DEFAULT_FLAVOR,
+        entry: ailment.Block | None = None,
     ):
+        # the entry block is not always at the function address, e.g., when a leading alignment block is removed
+        self._entry_key: tuple[int, int | None] = (func.addr, 0) if entry is None else (entry.addr, entry.idx)
         self.project = project
         self._stackvars = stackvars
         self._tmps = tmps
@@ -79,7 +82,7 @@ class TraversalAnalysis:
 
     def _analyze(self):
         for _ in range(2):
-            entry_block = next((n for n in self._ail_graph if n.addr == self._function.addr), None)
+            entry_block = next((n for n in self._ail_graph if (n.addr, n.idx) == self._entry_key), None)
             entry_blocks = {n for n in self._ail_graph if not self._ail_graph.pred[n]}
             if entry_block is not None:
                 entry_blocks.add(entry_block)
@@ -111,9 +114,11 @@ class TraversalAnalysis:
                     state.stackvar_unify(offset, func_arg.size)
         return state
 
-    def _record_start_state(self, node: ailment.Block, state: TraversalState) -> None:
+    def _record_start_state(self, node: ailment.Block, state: TraversalState) -> bool:
         if self._start_state_blocks is None or (node.addr, node.idx) in self._start_state_blocks:
             self.start_states[node] = state
+            return True
+        return False
 
     def _run_on_node(self, node: ailment.Block):
         """
@@ -123,11 +128,15 @@ class TraversalAnalysis:
         :return:        A tuple: (any changes occur, successor state)
         """
 
+        # We keep the input states of a node with more than one predecessor for later merges
+        retained = self._ail_graph.in_degree[node] > 1
         input_states = self.input_states.get(node, None)
         if input_states is None:
             state = self._initial_abstract_state()
             self.input_states[node] = {None: state}
-            self._record_start_state(node, state)
+            recorded = self._record_start_state(node, state)
+            # We keep the initial state for later merges if the entry node has any predecessor
+            retained = self._ail_graph.in_degree[node] > 0
         else:
             if node not in self._pending:
                 return
@@ -135,14 +144,20 @@ class TraversalAnalysis:
 
             if len(input_states) == 1:
                 state = next(iter(input_states.values()))
-                self._record_start_state(node, state)
+                recorded = self._record_start_state(node, state)
             else:
                 all_states = list(input_states.values())
                 state = all_states[0].copy()
                 for other_state in all_states[1:]:
                     state.merge(other_state)
-                self._record_start_state(node, state)
-        state = state.copy()
+                recorded = self._record_start_state(node, state)
+                retained = False
+        # Only one slot in `input_states` references each input state, so we process the state in place unless we
+        # keep it
+        if recorded or retained:
+            state = state.copy()
+        else:
+            state.reset_block_locals()
         self._engine_ail.process(state, block=node)
 
         succ_count = len(self._ail_graph.succ[node])

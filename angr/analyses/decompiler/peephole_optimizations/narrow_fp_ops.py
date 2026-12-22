@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from angr.ailment.expression import BinaryOp, Convert
+import math
+import struct
+
+from angr.ailment.expression import COMPARISON_OPS, FLOAT_OPS, BinaryOp, Const, Convert, UnaryOp, UnaryOpKind
 
 from .base import PeepholeOptimizationExprBase
 
@@ -14,6 +17,25 @@ def _is_fp_widening(expr) -> int | None:
     ):
         return expr.from_bits
     return None
+
+
+def _narrowed_const(expr, bits: int) -> Const | None:
+    """Return `expr` as a float constant of `bits` bits if a float of this width represents its value exactly."""
+    if not (isinstance(expr, Const) and isinstance(expr.value, float)):
+        return None
+    if bits == 32:
+        narrowed = struct.unpack("<f", struct.pack("<f", expr.value))[0]
+    elif bits == 64:
+        narrowed = expr.value
+    else:
+        return None
+    if narrowed != expr.value and not (math.isnan(narrowed) and math.isnan(expr.value)):
+        return None
+    return Const(expr.idx, narrowed, bits, **expr.tags)
+
+
+# Classification tests that FP widening does not change. A float denormal is a normal double, so we exclude isnormal.
+_WIDENING_INVARIANT_TESTS = frozenset({UnaryOpKind.IsNaN, UnaryOpKind.IsInf, UnaryOpKind.IsFinite})
 
 
 class NarrowFPOperations(PeepholeOptimizationExprBase):
@@ -33,30 +55,46 @@ class NarrowFPOperations(PeepholeOptimizationExprBase):
     The conversion keeps the width the parent expression was built with.  A
     parent whose other operand is also a promotion is narrowed in turn.
 
+    A comparison against a constant that the narrower format represents exactly is narrowed as well: widening is
+    exact, so ``(double)a < c`` and ``a < (float)c`` agree on every input.
+
     """
 
     __slots__ = ()
 
     NAME = "Narrow FP operations with promoted float operands"
-    expr_classes = (BinaryOp,)
+    expr_classes = (BinaryOp, UnaryOp)
+    expr_ops = (*FLOAT_OPS, *_WIDENING_INVARIANT_TESTS)
 
-    def optimize(self, expr: BinaryOp, **kwargs):
-        if not expr.floating_point or len(expr.operands) != 2:
+    def optimize(self, expr: BinaryOp | UnaryOp, **kwargs):
+        if isinstance(expr, UnaryOp):
+            if expr.op not in _WIDENING_INVARIANT_TESTS or _is_fp_widening(expr.operand) is None:
+                return None
+            return UnaryOp(expr.idx, expr.op, expr.operand.operand, bits=expr.bits, **expr.tags)
+        if expr.op not in FLOAT_OPS or len(expr.operands) != 2:
             return None
-        w0 = _is_fp_widening(expr.operands[0])
-        w1 = _is_fp_widening(expr.operands[1])
-        if w0 is None or w1 is None or w0 != w1:
+        op0, op1 = expr.operands
+        w0 = _is_fp_widening(op0)
+        w1 = _is_fp_widening(op1)
+        is_cmp = expr.op in COMPARISON_OPS
+        if w0 is not None and w1 is not None and w0 == w1:
+            operands = [op0.operand, op1.operand]
+        elif is_cmp and w0 is not None and (c := _narrowed_const(op1, w0)) is not None:
+            operands = [op0.operand, c]
+        elif is_cmp and w1 is not None and (c := _narrowed_const(op0, w1)) is not None:
+            operands = [c, op1.operand]
+            w0 = w1
+        else:
             return None
+        assert w0 is not None
         # For comparisons (CmpLE etc.), the result is boolean -- keep the
         # original result width.  For arithmetic (Add, Mul etc.), compute at
         # the operand width and widen the result back to the original width.
-        is_cmp = expr.op.startswith("Cmp")
         narrowed = BinaryOp(
             expr.idx if is_cmp else self.manager.next_atom(),
             expr.op,
-            [expr.operands[0].operand, expr.operands[1].operand],
+            operands,
             expr.signed,
-            floating_point=True,
             bits=expr.bits if is_cmp else w0,
             **expr.tags,
         )

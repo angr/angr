@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, cast
 
 import networkx
 
-from angr.ailment import AILBlockRewriter, AILBlockViewer
+from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind, UnaryOpKind
 from angr.ailment.expression import BinaryOp, Call, Const, Expression, Extract, Insert, Phi, UnaryOp, VirtualVariable
 from angr.ailment.expression import VirtualVariableCategory as VVC
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Store
@@ -51,7 +51,7 @@ def _align(n: int, a: int) -> int:
 def _stack_ref(expr: Expression) -> VirtualVariable | None:
     if (
         isinstance(expr, UnaryOp)
-        and expr.op == "Reference"
+        and expr.op == UnaryOpKind.Reference
         and isinstance(expr.operand, VirtualVariable)
         and expr.operand.was_stack
     ):
@@ -244,7 +244,7 @@ class _StackScan:
                 src = st.src
                 if (
                     isinstance(src, BinaryOp)
-                    and src.op == "Sub"
+                    and src.op == BinaryOpKind.Sub
                     and isinstance(src.operands[0], VirtualVariable)
                     and src.operands[0].varid in counts
                     and _value(src.operands[1]) == 1
@@ -281,12 +281,16 @@ class _StackScan:
         if cnt0 is None or cond is None:
             return None
         c = cond.condition
-        if not (isinstance(c, BinaryOp) and c.op in ("CmpEQ", "CmpNE") and isinstance(c.operands[1], Const)):
+        if not (
+            isinstance(c, BinaryOp)
+            and c.op in (BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE)
+            and isinstance(c.operands[1], Const)
+        ):
             return None
         x = c.operands[0]
         if not (isinstance(x, VirtualVariable) and x.varid in counts):
             return None
-        loops_on = cond.true_target if c.op == "CmpNE" else cond.false_target
+        loops_on = cond.true_target if c.op == BinaryOpKind.CmpNE else cond.false_target
         if not (isinstance(loops_on, Const) and loops_on.value_int == body.addr):
             return None
         iters = cnt0 - c.operands[1].value_int + (1 - counts[x.varid])
@@ -890,12 +894,16 @@ class StackClearFolder(_StackScan):
 
 def _base_off(addr: Expression) -> tuple[Expression, int]:
     """``base + k`` / ``base - k`` -> (base, signed k)."""
-    if isinstance(addr, BinaryOp) and addr.op in ("Add", "Sub") and isinstance(addr.operands[1], Const):
+    if (
+        isinstance(addr, BinaryOp)
+        and addr.op in (BinaryOpKind.Add, BinaryOpKind.Sub)
+        and isinstance(addr.operands[1], Const)
+    ):
         k = addr.operands[1].value_int
         bits = addr.operands[1].bits
         if k >= 1 << (bits - 1):
             k -= 1 << bits
-        return addr.operands[0], k if addr.op == "Add" else -k
+        return addr.operands[0], k if addr.op == BinaryOpKind.Add else -k
     return addr, 0
 
 

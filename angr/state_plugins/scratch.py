@@ -5,6 +5,7 @@ import logging
 from angr import claripy
 from angr import sim_options as o
 from angr.errors import SimMissingTempError, SimValueError
+from angr.rustylib import SegmentList
 from angr.sim_state import SimState
 
 from .inspect import BP_AFTER, BP_BEFORE
@@ -12,6 +13,8 @@ from .plugin import SimStatePlugin, SupportsMerge
 from .sim_action import SimActionData, SimActionObject
 
 l = logging.getLogger(name=__name__)
+
+_MAX_ADDR = (1 << 64) - 1
 
 
 class SimStateScratch(SimStatePlugin, SupportsMerge):
@@ -50,7 +53,7 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
         self.tyenv = None
 
         # dirtied addresses, for dealing with self-modifying code
-        self.dirty_addrs = set()
+        self.clear_dirty_addrs()
         self.num_insns = 0
 
         # pcode IR-relative jumps
@@ -90,6 +93,30 @@ class SimStateScratch(SimStatePlugin, SupportsMerge):
 
         # privileges
         self._priv_stack = [False]
+
+    def clear_dirty_addrs(self) -> None:
+        self.dirty_addrs = SegmentList()
+        self._dirty_last_byte = False
+
+    def mark_dirty(self, addr: int, size: int) -> None:
+        """Record the bytes written since the last lift."""
+        if size <= 0 or not 0 <= addr <= _MAX_ADDR:
+            return
+        if addr + size > _MAX_ADDR:
+            # SegmentList uses an exclusive u64 end. Remember the last byte separately.
+            self._dirty_last_byte = True
+            size = _MAX_ADDR - addr
+        self.dirty_addrs.occupy(addr, size, None)
+
+    def is_dirty(self, addr: int, size: int) -> bool:
+        """Whether any byte of the instruction overlaps a write since the last lift."""
+        if size <= 0 or not 0 <= addr <= _MAX_ADDR:
+            return False
+        if self._dirty_last_byte and addr + size > _MAX_ADDR:
+            return True
+        if not self.dirty_addrs:
+            return False
+        return self.dirty_addrs.next_pos_with_sort_not_in(addr, sorts=set(), max_distance=size) is not None
 
     @property
     def ail_block_idx(self):
