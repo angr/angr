@@ -536,11 +536,46 @@ int64_t State::find_tainted(address_t address, int size) {
 }
 
 void State::handle_write(address_t address, int size, bool is_interrupt = false, bool interrupt_value_symbolic = false) {
+	if (!is_interrupt && !stopped && (size > 0)) {
+		uint32_t real_cur_size = (cur_size == 0) ? MAX_BB_SIZE : (uint32_t)cur_size;
+		bool overlaps_curr_block = (address < cur_address + real_cur_size) && (cur_address < address + (uint64_t)size);
+		if (overlaps_curr_block && !is_symbolic_tracking_disabled()) {
+			block_taint_cache.erase(curr_block_details.block_addr);
+			if ((symbolic_registers.size() > 0) || (block_symbolic_registers.size() > 0) ||
+			    (block_symbolic_temps.size() > 0) || (curr_block_details.symbolic_stmts.size() > 0)) {
+				// Self-modifying write into the active block invalidates pre-computed VEX taint data.
+				// Stop concrete execution and record the pre-write bytes below so rollback restores them.
+				ignore_next_block = false;
+				stop(STOP_VEX_LIFT_FAILED);
+			}
+			else {
+				curr_block_details.vex_lift_failed = true;
+			}
+		}
+		if (!block_taint_cache.empty()) {
+			address_t start_page = address & ~0xFFFULL;
+			address_t end_page = (address + (uint64_t)size - 1) & ~0xFFFULL;
+			if ((executed_pages.count(start_page) > 0) || (executed_pages.count(end_page) > 0)) {
+				for (auto it = block_taint_cache.begin(); it != block_taint_cache.end(); ) {
+					address_t cached_page = it->first & ~0xFFFULL;
+					if ((it->first != curr_block_details.block_addr) &&
+					    ((cached_page == start_page) || (cached_page == end_page))) {
+						it = block_taint_cache.erase(it);
+					}
+					else {
+						++it;
+					}
+				}
+			}
+		}
+	}
+
 	// If the write spans a page, chop it up
 	if ((address & 0xfff) + size > 0x1000) {
+		bool was_stopped = stopped;
 		int chopsize = 0x1000 - (address & 0xfff);
 		handle_write(address, chopsize, is_interrupt, interrupt_value_symbolic);
-		if (stopped) {
+		if (stopped && !was_stopped) {
 			return;
 		}
 		handle_write(address + chopsize, size - chopsize, is_interrupt, interrupt_value_symbolic);
@@ -585,7 +620,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 	if (is_interrupt) {
 		is_dst_symbolic = interrupt_value_symbolic;
 	}
-	else if (is_symbolic_tracking_disabled() || curr_block_details.vex_lift_failed) {
+	else if (stopped || is_symbolic_tracking_disabled() || curr_block_details.vex_lift_failed) {
 		// If symbolic tracking is disabled, all writes are concrete
 		// is_interrupt flag is a workaround for CGC transmit syscall, which never passes symbolic data
 		// If VEX lift failed, then write is definitely concrete since execution continues only
@@ -1096,6 +1131,195 @@ void State::process_vex_block(IRSB *vex_block, address_t address) {
 	else {
 		block_taint_entry.block_next_entities.insert(block_next_taint_sources.taint_sources.begin(), block_next_taint_sources.taint_sources.end());
 	}
+
+	// Reconcile per-instruction memory reads against an unoptimized VEX lift so that architectural memory reads
+	// eliminated by iropt (e.g. dead register/flag loads or `and [mem], 0`) do not desynchronize hook_mem_read.
+	if (!block_taint_entry.has_unsupported_stmt_or_expr_type) {
+		struct opt_imark_info_t {
+			int64_t stmt_idx;
+			address_t addr;
+			uint32_t len;
+			uint32_t read_size;
+		};
+		struct unopt_imark_info_t {
+			address_t addr;
+			uint32_t read_size;
+			bool seen_store;
+			bool has_store_before_load;
+		};
+		struct unopt_load_counter_t {
+			static uint32_t count(const IRExpr *expr) {
+				if (expr == NULL) {
+					return 0;
+				}
+				switch (expr->tag) {
+					case Iex_Load:
+						return count(expr->Iex.Load.addr) + (uint32_t)sizeofIRType(expr->Iex.Load.ty);
+					case Iex_Unop:
+						return count(expr->Iex.Unop.arg);
+					case Iex_Binop:
+						return count(expr->Iex.Binop.arg1) + count(expr->Iex.Binop.arg2);
+					case Iex_Triop:
+						return count(expr->Iex.Triop.details->arg1) +
+						       count(expr->Iex.Triop.details->arg2) +
+						       count(expr->Iex.Triop.details->arg3);
+					case Iex_Qop:
+						return count(expr->Iex.Qop.details->arg1) +
+						       count(expr->Iex.Qop.details->arg2) +
+						       count(expr->Iex.Qop.details->arg3) +
+						       count(expr->Iex.Qop.details->arg4);
+					case Iex_ITE:
+						return count(expr->Iex.ITE.cond) +
+						       count(expr->Iex.ITE.iffalse) +
+						       count(expr->Iex.ITE.iftrue);
+					case Iex_CCall:
+					{
+						uint32_t total = 0;
+						for (auto i = 0; expr->Iex.CCall.args[i] != NULL; i++) {
+							total += count(expr->Iex.CCall.args[i]);
+						}
+						return total;
+					}
+					case Iex_GetI:
+						return count(expr->Iex.GetI.ix);
+					default:
+						return 0;
+				}
+			}
+		};
+
+		std::vector<opt_imark_info_t> opt_imarks;
+		for (auto stmt_idx = 0; stmt_idx < vex_block->stmts_used; stmt_idx++) {
+			IRStmt *stmt = vex_block->stmts[stmt_idx];
+			if (stmt->tag == Ist_IMark) {
+				opt_imarks.push_back({stmt_idx, stmt->Ist.IMark.addr, stmt->Ist.IMark.len, 0});
+				continue;
+			}
+			auto taint_it = block_taint_entry.block_stmts_taint_data.find(stmt_idx);
+			if ((taint_it != block_taint_entry.block_stmts_taint_data.end()) &&
+			    taint_it->second.has_memory_read && !opt_imarks.empty()) {
+				opt_imarks.back().read_size += taint_it->second.mem_read_size;
+			}
+		}
+
+		if (!opt_imarks.empty()) {
+			int32_t lifted_size = (int32_t)((opt_imarks.back().addr + opt_imarks.back().len) - opt_imarks.front().addr);
+			VEXLiftResult *unopt_lift = NULL;
+			if (lifted_size > 0) {
+				if ((arch == UC_ARCH_ARM) && is_thumb_mode()) {
+					const int pre_slack = 8;
+					const int post_slack = 8;
+					std::unique_ptr<uint8_t[]> instructions(new uint8_t[pre_slack + lifted_size + post_slack]);
+					std::memset(instructions.get(), 0, pre_slack + lifted_size + post_slack);
+					uc_mem_read(this->uc, address & ~1ULL, instructions.get() + pre_slack, lifted_size);
+					unopt_lift = vex_lift(vex_guest, vex_archinfo, instructions.get() + pre_slack + 1,
+					                      address | 1ULL, 99, lifted_size, 0, 0, 0, 1, 0, 0, 0,
+					                      VexRegUpdAllregsAtEachInsn, pre_slack + 1);
+				}
+				else {
+					std::unique_ptr<uint8_t[]> instructions(new uint8_t[lifted_size]);
+					uc_mem_read(this->uc, address, instructions.get(), lifted_size);
+					unopt_lift = vex_lift(vex_guest, vex_archinfo, instructions.get(), address, 99,
+					                      lifted_size, 0, 0, 0, 1, 0, 0, 0,
+					                      VexRegUpdAllregsAtEachInsn, 0);
+				}
+			}
+			curr_block_details.vex_lift_result = NULL;
+
+			std::vector<unopt_imark_info_t> unopt_imarks;
+			bool unopt_unsupported = (unopt_lift == NULL) || (unopt_lift->irsb == NULL);
+			if (!unopt_unsupported) {
+				IRSB *unopt_irsb = unopt_lift->irsb;
+				for (auto i = 0; i < unopt_irsb->stmts_used; i++) {
+					IRStmt *ustmt = unopt_irsb->stmts[i];
+					uint32_t stmt_loads = 0;
+					bool is_store = false;
+					switch (ustmt->tag) {
+						case Ist_IMark:
+							unopt_imarks.push_back({ustmt->Ist.IMark.addr, 0, false, false});
+							continue;
+						case Ist_Put:
+							stmt_loads = unopt_load_counter_t::count(ustmt->Ist.Put.data);
+							break;
+						case Ist_PutI:
+							stmt_loads = unopt_load_counter_t::count(ustmt->Ist.PutI.details->ix) +
+							             unopt_load_counter_t::count(ustmt->Ist.PutI.details->data);
+							break;
+						case Ist_WrTmp:
+							stmt_loads = unopt_load_counter_t::count(ustmt->Ist.WrTmp.data);
+							break;
+						case Ist_Store:
+							stmt_loads = unopt_load_counter_t::count(ustmt->Ist.Store.addr) +
+							             unopt_load_counter_t::count(ustmt->Ist.Store.data);
+							is_store = true;
+							break;
+						case Ist_Exit:
+							stmt_loads = unopt_load_counter_t::count(ustmt->Ist.Exit.guard);
+							break;
+						case Ist_MBE:
+						case Ist_NoOp:
+						case Ist_AbiHint:
+							break;
+						default:
+							unopt_unsupported = true;
+							break;
+					}
+					if (unopt_unsupported) {
+						break;
+					}
+					if (stmt_loads > 0) {
+						if (unopt_imarks.empty()) {
+							unopt_unsupported = true;
+							break;
+						}
+						if (unopt_imarks.back().seen_store) {
+							unopt_imarks.back().has_store_before_load = true;
+						}
+						unopt_imarks.back().read_size += stmt_loads;
+					}
+					if (is_store && !unopt_imarks.empty()) {
+						unopt_imarks.back().seen_store = true;
+					}
+				}
+				if (!unopt_unsupported && (unopt_load_counter_t::count(unopt_irsb->next) != 0)) {
+					unopt_unsupported = true;
+				}
+			}
+
+			if (unopt_unsupported || (unopt_imarks.size() != opt_imarks.size())) {
+				block_taint_entry.has_unsupported_stmt_or_expr_type = true;
+				block_taint_entry.unsupported_stmt_stop_reason = STOP_UNSUPPORTED_STMT_UNKNOWN;
+			}
+			else {
+				for (size_t idx = 0; idx < opt_imarks.size(); idx++) {
+					if (opt_imarks[idx].addr != unopt_imarks[idx].addr) {
+						block_taint_entry.has_unsupported_stmt_or_expr_type = true;
+						block_taint_entry.unsupported_stmt_stop_reason = STOP_UNSUPPORTED_STMT_UNKNOWN;
+						break;
+					}
+					if (opt_imarks[idx].read_size == unopt_imarks[idx].read_size) {
+						continue;
+					}
+					if ((opt_imarks[idx].read_size == 0) && (unopt_imarks[idx].read_size > 0) &&
+					    !unopt_imarks[idx].has_store_before_load) {
+						vex_stmt_taint_entry_t dead_read_entry;
+						dead_read_entry.sink.entity_type = TAINT_ENTITY_NONE;
+						dead_read_entry.sink.instr_addr = opt_imarks[idx].addr;
+						dead_read_entry.sink.stmt_idx = opt_imarks[idx].stmt_idx;
+						dead_read_entry.has_memory_read = true;
+						dead_read_entry.mem_read_size = unopt_imarks[idx].read_size;
+						block_taint_entry.block_stmts_taint_data.emplace(opt_imarks[idx].stmt_idx, dead_read_entry);
+					}
+					else {
+						block_taint_entry.has_unsupported_stmt_or_expr_type = true;
+						block_taint_entry.unsupported_stmt_stop_reason = STOP_UNSUPPORTED_STMT_UNKNOWN;
+						break;
+					}
+				}
+			}
+		}
+	}
+
 	block_taint_cache.emplace(address, block_taint_entry);
 	return;
 }
@@ -1754,6 +1978,9 @@ void State::propagate_taints() {
 		propagate_taint_of_one_stmt(curr_stmt_taint_data);
 	}
 	// If we reached here, execution has reached the end of the block
+	taint_engine_stop_mem_read_instruction = 0;
+	taint_engine_stop_mem_read_size = 0;
+	taint_engine_next_stmt_idx = -1;
 	if (!stopped && !handle_symbolic_conditions && is_block_next_target_symbolic()) {
 		stop(STOP_SYMBOLIC_BLOCK_EXIT_TARGET);
 	}
@@ -1801,6 +2028,11 @@ void State::propagate_taint_of_mem_read_instr_and_continue(address_t read_addres
 		return;
 	}
 
+	if (curr_block_details.vex_lift_failed) {
+		stop(STOP_VEX_LIFT_FAILED);
+		return;
+	}
+
 	if (block_taint_cache.find(curr_block_details.block_addr) == block_taint_cache.end()) {
 		// The VEX statements of current block has not been processed yet. This means symbolic taint is being introduced
 		// by this memory read. Let's process the block, rebuild its memory reads map and find the current instruction
@@ -1823,6 +2055,12 @@ void State::propagate_taint_of_mem_read_instr_and_continue(address_t read_addres
 		process_vex_block(curr_block_details.vex_lift_result->irsb, curr_block_details.block_addr);
 	}
 	auto& block_taint_entry = block_taint_cache.at(curr_block_details.block_addr);
+	if (block_taint_entry.has_unsupported_stmt_or_expr_type) {
+		// Symbolic taint is present and the block contains VEX statements or expressions
+		// for which taint propagation is not supported.
+		stop(block_taint_entry.unsupported_stmt_stop_reason);
+		return;
+	}
 	if (taint_engine_stop_mem_read_instruction != 0) {
 		// Taint has been propagated and so we can rely on information from taint engine to find current instruction
 		// address and hence update the block's memory reads map
@@ -1991,8 +2229,19 @@ void State::propagate_taint_of_mem_read_instr_and_continue(address_t read_addres
 	if (!stopped) {
 		auto curr_stmt_entry = block_taint_entry.block_stmts_taint_data.find(curr_stmt_idx);
 		if (curr_stmt_entry != block_taint_entry.block_stmts_taint_data.end()) {
-			taint_engine_next_stmt_idx = std::next(curr_stmt_entry)->first;
-			continue_propagating_taint();
+			auto next_stmt_entry = std::next(curr_stmt_entry);
+			if (next_stmt_entry != block_taint_entry.block_stmts_taint_data.end()) {
+				taint_engine_next_stmt_idx = next_stmt_entry->first;
+				continue_propagating_taint();
+			}
+			else {
+				taint_engine_stop_mem_read_instruction = 0;
+				taint_engine_stop_mem_read_size = 0;
+				taint_engine_next_stmt_idx = -1;
+				if (!handle_symbolic_conditions && is_block_next_target_symbolic()) {
+					stop(STOP_SYMBOLIC_BLOCK_EXIT_TARGET);
+				}
+			}
 		}
 	}
 	return;
@@ -2663,6 +2912,9 @@ void State::perform_cgc_transmit() {
 
 static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
 	State *state = (State *)user_data;
+	if (state->stopped) {
+		return;
+	}
 	state->propagate_taint_of_mem_read_instr_and_continue(address, size);
 	return;
 }
@@ -2678,6 +2930,10 @@ static void hook_mem_read(uc_engine *uc, uc_mem_type type, uint64_t address, int
 
 static void hook_mem_write(uc_engine *uc, uc_mem_type type, uint64_t address, int size, int64_t value, void *user_data) {
 	State *state = (State *)user_data;
+	if (state->stopped) {
+		state->handle_write(address, size);
+		return;
+	}
 
 	if (state->ignore_next_selfmod) {
 		// ...the self-modification gets repeated for internal qemu reasons
