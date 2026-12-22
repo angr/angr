@@ -594,6 +594,27 @@ impl VexIrsb {
         vex_ffi::type_size_bits(self.result_type(id))
     }
 
+    /// Whether an expression or one of its child expressions reads a tmp that `pred` accepts.
+    pub fn reads_tmp(&self, id: ExprId, pred: &impl Fn(u32) -> bool) -> bool {
+        let any = |ids: &[ExprId]| ids.iter().any(|&i| self.reads_tmp(i, pred));
+        match self.expr(id) {
+            Some(Expr::RdTmp(t)) => pred(*t),
+            Some(Expr::GetI { ix, .. }) => any(&[*ix]),
+            Some(Expr::Qop { args, .. }) => any(args),
+            Some(Expr::Triop { args, .. }) => any(args),
+            Some(Expr::Binop { args, .. }) => any(args),
+            Some(Expr::Unop { arg, .. }) => any(&[*arg]),
+            Some(Expr::Load { addr, .. }) => any(&[*addr]),
+            Some(Expr::Ite {
+                cond,
+                iftrue,
+                iffalse,
+            }) => any(&[*cond, *iftrue, *iffalse]),
+            Some(Expr::CCall { args, .. }) => any(self.arg_ids(*args)),
+            _ => false,
+        }
+    }
+
     /// The tmp `next` reads, if it is an `RdTmp`.
     pub fn next_tmp(&self) -> Option<u32> {
         match self.expr(self.next) {
