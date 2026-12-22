@@ -461,15 +461,26 @@ class TestCallingConvention(TestCase):
                 SimRegArg("x3", 8),
             }
 
-        # B.6 normalizes an over-aligned composite's marshalled-copy alignment to 16 bytes. That adjusted alignment
-        # selects an even register pair and a 16-byte stack boundary rather than preserving the natural 32 bytes.
+        aligned = SimStruct({"x": SimTypeNum(128)}, name="Aligned")
+        aligned_regs = locs(integer, aligned, integer)
+        assert aligned_regs[1].get_footprint() == {SimRegArg("x2", 8), SimRegArg("x3", 8)}
+        assert aligned_regs[2] == SimRegArg("x4", 4)
+        aligned_spill = locs(*[integer] * 9, aligned, integer)
+        assert aligned_spill[9].get_footprint() == {SimStackArg(0x10, 8), SimStackArg(0x18, 8)}
+        assert aligned_spill[10] == SimStackArg(0x20, 4)
+
+        # Tail padding pushes this struct past 16 bytes. Only the copy needs extra alignment, not its pointer.
         over_aligned = SimStruct({"x": SimTypeLongLong()}, name="OverAligned", align=32)
-        over_aligned_regs = locs(integer, over_aligned, integer)
-        assert over_aligned_regs[1].get_footprint() == {SimRegArg("x2", 8)}
-        assert over_aligned_regs[2] == SimRegArg("x3", 4)
-        over_aligned_spill = locs(*[integer] * 9, over_aligned, integer)
-        assert over_aligned_spill[9].get_footprint() == {SimStackArg(0x10, 8)}
-        assert over_aligned_spill[10] == SimStackArg(0x18, 4)
+        assert over_aligned.with_arch(arch).size == 256
+        indirect = locs(integer, over_aligned, integer)
+        assert isinstance(indirect[1], SimReferenceArgument)
+        assert indirect[1].ptr_loc == SimRegArg("x1", 8)
+        assert indirect[1].alloc_align == 16
+        assert indirect[2] == SimRegArg("x2", 4)
+        indirect_spill = locs(*[integer] * 9, over_aligned, integer)
+        assert isinstance(indirect_spill[9], SimReferenceArgument)
+        assert indirect_spill[9].ptr_loc == SimStackArg(8, 8)
+        assert indirect_spill[10] == SimStackArg(0x10, 4)
 
         # Wider integral types map to arrays of 128-bit units, and therefore follow the large-composite rule.
         wide = locs(SimTypeNum(256))[0]
