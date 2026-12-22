@@ -78,3 +78,7 @@ jobs:
           cargo test --release --features z3-sys/gh-release --no-run
           (Get-ChildItem target/release/build -Recurse -Filter libz3.dll | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
       - run: cargo test --release --features z3-sys/gh-release
+
+  wasm:
+    name: Test in Pyodide
+    uses: angr/ci-settings/.github/workflows/angr-wasm.yml@master
