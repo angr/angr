@@ -195,7 +195,7 @@ class PendingJobs:
         self._job_order: dict = {}  # The order in which the function addresses were added to `self._jobs`
         # A heap of returning functions with pending jobs. The function that was added last comes first.
         self._returning_function_queue: list[tuple] = []
-        self._order_counter = itertools.count()
+        self._next_order = 0
         self._kb = kb
         self._deregister_job_callback = deregister_job_callback
 
@@ -228,7 +228,8 @@ class PendingJobs:
         func_addr = job.returning_source
         if func_addr not in self._jobs:
             self._jobs[func_addr] = []
-            self._job_order[func_addr] = next(self._order_counter)
+            self._job_order[func_addr] = self._next_order
+            self._next_order += 1
             if func_addr in self._returning_functions:
                 self._enqueue_returning_function(func_addr)
         self._jobs[func_addr].append(job)
