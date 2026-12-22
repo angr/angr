@@ -54,10 +54,13 @@ class RewritingAnalysis:
         stackvars: bool = False,
         fail_fast: bool = False,
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
+        entry: Block | None = None,
     ):
         self.project = project
         self._fail_fast = fail_fast
         self._function = func
+        # the entry block is not always at the function address, e.g., when a leading alignment block is removed
+        self._entry_key: tuple[int, int | None] = (func.addr, 0) if entry is None else (entry.addr, entry.idx)
 
         self._graph = ail_graph
         self._phiid_to_udef = phiid_to_udef
@@ -98,7 +101,7 @@ class RewritingAnalysis:
 
     def _analyze(self):
         self._pre_analysis()
-        entry_block = next((n for n in self._graph if n.addr == self._function.addr), None)
+        entry_block = next((n for n in self._graph if (n.addr, n.idx) == self._entry_key), None)
         entry_blocks = {n for n in self._graph if not self._graph.pred[n]}
         if entry_block is not None:
             entry_blocks.add(entry_block)
@@ -475,7 +478,7 @@ class RewritingAnalysis:
                                 if vvar is not None
                                 else True
                             )
-                        if any_pred and original_node.idx == 0 and original_node.addr == self._function.addr:
+                        if any_pred and (original_node.addr, original_node.idx) == self._entry_key:
                             arg_vvar = next(
                                 (
                                     arg
@@ -508,7 +511,7 @@ class RewritingAnalysis:
                                 ),
                             )
                             src_and_vvars.append(((pred.addr, pred.idx), vvar))
-                        if any_pred and original_node.idx == 0 and original_node.addr == self._function.addr:
+                        if any_pred and (original_node.addr, original_node.idx) == self._entry_key:
                             arg_vvar = next(
                                 (
                                     arg

@@ -42,7 +42,10 @@ class TraversalAnalysis:
         ail_manager=None,
         start_state_blocks: set[tuple[int, int]] | None = None,
         flavor: str = Flavors.DEFAULT_FLAVOR,
+        entry: ailment.Block | None = None,
     ):
+        # the entry block is not always at the function address, e.g., when a leading alignment block is removed
+        self._entry_key: tuple[int, int | None] = (func.addr, 0) if entry is None else (entry.addr, entry.idx)
         self.project = project
         self._stackvars = stackvars
         self._tmps = tmps
@@ -79,7 +82,7 @@ class TraversalAnalysis:
 
     def _analyze(self):
         for _ in range(2):
-            entry_block = next((n for n in self._ail_graph if n.addr == self._function.addr), None)
+            entry_block = next((n for n in self._ail_graph if (n.addr, n.idx) == self._entry_key), None)
             entry_blocks = {n for n in self._ail_graph if not self._ail_graph.pred[n]}
             if entry_block is not None:
                 entry_blocks.add(entry_block)
