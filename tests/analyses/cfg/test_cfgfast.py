@@ -468,12 +468,15 @@ class TestCfgfast(unittest.TestCase):
         pending_jobs.add_returning_function(0x200)
         pending_jobs.add_returning_function(0x100)
 
-        assert [pending_jobs.pop_job(returning=True).addr for _ in range(3)] == [0x4, 0x2, 0x1]
-        assert pending_jobs.pop_job(returning=True) is None
+        def pop(returning: bool) -> int | None:
+            job = pending_jobs.pop_job(returning=returning)
+            return None if job is None else job.addr
+
+        assert [pop(True) for _ in range(4)] == [0x4, 0x2, 0x1, None]
         # A returning function may get new pending jobs after all of its pending jobs were popped
         pending_jobs.add_job(CFGJob(0x5, 0x1000, "Ijk_FakeRet", returning_source=0x200))
-        assert pending_jobs.pop_job(returning=True).addr == 0x5
-        assert pending_jobs.pop_job(returning=False).addr == 0x3
+        assert pop(True) == 0x5
+        assert pop(False) == 0x3
         assert not pending_jobs
 
     def test_cfg_loop_unrolling(self):
