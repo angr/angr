@@ -303,6 +303,73 @@ class TestCfgfast(unittest.TestCase):
 
         assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
 
+    def test_mips_elf_fast_annulled_delay_slot(self):
+        # 0x5446dc: ld $t9, 0x38($v0)
+        # 0x5446e0: beql $t9, $zero, 0x5446f4
+        # 0x5446e4: ld $t9, -0x5b30($gp)    the delay slot only runs when the branch is taken
+        # 0x5446e8: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x5446A8, 0x544730), (0x4A5E08, 0x4A5E18)],
+            function_starts=[0x5446A8],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert 0x4A5E08 not in self._call_targets(cfg, 0x5446E8)
+        # The call after the taken branch uses the value from the delay slot
+        assert self._call_targets(cfg, 0x5446F4) == {0x4A5E08}
+
+    def test_mips_indirect_call_with_several_predecessors(self):
+        # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x4D6C50, 0x4D8500)])
+
+        assert self._call_targets(cfg, 0x4D8274) == {0x4D3088, 0x4D2D5C, 0x4D5EAC, 0x4D6C50}
+        assert self._call_targets(cfg, 0x4D841C) == {0x4D5DD8, 0x4D4C58, 0x4D5EAC, 0x4D6C50, 0x4D6E04}
+
+    def test_call_site_with_returning_and_non_returning_callees(self):
+        # The `jalr $t9` at 0x4d8274 has four callees. 0x4d6c50 does not return because it ends with a call to
+        # 0x4287e0, which ends with a call to 0x405d50. The other three callees return to 0x4d827c.
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x405D50, 0x405DB0), (0x4287E0, 0x4288DC), (0x4D6C50, 0x4D8500)]
+        )
+
+        assert cfg.kb.functions[0x4D6C50].returning is False
+        assert cfg.kb.functions[0x4D3088].returning is not False
+        call_site = cfg.model.get_any_node(0x4D8274)
+        assert call_site is not None
+        fakeret_targets = [
+            dst.addr for _, dst, data in cfg.graph.out_edges(call_site, data=True) if data["jumpkind"] == "Ijk_FakeRet"
+        ]
+        assert fakeret_targets == [0x4D827C]
+        func = cfg.kb.functions[0x4D6FD4]
+        return_site = func.get_node(0x4D827C)
+        assert return_site is not None
+        assert [pred.addr for pred in func.transition_graph.predecessors(return_site)] == [0x4D8274]
+
+    def test_mips_indirect_call_resolved_by_a_later_predecessor(self):
+        # 0x40acf8: lw $t9, -0x7d64($gp)
+        # 0x40ad04: bltz $s1, 0x40ad20
+        # 0x40ad14: bnez $v0, 0x40ad20      this block does not set t9
+        # 0x40ad20: jalr $t9
+        proj = angr.Project(os.path.join(test_location, "mipsel", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x40AC88, 0x40AE0C), (0x40B064, 0x40B074)],
+            function_starts=[0x40AC88],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert 0x40B064 in self._call_targets(cfg, 0x40AD20)
+
     def test_cfg_loop_unrolling(self):
         edges = {
             (0x400658, 0x400636),

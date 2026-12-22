@@ -1076,6 +1076,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         #
         self._pending_jobs = None  # type: ignore
         self._traced_addresses = None  # type: ignore
+        # The known call targets of each indirect call block whose call target depends on its predecessors
+        self._predecessor_dependent_calls: dict[int, set[int]] = {}
         self._function_returns: defaultdict[int, set] = None  # type: ignore
         self._function_exits = None  # type: ignore
         self._gp_value: int | None = None
@@ -2008,6 +2010,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         # Initialize variables used during analysis
         self._pending_jobs: PendingJobs = PendingJobs(self.kb, self._deregister_analysis_job)
         self._traced_addresses: set[int] = set(self.model.node_addrs)
+        self._predecessor_dependent_calls = {}
         self._function_returns = defaultdict(set)
 
         # Populate known objects in segment tracker
@@ -3378,6 +3381,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         # Clean up
         self._traced_addresses = None  # type: ignore
+        self._predecessor_dependent_calls = {}
         self._lifter_deregister_readonly_regions()
         self._function_returns = None
 
@@ -3910,6 +3914,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         real_addr = get_real_address_if_arm(self.project.arch, addr)
         if real_addr in self._traced_addresses:
             # the address has been traced before
+            if cfg_job.jumpkind == "Ijk_Boring" and addr in self._predecessor_dependent_calls:
+                # The new predecessor may bring a new call target
+                return self._predecessor_dependent_call_resolve_again(cfg_node, function_addr)
             return []
         # Mark the address as traced
         self._traced_addresses.add(real_addr)
@@ -4020,6 +4027,68 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         self._decoding_assumption_relations.add_edge(real_addr, job.addr & 0xFFFF_FFFE)
 
         return entries
+
+    def _call_target_depends_on_predecessors(self, irsb: pyvex.IRSB) -> bool:
+        """
+        Test if the call target of a block is derived from the value that a register has at the start of the block.
+        We do not follow sp or the MIPS gp register.
+
+        :return: True if the call target is derived from the value of a register at the start of the block. False
+                 otherwise.
+        """
+        if not isinstance(irsb.next, pyvex.IRExpr.RdTmp):
+            return False
+        ignored_regs = {self.project.arch.sp_offset}
+        if self.project.arch.name in {"MIPS32", "MIPS64"}:
+            ignored_regs.add(self.project.arch.registers["gp"][0])
+        written_regs: set[int] = set()
+        derived_regs: set[int] = set()
+        derived_tmps: set[int] = set()
+        for stmt in irsb.statements:
+            if isinstance(stmt, pyvex.IRStmt.Put):
+                written_regs.add(stmt.offset)
+                if (
+                    isinstance(stmt.data, pyvex.IRExpr.RdTmp)
+                    and stmt.data.tmp in derived_tmps
+                    and stmt.offset not in ignored_regs
+                ):
+                    derived_regs.add(stmt.offset)
+                else:
+                    derived_regs.discard(stmt.offset)
+            elif isinstance(stmt, pyvex.IRStmt.WrTmp):
+                data = stmt.data
+                if isinstance(data, pyvex.IRExpr.Get):
+                    if data.offset in derived_regs or (
+                        data.offset not in written_regs and data.offset not in ignored_regs
+                    ):
+                        derived_tmps.add(stmt.tmp)
+                elif any(
+                    isinstance(e, pyvex.IRExpr.RdTmp) and e.tmp in derived_tmps for e in (data, *data.child_expressions)
+                ):
+                    derived_tmps.add(stmt.tmp)
+        return irsb.next.tmp in derived_tmps
+
+    def _predecessor_dependent_call_resolve_again(self, cfg_node: CFGNode, function_addr: int) -> list[CFGJob]:
+        """
+        Resolve an indirect call again after a new predecessor of the call block is found, and create jobs for the new
+        call targets.
+        """
+        addr = cfg_node.addr
+        irsb = self._lift(addr, size=cfg_node.size).vex
+        resolved, targets = self._resolve_indirect_jump_timelessly(addr, irsb, function_addr, "Ijk_Call")
+        if not resolved:
+            return []
+        known_targets = self._predecessor_dependent_calls[addr]
+        ins_addr = block_branch_ins_addr(irsb.instruction_addresses, irsb.addr, irsb.size, self.project.arch)
+        jobs: list[CFGJob] = []
+        for target in targets:
+            if target in known_targets:
+                continue
+            known_targets.add(target)
+            jobs += self._create_job_call(
+                addr, irsb, cfg_node, DEFAULT_STATEMENT, ins_addr, function_addr, target, "Ijk_Call"
+            )
+        return jobs
 
     def _resolve_const_folded_next(self, irsb: pyvex.IRSB | None, jumpkind: str) -> int | None:
         """
@@ -4163,6 +4232,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                         addr, cfg_node, irsb, current_function_addr, stmt_idx
                     )
                 if resolved:
+                    if (
+                        jumpkind == "Ijk_Call"
+                        and ij is None
+                        and folded_target is None
+                        and self._call_target_depends_on_predecessors(irsb)
+                    ):
+                        self._predecessor_dependent_calls[addr] = set(resolved_targets)
                     for resolved_target in resolved_targets:
                         if jumpkind == "Ijk_Call":
                             jobs += self._create_job_call(
@@ -4271,6 +4347,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 else:  # jumpkind == "Ijk_Call" or jumpkind.startswith('Ijk_Sys')
                     self._indirect_jumps_to_resolve.add(ij)
                     self._register_analysis_job(current_function_addr, ij)
+                    if jumpkind == "Ijk_Call" and self._call_target_depends_on_predecessors(irsb):
+                        # A predecessor that we find later may bring the call target
+                        self._predecessor_dependent_calls[addr] = set()
 
                     jobs += self._create_job_call(
                         addr,
