@@ -431,6 +431,15 @@ class TestCfgfast(unittest.TestCase):
         assert functions["__assert"].block_addrs_set == {0x44B580}
         assert functions["isalnum"].returning is True
 
+    def test_function_disabling_interrupts_is_returning(self):
+        # 0x4599f8: cpsid i     set_extent_buffer_dirty disables interrupts in the middle of the function
+        # 0x42bf98: bl 0x4599e8 btrfs_mark_buffer_dirty checks the result of the call and returns
+        proj = angr.Project(os.path.join(test_location, "armel", "btrfs.ko"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x4599E8, 0x459AB8), (0x42BF04, 0x42BFA8)])
+
+        assert cfg.kb.functions["set_extent_buffer_dirty"].returning is True
+        assert cfg.kb.functions["btrfs_mark_buffer_dirty"].returning is True
+
     def test_jump_to_own_start_does_not_make_function_returning(self):
         # log.Fatalf ends with a call to os.Exit. Its other path grows the stack and jumps back to the function start.
         proj = angr.Project(
