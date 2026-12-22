@@ -6300,6 +6300,11 @@ class TestDecompiler(unittest.TestCase):
         assert re.search(r"if \(\w+ (<|>=) -180\.0f?\)", text) is not None
         assert re.search(r"if \(\w+ (<=|>) 180\.0f?\)", text) is not None
         assert re.search(r"\(v\d+ (<=|>) 180\.0f? \? ", text) is not None
+        # vldrgt only loads 360.0 when the comparison holds
+        assert (
+            re.search(r"\(v\d+ <= 180\.0f? \? v\d+ : 360\.0f?\)|\(v\d+ > 180\.0f? \? 360\.0f? : v\d+\)", text)
+            is not None
+        )
 
     def test_decompiling_msvcrt_IsExceptionObjectToBeDestroyed(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "vcruntime_test.exe")

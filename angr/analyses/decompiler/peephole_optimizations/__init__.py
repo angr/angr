@@ -70,6 +70,7 @@ from .sar_to_signed_div import SarToSignedDiv
 from .sbb_mask_to_ite import SbbMaskToITE
 from .shl_to_mul import ShlToMul
 from .sign_bit_test import SignBitTest
+from .signed_mod_pow2 import SignedModPow2
 from .simplify_pc_relative_loads import SimplifyPcRelativeLoads
 from .single_bit_cond_to_boolexpr import SingleBitCondToBoolExpr
 from .single_bit_xor import SingleBitXor
@@ -104,6 +105,7 @@ ALL_PEEPHOLE_OPTS: list[Any] = [
     ExtendedByteAndMask,
     RemoveEmptyIfBody,
     RemoveRedundantITEBranches,
+    SignedModPow2,
     SingleBitXor,
     ASubASubN,
     ConvASub0ShrAnd,

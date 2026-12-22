@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
+
+import os
+import re
+import unittest
+
+from tests.common import bin_location, load_project_with_scoped_cfg
+
+test_location = os.path.join(bin_location, "tests", "armel")
+
+SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
+MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
+FREERTOS = "decbench_freertos_RTOSDemo_O2_noinline_stripped.out"
+RIOT = os.path.join("decbench", "riot-os_hello-world_O2_stripped.elf")
+
+
+def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
+    proj, cfg = load_project_with_scoped_cfg(
+        os.path.join(test_location, binary), func_addr, window=window, call_tree_depth=1
+    )
+    dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg, fail_fast=True)
+    assert dec.codegen is not None and dec.codegen.text is not None
+    return dec.codegen.text
+
+
+class TestThumbITBlockITEs(unittest.TestCase):
+    def test_both_arms_modify_register(self):
+        # usart_set_databits in libopencm3: cmp r1, #8; ite eq; biceq r3, #0x1000; orrne r3, #0x1000; str r3, [r0, #12]
+        text = decompile(SDRAM, 0x8000D0D)
+        text = text.replace("(unsigned int)", "")
+        assert re.search(r"if \(a1 == 8\)\s+a0->field_c = a0->field_c & 0xffffefff;\s+else", text) is not None
+        assert "a0->field_c = a0->field_c | 0x1000;" in text
+
+    def test_both_arms_load_constant(self):
+        # dwc_poll in libopencm3: cmp r0, #0; ite eq; moveq.w r0, #0x84000000; movne.w r0, #0x88000000
+        text = decompile(MSC, 0x8001DF5, window=0x200)
+        assert re.search(r"\? 0x88000000 : 0x84000000|\? 0x84000000 : 0x88000000", text) is not None
+
+    def test_signed_modulo_power_of_two(self):
+        # console_getc in libopencm3: rsbs r2, r3, #0; and r2, #0x7f; and r3, #0x7f; it pl; rsbpl r3, r2, #0
+        text = decompile(SDRAM, 0x800020D)
+        assert re.search(r"= \(int\)\(\w+ \+ 1\) % 128;", text) is not None
+        assert "?" not in text
+
+    def test_conditional_load(self):
+        # usart_set_baudrate in libopencm3: cmp ip, r2; ldr r3, [r3]; itt eq; ldreq r3, [pc, #24]; ldreq r3, [r3]
+        text = decompile(SDRAM, 0x8000CE1)
+        assert re.search(r"\w+ == 0x40011000 \? ", text) is not None
+        # the clock of the other USARTs is only replaced when the comparison holds
+        assert "g_2000001c" in text and "g_20000020" in text
+
+    def test_conditional_store(self):
+        # uxListRemove in FreeRTOS: cmp r4, r3; it eq; streq r1, [r2, #4]
+        text = decompile(FREERTOS, 0x18F5)
+        assert re.search(r"if \(v\d+ == a0\)\n\s+v\d+->field_4 = v\d+;", text) is not None
+
+    def test_conditional_store_of_conditional_value(self):
+        # usb_standard_get_configuration in libopencm3: ldrh r1, [r3]; cmp r1, #1; itt hi; movhi r1, #1; strhhi r1, [r3]
+        text = decompile(MSC, 0x8001491)
+        assert re.search(r"if \(1 < \*a3\)\n\s+\*a3 = 1;", text) is not None
+
+    def test_two_byte_it_instructions_form_if_else(self):
+        # sched_set_status in RIOT: ldr r4, [r3]; cmp r3, r4; itete eq; moveq r3, #0; ldrne r4, [r4];
+        # streq.w r3, [r2, r5, lsl #2]; strne r4, [r3]
+        text = decompile(RIOT, 0x8000299)
+        assert (
+            re.search(r"if \((v\d+) == \*\1\)\n\s+g_2000026c\[\w+\] = 0;\n\s+else\n\s+\*\1 = [^;?]+;", text) is not None
+        )
+        assert "?" not in text
+
+    def test_register_shift_stays_an_expression(self):
+        # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]
+        text = decompile(SDRAM, 0x8000E95)
+        assert "1 << " in text
+        assert "if (" not in text
+
+
+if __name__ == "__main__":
+    unittest.main()

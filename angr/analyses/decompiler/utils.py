@@ -1020,7 +1020,11 @@ def structured_node_is_simple_return(
 
     valid_last_stmt = last_block is not None
     if last_block is not None and last_block.statements:
-        valid_last_stmt = not isinstance(last_block.statements[-1], (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump))
+        # a block that ends in an assignment or a store is a fragment of the graph block at its address
+        last_stmt = last_block.statements[-1]
+        valid_last_stmt = not isinstance(
+            last_stmt, (ailment.Stmt.ConditionalJump, ailment.Stmt.Jump, ailment.Stmt.Store)
+        ) and not (isinstance(last_stmt, ailment.Stmt.Assignment) and not isinstance(last_stmt.src, ailment.Expr.Call))
 
     if use_packed_successors:
         last_block = node
