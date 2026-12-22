@@ -5,14 +5,16 @@ import functools
 import logging
 
 import archinfo
+import pyvex
 
 import angr
-from angr import claripy, unicornlib
+from angr import claripy
 from angr import sim_options as o
-from angr.errors import SimIRSBError, SimIRSBNoDecodeError, SimValueError
+from angr.errors import SimEngineError, SimIRSBError, SimIRSBNoDecodeError, SimMemoryError, SimValueError
 from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
-from angr.unicornlib import StopReason
+from angr.state_plugins.unicorn_engine import _UC_NATIVE, STOP
+from angr.state_plugins.unicorn_engine import unicorn as uc_module
 from angr.utils.constants import DEFAULT_STATEMENT
 
 from .successors import SuccessorsEngine
@@ -37,22 +39,23 @@ class SimEngineUnicorn(SuccessorsEngine):
         super().__init__(project)
         # Cache of details of basic blocks containing statements that need to re-executed
         self._block_details_cache = {}
+        self._active_uc_plugin = None
         # Addresses of basic blocks which native interface will not execute
         self._stop_block_addrs_cache = set()
         # Stop reasons to track and not switch to native interface for those basic blocks
-        self._stop_reasons_to_track = StopReason.unsupported_reasons | {
-            StopReason.STOP_STOPPOINT,
-            StopReason.STOP_ERROR,
-            StopReason.STOP_NODECODE,
-            StopReason.STOP_SYSCALL,
-            StopReason.STOP_EXECNONE,
-            StopReason.STOP_ZEROPAGE,
-            StopReason.STOP_NOSTART,
-            StopReason.STOP_SEGFAULT,
-            StopReason.STOP_ZERO_DIV,
-            StopReason.STOP_HLT,
-            StopReason.STOP_SYSCALL_ARM,
-            StopReason.STOP_X86_CPUID,
+        self._stop_reasons_to_track = STOP.unsupported_reasons | {
+            STOP.STOP_STOPPOINT,
+            STOP.STOP_ERROR,
+            STOP.STOP_NODECODE,
+            STOP.STOP_SYSCALL,
+            STOP.STOP_EXECNONE,
+            STOP.STOP_ZEROPAGE,
+            STOP.STOP_NOSTART,
+            STOP.STOP_SEGFAULT,
+            STOP.STOP_ZERO_DIV,
+            STOP.STOP_HLT,
+            STOP.STOP_SYSCALL_ARM,
+            STOP.STOP_X86_CPUID,
         }
 
     def __getstate__(self):
@@ -62,6 +65,7 @@ class SimEngineUnicorn(SuccessorsEngine):
     def __setstate__(self, args):
         super().__setstate__(args[0])
         self._block_details_cache = args[1]
+        self._active_uc_plugin = None
         self._stop_block_addrs_cache = args[2]
         self._stop_reasons_to_track = args[3]
 
@@ -71,7 +75,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             l.debug("Unicorn-engine is not enabled.")
             return False
 
-        if not unicornlib.available:
+        if uc_module is None or _UC_NATIVE is None:
             if once("unicorn_install_warning"):
                 l.error(
                     "You are attempting to use unicorn engine support even though it or the angr native layer "
@@ -107,7 +111,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             return False
         if unicorn.countdown_stop_point > 0:
             l.info("not enough blocks since stop point (%d more)", unicorn.countdown_stop_point)
-        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn.check_registers():
+        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn._check_registers():
             l.info("failed register check")
             return False
 
@@ -125,11 +129,9 @@ class SimEngineUnicorn(SuccessorsEngine):
         state.unicorn.countdown_stop_point -= 1
 
     def _execute_block_instrs_in_vex(self, block_details):
-        if block_details["block_addr"] not in self._block_details_cache:
-            vex_block = self._get_vex_block_details(block_details["block_addr"], block_details["block_size"])
-            self._block_details_cache[block_details["block_addr"]] = vex_block
-        else:
-            vex_block = self._block_details_cache[block_details["block_addr"]]
+        vex_block = self._get_vex_block_details(block_details["block_addr"], block_details["block_size"])
+        if not hasattr(self, "_instr_mem_write_addrs"):
+            self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
 
         # Save breakpoints for restoring later
         saved_mem_read_breakpoints = copy.copy(self.state.inspect._breakpoints["mem_read"])
@@ -138,46 +140,52 @@ class SimEngineUnicorn(SuccessorsEngine):
             self.state.registers.store(reg_name, reg_value, inspect=False, disable_actions=True)
 
         self.state.scratch.set_tyenv(vex_block.tyenv)
-        for stmt_entry in block_details["stmts"]:
-            self._instr_mem_reads = list(stmt_entry["mem_dep"])  # pylint:disable=attribute-defined-outside-init
-            if self._instr_mem_reads:
-                # Insert breakpoint to set the correct memory read address
-                self.state.inspect.b("mem_read", when=BP_BEFORE, action=self._set_correct_mem_read_addr)
+        self.state.scratch.irsb = vex_block
+        self.successors.artifacts.setdefault("insn_addrs", [])
+        execute_default_exit = True
+        try:
+            for stmt_entry in block_details["stmts"]:
+                self._instr_mem_reads = list(stmt_entry["mem_dep"])  # pylint:disable=attribute-defined-outside-init
+                if self._instr_mem_reads:
+                    # Insert breakpoint to set the correct memory read address
+                    self.state.inspect.b("mem_read", when=BP_BEFORE, action=self._set_correct_mem_read_addr)
 
-            self.state.inspect.b("mem_write", when=BP_AFTER, action=self._save_mem_write_addrs)
-            execute_default_exit = True
-            # Execute handler from HeavyVEXMixin for the statement
-            vex_stmt = vex_block.statements[stmt_entry["stmt_idx"]]
-            self.stmt_idx = stmt_entry["stmt_idx"]  # pylint:disable=attribute-defined-outside-init
-            try:
-                super()._handle_vex_stmt(vex_stmt)  # pylint:disable=no-member
-            except VEXEarlyExit:
-                # Only one path is satisfiable in this branch.
-                execute_default_exit = False
+                self.state.inspect.b("mem_write", when=BP_AFTER, action=self._save_mem_write_addrs)
+                execute_default_exit = True
+                # Execute handler from HeavyVEXMixin for the statement
+                vex_stmt = vex_block.statements[stmt_entry["stmt_idx"]]
+                self.stmt_idx = stmt_entry["stmt_idx"]  # pylint:disable=attribute-defined-outside-init
+                try:
+                    super()._handle_vex_stmt(vex_stmt)  # pylint:disable=no-member
+                except VEXEarlyExit:
+                    # Only one path is satisfiable in this branch.
+                    execute_default_exit = False
+                finally:
+                    # Restore breakpoints even if VEX statement execution raises an exception
+                    self.state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
+                    self.state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
+                    if hasattr(self, "_instr_mem_reads"):
+                        del self._instr_mem_reads
 
-            # Restore breakpoints
-            self.state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
-            self.state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
-            del self._instr_mem_reads
+            if execute_default_exit and block_details["has_symbolic_exit"]:
+                # Process block's default exit
+                self.stmt_idx = DEFAULT_STATEMENT  # pylint:disable=attribute-defined-outside-init
+                super()._handle_vex_defaultexit(vex_block.next, vex_block.jumpkind)  # pylint:disable=no-member
+        finally:
+            # Restore breakpoints on all successor states
+            for succ_state in self.successors.successors:
+                succ_state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
+                succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
 
-        if execute_default_exit and block_details["has_symbolic_exit"]:
-            # Process block's default exit
-            self.stmt_idx = DEFAULT_STATEMENT  # pylint:disable=attribute-defined-outside-init
-            super()._handle_vex_defaultexit(vex_block.next, vex_block.jumpkind)  # pylint:disable=no-member
-
-        # Restore breakpoints
-        for succ_state in self.successors.successors:
-            succ_state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
-            succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
-
-        del self.stmt_idx
+            if hasattr(self, "stmt_idx"):
+                del self.stmt_idx
 
     def _execute_symbolic_instrs(self, syscall_data):
         recent_bbl_addrs = None
         stop_details = None
 
         self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
-        for block_details in self.state.unicorn.get_details_of_blocks_with_symbolic_vex_stmts():
+        for block_details in self.state.unicorn._get_details_of_blocks_with_symbolic_vex_stmts():
             self.state.scratch.guard = claripy.true()
             try:
                 if self.state.os_name == "CGC" and block_details["block_addr"] in {
@@ -271,13 +279,72 @@ class SimEngineUnicorn(SuccessorsEngine):
 
         del self._instr_mem_write_addrs
 
+    def _load_live_block_bytes(self, mem_addr: int, block_size: int) -> bytes:
+        if block_size <= 0:
+            return b""
+        uc_plug = self._active_uc_plugin
+        if uc_plug is not None and uc_plug._uc_state is not None and uc_module is not None:
+            try:
+                raw = bytes(uc_plug.uc.mem_read(mem_addr, block_size))
+                if len(raw) == block_size:
+                    return raw
+            except uc_module.UcError:
+                pass
+        if self.state is not None:
+            try:
+                bv = self.state.memory.load(mem_addr, block_size, inspect=False, disable_actions=True)
+                if not bv.symbolic:
+                    return self.state.solver.eval(bv, cast_to=bytes)
+                prefix = bytearray()
+                for i in range(block_size):
+                    b1 = self.state.memory.load(mem_addr + i, 1, inspect=False, disable_actions=True)
+                    if b1.symbolic:
+                        break
+                    prefix.append(self.state.solver.eval(b1))
+                if prefix:
+                    return bytes(prefix)
+            except SimMemoryError:
+                pass
+        if self.project is not None and self.project.loader is not None:
+            try:
+                return bytes(self.project.loader.memory.load(mem_addr, block_size))
+            except KeyError:
+                return b""
+        return b""
+
     def _get_vex_block_details(self, block_addr, block_size):
-        # Mostly based on the lifting code in HeavyVEXMixin
-        # pylint:disable=no-member
-        irsb = self.project.factory.block(addr=block_addr, backup_state=self.state, size=block_size).vex
+        arch = self.state.arch if self.state is not None else self.project.arch
+        thumb = 1 if isinstance(arch, archinfo.ArchARM) and (block_addr & 1) == 1 else 0
+        mem_addr = (block_addr & ~1) if thumb else block_addr
+        insn_bytes = self._load_live_block_bytes(mem_addr, block_size)
+        cr0 = self.state.globals.get("x86_cr0") if self.state is not None else None
+        cache_key = (block_addr, block_size, insn_bytes, cr0)
+        cached = self._block_details_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if not insn_bytes and block_size > 0:
+            raise SimEngineError(f"No bytes in memory for block starting at {block_addr:#x}.")
+
+        lift_kwargs = {}
+        if cr0 is not None:
+            lift_kwargs["vex_archinfo"] = {**arch.vex_archinfo, "x86_cr0": cr0}
+
+        # sim_unicorn.cpp (State::lift) always lifts with iropt_level=1 and cross_insn_opt=True,
+        # even when project.selfmodifying_code is True or OPTIMIZE_IR is absent from state.options.
+        irsb = pyvex.lift(
+            insn_bytes,
+            mem_addr + thumb,
+            arch,
+            max_bytes=len(insn_bytes),
+            opt_level=1,
+            strict_block_end=False,
+            cross_insn_opt=True,
+            **lift_kwargs,
+        )
         if irsb.size == 0:
             if irsb.jumpkind == "Ijk_NoDecode":
-                if not self.state.project.is_hooked(irsb.addr):
+                if self.state is None or not self.state.project.is_hooked(irsb.addr):
                     raise SimIRSBNoDecodeError(
                         f"IR decoding error at 0x{irsb.addr:02x}. You can hook this instruction"
                         " with a python replacement using project.hook"
@@ -288,6 +355,7 @@ class SimEngineUnicorn(SuccessorsEngine):
 
             raise SimIRSBError(f"Empty IRSB found at 0x{irsb.addr:02x}.")
 
+        self._block_details_cache[cache_key] = irsb
         return irsb
 
     def _set_correct_mem_read_addr(self, state):
@@ -429,6 +497,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             # fail out, force fallback to next engine
             return super().process_successors(successors, **kwargs)
 
+        self._active_uc_plugin = state.unicorn
         try:
             state.unicorn.set_stops(extra_stop_points)
             if last_block_details is not None:
@@ -442,6 +511,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             self._execute_symbolic_instrs(syscall_data=syscall_data)
             state.unicorn.finish(self.state)
         finally:
+            self._active_uc_plugin = None
             state.unicorn.destroy(self.state)
 
         state = self.state
@@ -451,13 +521,13 @@ class SimEngineUnicorn(SuccessorsEngine):
             else:
                 self._stop_block_addrs_cache.add(state.unicorn.stop_details.block_addr)
 
-        if state.unicorn.steps == 0 or state.unicorn.stop_reason == StopReason.STOP_NOSTART:
+        if state.unicorn.steps == 0 or state.unicorn.stop_reason == STOP.STOP_NOSTART:
             # fail out, force fallback to next engine
             # TODO: idk what the consequences of this might be. If this failed step can actually change non-unicorn
             # state then this is bad news.
             return super().process_successors(successors, **kwargs)
 
-        description = f"Unicorn ({StopReason.name_stop(state.unicorn.stop_reason)} after {state.unicorn.steps} steps)"
+        description = f"Unicorn ({STOP.name_stop(state.unicorn.stop_reason)} after {state.unicorn.steps} steps)"
 
         state.history.recent_block_count += state.unicorn.steps
         state.history.recent_description = description
@@ -471,12 +541,12 @@ class SimEngineUnicorn(SuccessorsEngine):
                     break
 
         if state.unicorn.stop_reason in (
-            StopReason.symbolic_stop_reasons | StopReason.unsupported_reasons
-        ) or state.unicorn.stop_reason in (StopReason.STOP_UNKNOWN_MEMORY_WRITE_SIZE, StopReason.STOP_VEX_LIFT_FAILED):
+            STOP.symbolic_stop_reasons | STOP.unsupported_reasons
+        ) or state.unicorn.stop_reason in (STOP.STOP_UNKNOWN_MEMORY_WRITE_SIZE, STOP.STOP_VEX_LIFT_FAILED):
             l.info(state.unicorn.stop_message)
 
         if state.unicorn.jumpkind.startswith("Ijk_Sys"):
-            state.ip = state.unicorn.syscall_pc
+            state.ip = state.unicorn._syscall_pc
         successors.add_successor(state, state.ip, claripy.true(), state.unicorn.jumpkind)
 
         successors.description = description
