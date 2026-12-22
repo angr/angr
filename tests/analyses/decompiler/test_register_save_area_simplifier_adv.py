@@ -42,10 +42,10 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         assert f"{callee.name}(" in dec.codegen.text
 
     @staticmethod
-    def _decompile_recording_save_areas(bin_path: str, func_addr: int):
+    def _decompile_recording_save_areas(bin_path: str, func_addr: int, function_starts: list[int] | None = None):
         """Decompile one function, returning the result and every save-area cache handed to the pass."""
         proj = angr.Project(bin_path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True, function_starts=function_starts)
         func = proj.kb.functions[func_addr]
 
         caches = []
@@ -75,8 +75,9 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         # the link register reaches the pass with a "restored" half and no "stored" half. The pass used to keep that
         # entry and then die with KeyError: 'stored', which the decompiler swallowed into an error log entry and
         # turned into empty output.
+        # 0x404070 is in the middle of a function, so we ask CFGFast to start a function there.
         bin_path = os.path.join(test_location, "mipsel", "darpa_ping")
-        dec, caches = self._decompile_recording_save_areas(bin_path, 0x404070)
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x404070, function_starts=[0x404070])
 
         assert not dec.errors
         assert dec.codegen is not None and dec.codegen.text is not None
