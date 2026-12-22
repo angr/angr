@@ -787,12 +787,12 @@ impl BlockScanner {
         let py = ctx.cfg.py();
         let addr = rec.addr;
         if !self.sweep.bind(py).borrow().inner.inside_regions(addr) {
-            // _pre_job_handling lets only the jobs in pseudo objects through
+            // _pre_job_handling lets only the jobs in pseudo objects and at hooks outside all objects through
             let snap = &self.snapshot.bind(py).get().inner;
-            let pseudo = snap
+            let allowed = snap
                 .find_object_containing(addr, true)
-                .is_some_and(|oi| snap.objects[oi].kind == BackendKind::Pseudo);
-            if pseudo && let Some(plan) = self.plan_extern(ctx, rec)? {
+                .is_none_or(|oi| snap.objects[oi].kind == BackendKind::Pseudo);
+            if allowed && let Some(plan) = self.plan_extern(ctx, rec)? {
                 return Ok(plan);
             }
             return Ok(Plan::Escape("outside_regions"));
