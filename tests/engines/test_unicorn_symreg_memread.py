@@ -82,13 +82,13 @@ class TestUnicornSymregMemread(unittest.TestCase):
         code = bytes.fromhex("eb00 4c8b02 eb00 48832100 48832200 eb00 9090")
         _, state = self._make_amd64_state(code)
         mid_sym = claripy.BVS("mid_sym", 64)
-        state.memory.store(0x801000, mid_sym)
+        state.memory.store(0x801000, mid_sym, endness="Iend_LE")
         state.unicorn.max_steps = 3
 
         succ = state.step()
         assert succ.description.startswith("Unicorn")
         (out,) = succ.successors
-        assert out.regs.r8 is mid_sym
+        assert (out.regs.r8 == mid_sym).is_true()
         rcx_mem = out.memory.load(0x800000, 8)
         rdx_mem = out.memory.load(0x801000, 8)
         assert not rcx_mem.symbolic
@@ -101,7 +101,7 @@ class TestUnicornSymregMemread(unittest.TestCase):
         code_a = bytes.fromhex("eb00 31c0 f0480fb13a ebfe")
         _, state_a = self._make_amd64_state(code_a)
         mid_sym_a = claripy.BVS("mid_sym_a", 64)
-        state_a.memory.store(0x801000, mid_sym_a)
+        state_a.memory.store(0x801000, mid_sym_a, endness="Iend_LE")
         state_a.regs.rdi = 0x42
         state_a.unicorn.max_steps = 4
 
@@ -118,7 +118,7 @@ class TestUnicornSymregMemread(unittest.TestCase):
         _, state_b = self._make_amd64_state(code_b)
         mid_sym_b = claripy.BVS("mid_sym_b", 64)
         state_b.memory.store(0x800000, claripy.BVV(0, 64))
-        state_b.memory.store(0x801000, mid_sym_b)
+        state_b.memory.store(0x801000, mid_sym_b, endness="Iend_LE")
         state_b.regs.rdi = 0x42
         state_b.unicorn.max_steps = 4
 
@@ -131,7 +131,7 @@ class TestUnicornSymregMemread(unittest.TestCase):
         succ_b2 = mid_b.step()
         (out_b,) = succ_b2.successors
         assert out_b.solver.eval_one(out_b.memory.load(0x800000, 8, endness="Iend_LE")) == 0x42
-        assert out_b.regs.r8 is mid_sym_b
+        assert (out_b.regs.r8 == mid_sym_b).is_true()
 
     def test_self_modifying_store_in_active_block_with_symbolic_reg(self):
         # jmp b1; b1: add r8, 1; mov byte ptr [rip + 0], 0x90; mov rax, [rcx]; jmp $
@@ -167,8 +167,8 @@ class TestUnicornSymregMemread(unittest.TestCase):
         assert out.regs.r8 is sym_r8
 
     def test_arm_thumb_symbolic_loadg_and_arm32_dead_load(self):
-        # ARM Thumb: b next (00 e0); next: ldr r0, [r1] (08 68); b . (fe e7)
-        thumb_code = bytes.fromhex("00e0 0868 fee7")
+        # ARM Thumb: b next (ff e7 -> PC+4-2 = 0x400002); next: ldr r0, [r1] (08 68); b . (fe e7)
+        thumb_code = bytes.fromhex("ffe7 0868 fee7")
         proj_t = angr.load_shellcode(thumb_code, arch="armel", load_address=0x400000, thumb=True)
         opts = so.unicorn | {
             so.UNICORN_SYM_REGS_SUPPORT,
@@ -187,7 +187,7 @@ class TestUnicornSymregMemread(unittest.TestCase):
         (mid_t,) = succ_t1.successors
         succ_t2 = mid_t.step()
         (out_t,) = succ_t2.successors
-        assert out_t.regs.r0 is sym_arm
+        assert (out_t.regs.r0 == sym_arm).is_true()
 
         # ARM32: b next; next: ldr r0, [r1]; mov r0, #1; b done; done: mov r0, r0
         arm_code = bytes.fromhex("ffffffea 000091e5 0100a0e3 ffffffea 0000a0e1")
@@ -204,7 +204,7 @@ class TestUnicornSymregMemread(unittest.TestCase):
         assert succ_a.description.startswith("Unicorn")
         (out_a,) = succ_a.successors
         assert out_a.solver.eval_one(out_a.regs.r0) == 1
-        assert out_a.regs.r3 is sym_r3
+        assert (out_a.regs.r3 == sym_r3).is_true()
 
 
 if __name__ == "__main__":
