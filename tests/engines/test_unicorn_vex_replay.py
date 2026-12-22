@@ -6,14 +6,15 @@ import unittest
 import pyvex
 
 import angr
-from angr import claripy, unicornlib
+from angr import claripy
 from angr import sim_options as o
 from angr.engines import SimSuccessors, UberEngine
 from angr.errors import SimMissingTempError
+from angr.state_plugins import unicorn_engine
 from angr.state_plugins.inspect import BP_AFTER
 
 
-@unittest.skipUnless(unicornlib.available, "unicorn is not available")
+@unittest.skipUnless(unicorn_engine.unicornlib.available, "unicorn is not available")
 class TestUnicornVexReplay(unittest.TestCase):
     def test_smc_symbolic_reg_replay_aligns_tyenv_and_stmt_indices(self):
         # sim_unicorn.cpp (State::lift_block) always lifts with opt_level=1 and cross_insn_opt=True,
@@ -186,6 +187,32 @@ class TestUnicornVexReplay(unittest.TestCase):
             before_count = len(write_events)
             succ_state.memory.store(0x20000, claripy.BVV(0x9ABC, 64))
             self.assertEqual(len(write_events), before_count + 1)
+
+    def test_load_live_block_bytes_fallbacks_and_cr0_cache_isolation(self):
+        code = b"\x48\x83\xc0\x01\xc3"  # add rax, 1; ret
+        proj = angr.load_shellcode(code, arch="AMD64", load_address=0x10000)
+        engine = UberEngine(proj)
+
+        # Fallback to project.loader.memory when engine.state is None
+        engine.state = None  # type: ignore[assignment]
+        irsb_loader = engine._get_vex_block_details(0x10000, len(code))
+        self.assertEqual(irsb_loader.size, len(code))
+        with self.assertRaises(angr.errors.SimEngineError):
+            engine._get_vex_block_details(0x90000, 4)
+        self.assertEqual(engine._load_live_block_bytes(0x10000, 0), b"")
+
+        # Concrete prefix extraction when trailing byte in block window is symbolic, plus x86_cr0 cache key
+        state = proj.factory.blank_state(
+            addr=0x10000,
+            add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        state.memory.store(0x10000 + len(code), claripy.BVS("sym_tail", 8))
+        state.globals["x86_cr0"] = 0x80050033
+        engine.state = state
+        irsb_prefix = engine._get_vex_block_details(0x10000, len(code) + 1)
+        self.assertEqual(irsb_prefix.size, len(code))
+        # Second lookup hits _block_details_cache
+        self.assertIs(engine._get_vex_block_details(0x10000, len(code) + 1), irsb_prefix)
 
 
 if __name__ == "__main__":
