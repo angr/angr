@@ -1,13 +1,14 @@
 """
 Struct definitions and parsing utilities for MSVC C++ exception handling structures
-found in x86 PE binaries.
+found in x86 and x64 PE binaries.
 
 References:
-- ___CxxFrameHandler3: The MSVC C++ exception handler for 32-bit binaries.
+- ___CxxFrameHandler3 / __CxxFrameHandler3: The MSVC C++ exception handler for 32-bit and 64-bit binaries.
 - __EH_prolog3 / __EH_prolog3_catch / __EH_prolog3_GS: C++ EH prolog helpers.
 - __SEH_prolog4 / __SEH_prolog4_GS: SEH prolog helpers.
-- FuncInfo: Describes exception handling metadata for a function.
+- FuncInfo: Describes exception handling metadata for a function (36 bytes on x86, 40 bytes on x64).
 - UnwindMapEntry: Describes state unwinding actions during exception handling.
+- IPToStateMapEntry: Maps instruction pointer RVA ranges to EH unwind states on 64-bit PE binaries.
 """
 
 from __future__ import annotations
@@ -64,22 +65,42 @@ SEH_PROLOG4_DISCRIM_OFFSET = 39
 SEH_PROLOG4_DISCRIM = b"\x50"  # push eax
 SEH_PROLOG4_GS_DISCRIM = b"\x89"  # mov [ebp-0x1c], eax
 
+FUNCINFO_MAGIC_V1 = 0x19930520
+FUNCINFO_MAGIC_V2 = 0x19930521
 FUNCINFO_MAGIC = 0x19930522
+_VALID_FUNCINFO_MAGICS = frozenset(
+    {
+        FUNCINFO_MAGIC_V1 & 0x1FFFFFFF,
+        FUNCINFO_MAGIC_V2 & 0x1FFFFFFF,
+        FUNCINFO_MAGIC & 0x1FFFFFFF,
+    }
+)
 
-FUNCINFO_SIZE = 36  # 9 * 4 bytes
+FUNCINFO_SIZE = 36  # 9 * 4 bytes (32-bit _s_FuncInfo)
+FUNCINFO64_SIZE = 40  # 10 * 4 bytes (64-bit _EH_RELATIVE_FUNCINFO includes dispUwindHelp)
 
 UNWINDMAPENTRY_SIZE = 8  # 2 * 4 bytes
 
+IPTOSTATEMAPENTRY_SIZE = 8  # 2 * 4 bytes (64-bit IptoStateMapEntry)
+
 TRYBLOCKMAPENTRY_SIZE = 20  # 5 * 4 bytes
 
-HANDLERTYPE_SIZE = 16  # 4 * 4 bytes
+HANDLERTYPE_SIZE = 16  # 4 * 4 bytes (32-bit _s_HandlerType)
+HANDLERTYPE64_SIZE = 20  # 5 * 4 bytes (64-bit _WIN64 _s_HandlerType includes dispFrame)
+
+
+def _resolve_rva(rva_or_va: int, image_base: int | None) -> int:
+    if image_base is None or rva_or_va == 0:
+        return rva_or_va
+    return image_base + rva_or_va
 
 
 class FuncInfo:
-    """Parsed FuncInfo struct from a 32-bit PE binary."""
+    """Parsed FuncInfo struct from a 32-bit or 64-bit PE binary."""
 
     __slots__ = (
         "addr",
+        "disp_unwind_help",
         "eh_flags",
         "magic_number",
         "max_state",
@@ -103,6 +124,7 @@ class FuncInfo:
         p_ip_to_state_map: int,
         p_es_type_list: int,
         eh_flags: int,
+        disp_unwind_help: int | None = None,
     ):
         self.addr = addr
         self.magic_number = magic_number
@@ -114,6 +136,7 @@ class FuncInfo:
         self.p_ip_to_state_map = p_ip_to_state_map
         self.p_es_type_list = p_es_type_list
         self.eh_flags = eh_flags
+        self.disp_unwind_help = disp_unwind_help
 
     def __repr__(self):
         return (
@@ -124,7 +147,7 @@ class FuncInfo:
 
 
 class UnwindMapEntry:
-    """Parsed UnwindMapEntry struct from a 32-bit PE binary."""
+    """Parsed UnwindMapEntry struct from a 32-bit or 64-bit PE binary."""
 
     __slots__ = ("action", "addr", "to_state")
 
@@ -137,42 +160,92 @@ class UnwindMapEntry:
         return f"UnwindMapEntry(addr={self.addr:#x}, toState={self.to_state}, action={self.action:#x})"
 
 
-def parse_funcinfo(memory, addr: int) -> FuncInfo | None:
+class IPToStateMapEntry:
+    """Parsed IptoStateMapEntry struct from a 64-bit PE binary."""
+
+    __slots__ = ("addr", "ip", "state")
+
+    def __init__(self, addr: int, ip: int, state: int):
+        self.addr = addr
+        self.ip = ip
+        self.state = state
+
+    def __repr__(self):
+        return f"IPToStateMapEntry(addr={self.addr:#x}, ip={self.ip:#x}, state={self.state})"
+
+
+def parse_funcinfo(memory, addr: int, image_base: int | None = None) -> FuncInfo | None:
     """
     Parse a FuncInfo struct at the given address.
 
-    :param memory:  The loader memory interface (supports .load(addr, size)).
-    :param addr:    The virtual address of the FuncInfo struct.
-    :return:        A FuncInfo object, or None if parsing fails.
+    When ``image_base`` is None (default), parses the 36-byte 32-bit ``_s_FuncInfo``
+    layout containing virtual addresses. When ``image_base`` is provided, parses the
+    40-byte 64-bit ``_EH_RELATIVE_FUNCINFO`` layout (which includes ``dispUwindHelp``)
+    and resolves non-zero image-relative displacements against ``image_base``.
+
+    :param memory:      The loader memory interface (supports .load(addr, size)).
+    :param addr:        The virtual address of the FuncInfo struct.
+    :param image_base:  Optional PE image base for 64-bit ``_EH_RELATIVE_FUNCINFO`` resolution.
+    :return:            A FuncInfo object, or None if parsing fails.
     """
+    struct_size = FUNCINFO64_SIZE if image_base is not None else FUNCINFO_SIZE
     try:
-        data = memory.load(addr, FUNCINFO_SIZE)
+        data = memory.load(addr, struct_size)
     except KeyError:
         log.debug("Failed to read FuncInfo at %#x", addr)
         return None
 
-    if len(data) < FUNCINFO_SIZE:
+    if len(data) < struct_size:
         return None
 
-    values = struct.unpack("<IIIIIIIII", data)
-    magic_number = values[0]
+    if image_base is not None:
+        (
+            magic_number,
+            max_state,
+            disp_unwind_map,
+            n_try_blocks,
+            disp_try_block_map,
+            n_ip_map_entries,
+            disp_ip_to_state_map,
+            disp_unwind_help,
+            disp_es_type_list,
+            eh_flags,
+        ) = struct.unpack("<IIIIIIIiII", data)
+        p_unwind_map = _resolve_rva(disp_unwind_map, image_base)
+        p_try_block_map = _resolve_rva(disp_try_block_map, image_base)
+        p_ip_to_state_map = _resolve_rva(disp_ip_to_state_map, image_base)
+        p_es_type_list = _resolve_rva(disp_es_type_list, image_base)
+    else:
+        (
+            magic_number,
+            max_state,
+            p_unwind_map,
+            n_try_blocks,
+            p_try_block_map,
+            n_ip_map_entries,
+            p_ip_to_state_map,
+            p_es_type_list,
+            eh_flags,
+        ) = struct.unpack("<IIIIIIIII", data)
+        disp_unwind_help = None
 
-    # Validate magic number (basic check - the low bits should be 0x19930522)
-    if (magic_number & 0x1FFFFFFF) != (FUNCINFO_MAGIC & 0x1FFFFFFF):
+    # Validate magic number (low 29 bits match EH_MAGIC_NUMBER1..3: 0x19930520..0x19930522)
+    if (magic_number & 0x1FFFFFFF) not in _VALID_FUNCINFO_MAGICS:
         log.debug("Invalid FuncInfo magic %#x at %#x", magic_number, addr)
         return None
 
     return FuncInfo(
         addr=addr,
-        magic_number=values[0],
-        max_state=values[1],
-        p_unwind_map=values[2],
-        n_try_blocks=values[3],
-        p_try_block_map=values[4],
-        n_ip_map_entries=values[5],
-        p_ip_to_state_map=values[6],
-        p_es_type_list=values[7],
-        eh_flags=values[8],
+        magic_number=magic_number,
+        max_state=max_state,
+        p_unwind_map=p_unwind_map,
+        n_try_blocks=n_try_blocks,
+        p_try_block_map=p_try_block_map,
+        n_ip_map_entries=n_ip_map_entries,
+        p_ip_to_state_map=p_ip_to_state_map,
+        p_es_type_list=p_es_type_list,
+        eh_flags=eh_flags,
+        disp_unwind_help=disp_unwind_help,
     )
 
 
@@ -302,14 +375,15 @@ def parse_eh4_scopetable(
     )
 
 
-def parse_unwind_map(memory, addr: int, count: int) -> list[UnwindMapEntry]:
+def parse_unwind_map(memory, addr: int, count: int, image_base: int | None = None) -> list[UnwindMapEntry]:
     """
     Parse an array of UnwindMapEntry structs.
 
-    :param memory:  The loader memory interface.
-    :param addr:    The virtual address of the first UnwindMapEntry.
-    :param count:   The number of entries (maxState from FuncInfo).
-    :return:        A list of UnwindMapEntry objects.
+    :param memory:      The loader memory interface.
+    :param addr:        The virtual address of the first UnwindMapEntry.
+    :param count:       The number of entries (maxState from FuncInfo).
+    :param image_base:  Optional PE image base for 64-bit ``_EH_RELATIVE_FUNCINFO`` action RVA resolution.
+    :return:            A list of UnwindMapEntry objects.
     """
     entries = []
     for i in range(count):
@@ -324,13 +398,48 @@ def parse_unwind_map(memory, addr: int, count: int) -> list[UnwindMapEntry]:
             break
 
         to_state, action = struct.unpack("<iI", data)
-        entries.append(UnwindMapEntry(addr=entry_addr, to_state=to_state, action=action))
+        entries.append(
+            UnwindMapEntry(
+                addr=entry_addr,
+                to_state=to_state,
+                action=_resolve_rva(action, image_base),
+            )
+        )
+
+    return entries
+
+
+def parse_ip_to_state_map(memory, addr: int, count: int, image_base: int | None = None) -> list[IPToStateMapEntry]:
+    """
+    Parse an array of 64-bit ``IptoStateMapEntry`` structs.
+
+    :param memory:      The loader memory interface.
+    :param addr:        The virtual address of the first IptoStateMapEntry.
+    :param count:       The number of entries (nIPMapEntries from FuncInfo).
+    :param image_base:  Optional PE image base to resolve each entry's IP RVA to a virtual address.
+    :return:            A list of IPToStateMapEntry objects.
+    """
+    entries: list[IPToStateMapEntry] = []
+    for i in range(count):
+        entry_addr = addr + i * IPTOSTATEMAPENTRY_SIZE
+        try:
+            data = memory.load(entry_addr, IPTOSTATEMAPENTRY_SIZE)
+        except KeyError:
+            log.debug("Failed to read IptoStateMapEntry at %#x", entry_addr)
+            break
+
+        if len(data) < IPTOSTATEMAPENTRY_SIZE:
+            break
+
+        ip_rva, state = struct.unpack("<Ii", data)
+        ip = (image_base + ip_rva) if image_base is not None else ip_rva
+        entries.append(IPToStateMapEntry(addr=entry_addr, ip=ip, state=state))
 
     return entries
 
 
 class TryBlockMapEntry:
-    """Parsed TryBlockMapEntry struct from a 32-bit PE binary."""
+    """Parsed TryBlockMapEntry struct from a 32-bit or 64-bit PE binary."""
 
     __slots__ = ("addr", "catch_high", "handlers", "n_catches", "p_handler_array", "try_high", "try_low")
 
@@ -361,9 +470,9 @@ class TryBlockMapEntry:
 
 
 class HandlerType:
-    """Parsed HandlerType struct from a 32-bit PE binary."""
+    """Parsed HandlerType struct from a 32-bit or 64-bit PE binary."""
 
-    __slots__ = ("addr", "address_of_handler", "adjectives", "disp_catch_obj", "p_type")
+    __slots__ = ("addr", "address_of_handler", "adjectives", "disp_catch_obj", "disp_frame", "p_type")
 
     def __init__(
         self,
@@ -372,12 +481,14 @@ class HandlerType:
         p_type: int,
         disp_catch_obj: int,
         address_of_handler: int,
+        disp_frame: int = 0,
     ):
         self.addr = addr
         self.adjectives = adjectives
         self.p_type = p_type
         self.disp_catch_obj = disp_catch_obj
         self.address_of_handler = address_of_handler
+        self.disp_frame = disp_frame
 
     def __repr__(self):
         return (
@@ -386,27 +497,41 @@ class HandlerType:
         )
 
 
-def parse_handler_array(memory, addr: int, count: int) -> list[HandlerType]:
+def parse_handler_array(memory, addr: int, count: int, image_base: int | None = None) -> list[HandlerType]:
     """
     Parse an array of HandlerType structs.
 
-    :param memory:  The loader memory interface.
-    :param addr:    The virtual address of the first HandlerType.
-    :param count:   The number of entries (nCatches from TryBlockMapEntry).
-    :return:        A list of HandlerType objects.
+    When ``image_base`` is None (default), parses 16-byte 32-bit ``_s_HandlerType``
+    entries. When ``image_base`` is provided, parses 20-byte 64-bit ``_WIN64``
+    ``_s_HandlerType`` entries (which include ``dispFrame``) and resolves
+    ``dispType`` and ``dispOfHandler`` against ``image_base``.
+
+    :param memory:      The loader memory interface.
+    :param addr:        The virtual address of the first HandlerType.
+    :param count:       The number of entries (nCatches from TryBlockMapEntry).
+    :param image_base:  Optional PE image base for 64-bit ``_EH_RELATIVE_FUNCINFO`` resolution.
+    :return:            A list of HandlerType objects.
     """
+    entry_size = HANDLERTYPE64_SIZE if image_base is not None else HANDLERTYPE_SIZE
     handlers = []
     for i in range(count):
-        h_addr = addr + i * HANDLERTYPE_SIZE
+        h_addr = addr + i * entry_size
         try:
-            data = memory.load(h_addr, HANDLERTYPE_SIZE)
+            data = memory.load(h_addr, entry_size)
         except KeyError:
             log.debug("Failed to read HandlerType at %#x", h_addr)
             break
-        if len(data) < HANDLERTYPE_SIZE:
+        if len(data) < entry_size:
             break
 
-        adjectives, p_type, disp_catch_obj, address_of_handler = struct.unpack("<IIiI", data)
+        if image_base is not None:
+            adjectives, disp_type, disp_catch_obj, disp_handler, disp_frame = struct.unpack("<IIiIi", data)
+            p_type = _resolve_rva(disp_type, image_base)
+            address_of_handler = _resolve_rva(disp_handler, image_base)
+        else:
+            adjectives, p_type, disp_catch_obj, address_of_handler = struct.unpack("<IIiI", data)
+            disp_frame = 0
+
         handlers.append(
             HandlerType(
                 addr=h_addr,
@@ -414,20 +539,22 @@ def parse_handler_array(memory, addr: int, count: int) -> list[HandlerType]:
                 p_type=p_type,
                 disp_catch_obj=disp_catch_obj,
                 address_of_handler=address_of_handler,
+                disp_frame=disp_frame,
             )
         )
     return handlers
 
 
-def parse_try_block_map(memory, addr: int, count: int) -> list[TryBlockMapEntry]:
+def parse_try_block_map(memory, addr: int, count: int, image_base: int | None = None) -> list[TryBlockMapEntry]:
     """
     Parse an array of TryBlockMapEntry structs, including their nested
     HandlerType arrays.
 
-    :param memory:  The loader memory interface.
-    :param addr:    The virtual address of the first TryBlockMapEntry.
-    :param count:   The number of entries (nTryBlocks from FuncInfo).
-    :return:        A list of TryBlockMapEntry objects.
+    :param memory:      The loader memory interface.
+    :param addr:        The virtual address of the first TryBlockMapEntry.
+    :param count:       The number of entries (nTryBlocks from FuncInfo).
+    :param image_base:  Optional PE image base for 64-bit ``_EH_RELATIVE_FUNCINFO`` resolution.
+    :return:            A list of TryBlockMapEntry objects.
     """
     entries = []
     for i in range(count):
@@ -440,11 +567,12 @@ def parse_try_block_map(memory, addr: int, count: int) -> list[TryBlockMapEntry]
         if len(data) < TRYBLOCKMAPENTRY_SIZE:
             break
 
-        try_low, try_high, catch_high, n_catches, p_handler_array = struct.unpack("<iiiII", data)
+        try_low, try_high, catch_high, n_catches, raw_handler_array = struct.unpack("<iiiII", data)
+        p_handler_array = _resolve_rva(raw_handler_array, image_base)
 
         handlers: list[HandlerType] = []
         if n_catches > 0 and p_handler_array != 0:
-            handlers = parse_handler_array(memory, p_handler_array, n_catches)
+            handlers = parse_handler_array(memory, p_handler_array, n_catches, image_base=image_base)
 
         entries.append(
             TryBlockMapEntry(
