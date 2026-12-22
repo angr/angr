@@ -75,9 +75,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import BinaryOpKind
+from angr.ailment.expression import BinaryOpKind, Const, Convert
 
-from .dsl import PAny, PBinOp, PChoice, PConst, PConv, PLoad, PVVar
+from .dsl import (
+    PAny,
+    PBinOp,
+    PBlockPat,
+    PCall,
+    PCallStmt,
+    PChoice,
+    PCondJump,
+    PConst,
+    PConv,
+    PDefOf,
+    PGraphPat,
+    PLoad,
+    PStmtSeq,
+    PStore,
+    PVVar,
+)
 from .pattern import KnownPattern, PatternParam
 from .templates import make_template
 
@@ -306,6 +322,73 @@ def _build_major32(ctx: PatternContext) -> KnownPattern:  # pylint:disable=unuse
     )
 
 
+def _stored_char_is_overflow_char(bindings) -> bool:
+    stored, char = bindings.get("stored"), bindings.get("c")
+    if stored is None or char is None:
+        return False
+    while isinstance(stored, Convert):
+        stored = stored.operand
+    while isinstance(char, Convert):
+        char = char.operand
+    if isinstance(stored, Const) and isinstance(char, Const):
+        return stored.value == char.value & 0xFF
+    return stored.likes(char)
+
+
+def _build_putc_unlocked(ctx: PatternContext) -> KnownPattern:
+    # if (fp->_IO_write_ptr >= fp->_IO_write_end) __overflow(fp, c); else *fp->_IO_write_ptr++ = c;
+    ws = ctx.word_size
+
+    def field(offset: int) -> PBinOp:
+        return PBinOp(BinaryOpKind.Add, (PAny("fp"), PConst(offset)))
+
+    write_ptr = PDefOf(PLoad(field(5 * ws), size=ws), name="ptr")
+    write_end = PLoad(field(6 * ws), size=ws)
+    return KnownPattern(
+        name="putc_unlocked",
+        display_name="putc_unlocked",
+        call_name="putc_unlocked",
+        pattern=PGraphPat(
+            blocks={
+                "entry": PBlockPat(
+                    "entry",
+                    PStmtSeq(
+                        (
+                            PCondJump(
+                                PChoice(
+                                    PBinOp(BinaryOpKind.CmpLT, (write_ptr, write_end), commutative=False),
+                                    PBinOp(BinaryOpKind.CmpGE, (write_ptr, write_end), commutative=False),
+                                )
+                            ),
+                        )
+                    ),
+                ),
+                "fast": PBlockPat(
+                    "fast",
+                    PStmtSeq(
+                        (
+                            PStore(field(5 * ws), PBinOp(BinaryOpKind.Add, (PAny("ptr"), PConst(1))), size=ws),
+                            PStore(PAny("ptr"), PAny("stored"), size=1),
+                        ),
+                        ordered=False,
+                    ),
+                ),
+                "slow": PBlockPat(
+                    "slow",
+                    PStmtSeq(
+                        (PCallStmt(PCall(frozenset({"__overflow"}), args=(PAny("fp"), PAny("c")))),), allow_gaps=False
+                    ),
+                ),
+            },
+            edges=[("entry", "fast"), ("entry", "slow"), ("fast", "join"), ("slow", "join")],
+            entry="entry",
+        ),
+        params=(PatternParam("c", "int"), PatternParam("fp")),
+        returnty=None,
+        where=_stored_char_is_overflow_char,
+    )
+
+
 # the S_IFMT encoding is not Unix-specific: the Windows CRT uses the same bit
 # values (_S_IFMT 0xf000, _S_IFDIR 0x4000, _S_IFCHR 0x2000, _S_IFREG 0x8000), so
 # these are left ungated. The mask/value pairing is self-guarding.
@@ -331,4 +414,9 @@ WTERMSIG = make_template("WTERMSIG", _build_wtermsig, platforms=("linux",), defa
 
 MAJOR = make_template("major", _build_major, platforms=("linux",), default_enabled=True, name="gnu_dev_major")
 
-ALL_POSIX_MACRO_TEMPLATES = [*S_ISTYPE_TEMPLATES, WIFEXITED, WIFSIGNALED, WIFSTOPPED, WTERMSIG, MAJOR]
+# the offsets of `_IO_write_ptr` and `_IO_write_end` are the ones of glibc
+PUTC_UNLOCKED = make_template(
+    "putc_unlocked", _build_putc_unlocked, platforms=("linux",), default_enabled=True, name="putc_unlocked"
+)
+
+ALL_POSIX_MACRO_TEMPLATES = [*S_ISTYPE_TEMPLATES, WIFEXITED, WIFSIGNALED, WIFSTOPPED, WTERMSIG, MAJOR, PUTC_UNLOCKED]

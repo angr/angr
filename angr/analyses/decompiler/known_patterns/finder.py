@@ -2307,6 +2307,28 @@ class KnownPatternFinder(Analysis):
             raise UnsupportedOutlineError(f"region has {len(exits)} exits that do not converge")
         return exits[0]
 
+    @staticmethod
+    def _remove_orphaned_exit_blocks(
+        g: networkx.DiGraph, frontier_locs, nodes_dict: dict, exit_block: Block
+    ) -> set[tuple[int, int]]:
+        """
+        Remove the blocks between a removed region and its exit that no longer have predecessors. These blocks are
+        empty blocks and returns that are equivalent to the exit.
+
+        :return: The locations of the removed blocks.
+        """
+        removed: set[tuple[int, int]] = set()
+        for loc in frontier_locs:
+            blk = nodes_dict[loc]
+            while blk is not exit_block and blk in g and g.in_degree(blk) == 0:
+                succ = next(iter(g.successors(blk)), None)
+                g.remove_node(blk)
+                removed.add((blk.addr, blk.idx))
+                if succ is None:
+                    break
+                blk = succ
+        return removed
+
     def _rewrite_graph_in_place(self, match: KnownPatternMatch, g: networkx.DiGraph) -> OutlineResult:
         """Collapse a multi-block match into a single call statement, no callee.
 
@@ -2335,8 +2357,12 @@ class KnownPatternFinder(Analysis):
         interior_locs = [loc for loc in match.block_map.values() if loc != entry_loc]
 
         # every way out has to converge, or dropping the branch changes what runs
-        self._converged_exit(g, match.frontier_locs, nodes_dict)
+        exit_block = self._converged_exit(g, match.frontier_locs, nodes_dict)
+        # the other exits are returns that are equivalent to the exit
+        exits = [self._skip_empty_blocks(g, nodes_dict[loc]) for loc in match.frontier_locs]
+        single_exit = all(blk is exit_block or g.out_degree(blk) == 0 for blk in exits)
 
+        call_result_used = False
         region_blocks = {nodes_dict.get(loc) for loc in match.block_map.values()}
         for loc in interior_locs:
             blk = nodes_dict.get(loc)
@@ -2348,6 +2374,14 @@ class KnownPatternFinder(Analysis):
                     raise UnsupportedOutlineError(
                         f"pattern {match.pattern.name}: interior block {loc} has unmatched statements"
                     )
+                if (
+                    isinstance(stmt, Assignment)
+                    and isinstance(stmt.src, Call)
+                    and isinstance(stmt.dst, VirtualVariable)
+                    and self._srda_model is not None
+                    and self._srda_model.all_vvar_uses.get(stmt.dst.varid)
+                ):
+                    call_result_used = True
             # the interior is deleted wholesale, so nothing outside may enter it
             if any(pred not in region_blocks for pred in g.predecessors(blk)):
                 raise UnsupportedOutlineError(
@@ -2390,6 +2424,15 @@ class KnownPatternFinder(Analysis):
         networkx.relabel_nodes(g, {entry_block: new_entry}, copy=False)
         for loc in interior_locs:
             g.remove_node(nodes_dict[loc])
+        removed_locs = set(interior_locs)
+        if g.out_degree(new_entry) == 0 and single_exit:
+            if call_result_used:
+                raise UnsupportedOutlineError(
+                    f"pattern {match.pattern.name}: the result of a call in an interior block is used"
+                )
+            # Every arm of the region was an interior block, so we connect the entry to the exit
+            removed_locs |= self._remove_orphaned_exit_blocks(g, match.frontier_locs, nodes_dict, exit_block)
+            g.add_edge(new_entry, exit_block)
         if g.out_degree(new_entry) != 1:
             raise UnsupportedOutlineError(
                 f"pattern {match.pattern.name}: the collapsed entry has {g.out_degree(new_entry)} successors"
@@ -2400,7 +2443,7 @@ class KnownPatternFinder(Analysis):
         # (The de-phi pass looks every phi source up by block, and a source that
         # is no longer a block is a KeyError there: 16 corpus functions.)
         exit_block = next(iter(g.successors(new_entry)))
-        self._retarget_phi_sources(exit_block, set(interior_locs), entry_loc)
+        self._retarget_phi_sources(exit_block, removed_locs, entry_loc)
 
         return OutlineResult(
             graph=g, match=match, call_stmt=call_stmt, child_func=None, child_graph=None, child_funcargs=[]
