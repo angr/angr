@@ -13,7 +13,7 @@ import networkx
 
 import angr
 from angr import ailment
-from angr.ailment import Address, BinaryOpKind
+from angr.ailment import Address, AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
 from angr.analyses.decompiler.counters.call_counter import AILBlockCallCounter
 from angr.analyses.decompiler.peephole_optimizations.base import (
@@ -24,10 +24,12 @@ from angr.sim_type import SimStruct, SimType, SimTypeArray, SimUnion, TypeRef
 from angr.utils.ail import BlockDefs, GraphVVarDefs, is_phi_assignment
 
 from .seq_to_blocks import SequenceToBlocks
+from .sequence_walker import SequenceWalker
 from .structurer_nodes import (
     BaseNode,
     CascadingConditionNode,
     CodeNode,
+    ConditionalBreakNode,
     ConditionNode,
     IncompleteSwitchCaseNode,
     LoopNode,
@@ -1073,6 +1075,122 @@ def is_statement_terminating(stmt: ailment.statement.Statement, functions) -> bo
         except KeyError:
             pass
     return False
+
+
+class VVarCollector(AILBlockViewer):
+    """
+    Collect the virtual variables of blocks, statements and expressions.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.vvars: dict[int, ailment.Expr.VirtualVariable] = {}
+        self.occurrences: dict[int, int] = {}
+
+    def _handle_VirtualVariable(self, expr_idx, expr: ailment.Expr.VirtualVariable, stmt_idx, stmt, block):
+        self.vvars.setdefault(expr.varid, expr)
+        self.occurrences[expr.varid] = self.occurrences.get(expr.varid, 0) + 1
+
+
+class _NodeVVarWalker(SequenceWalker):
+    """
+    Feed every block, statement and expression under a structured node to a VVarCollector.
+    """
+
+    def __init__(self, collector: VVarCollector):
+        super().__init__(update_seqnode_in_place=False, force_forward_scan=True)
+        self._collector = collector
+
+    def _handle(self, node, **kwargs):
+        if isinstance(node, Block):
+            self._collector.walk(node)
+        elif isinstance(node, ailment.Expr.Expression):
+            self._collector.walk_expression(node)
+        elif isinstance(node, ailment.statement.Statement):
+            self._collector.walk_statement(node)
+        else:
+            super()._handle(node, **kwargs)
+
+    def _handle_CascadingCondition(self, node: CascadingConditionNode, **kwargs):
+        for cond, _ in node.condition_and_nodes:
+            self._handle(cond)
+        return super()._handle_CascadingCondition(node, **kwargs)
+
+    def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
+        self._handle(node.condition)
+
+
+def collect_vvars(node: BaseNode | Block) -> VVarCollector:
+    """
+    Collect the virtual variables under a structured node.
+    """
+    collector = VVarCollector()
+    _NodeVVarWalker(collector).walk(node)
+    return collector
+
+
+_HOISTABLE_OPS = {
+    BinaryOpKind.Add,
+    BinaryOpKind.Sub,
+    BinaryOpKind.Mul,
+    BinaryOpKind.Shl,
+    BinaryOpKind.Shr,
+    BinaryOpKind.Sar,
+    BinaryOpKind.And,
+    BinaryOpKind.Or,
+    BinaryOpKind.Xor,
+}
+
+
+class ImpurityFinder(AILBlockViewer):
+    """
+    Find loads, calls and other operations that cannot be evaluated early or twice.
+    """
+
+    def __init__(self, allow_loads: bool):
+        super().__init__()
+        self.allow_loads = allow_loads
+        self.impure = False
+
+    def _handle_Load(self, expr_idx, expr, stmt_idx, stmt, block):
+        if not self.allow_loads:
+            self.impure = True
+        return super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_FunctionLikeMacro(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_DirtyExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_VEXCCallExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_MultiStatementExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_BinaryOp(self, expr_idx, expr: ailment.Expr.BinaryOp, stmt_idx, stmt, block):
+        if (
+            not self.allow_loads
+            and expr.op not in _HOISTABLE_OPS
+            and expr.op not in ailment.Expr.BinaryOp.COMPARISON_NEGATION
+        ):
+            # divisions may trap
+            self.impure = True
+        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+
+def is_pure(expr: ailment.Expr.Expression, allow_loads: bool) -> bool:
+    """
+    Whether an expression can be evaluated early or twice. With `allow_loads`, loads and operations that may trap,
+    such as divisions, are fine too.
+    """
+    finder = ImpurityFinder(allow_loads)
+    finder.walk_expression(expr)
+    return not finder.impure
 
 
 class _PeepholeExprsWalker(ailment.AILBlockRewriter):
