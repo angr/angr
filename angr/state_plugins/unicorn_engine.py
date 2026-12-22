@@ -998,7 +998,17 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         # figure out why we stopped
         if unicorn_obj.stop_reason == StopReason.STOP_NOSTART and unicorn_obj.steps > 0:
             # unicorn just does quits without warning if it sees hlt. detect that.
-            if (state.memory.load(state.ip, 1) == 0xF4).is_true():
+            # Unicorn 2.x advances EIP/RIP past the 1-byte hlt (0xF4) before stopping.
+            is_hlt = (state.memory.load(state.ip, 1, inspect=False, disable_actions=True) == 0xF4).is_true()
+            if not is_hlt and state.arch.name in {"X86", "AMD64"} and not state.ip.symbolic:
+                ip_val = state.solver.eval(state.ip)
+                if (
+                    ip_val > 0
+                    and (state.memory.load(ip_val - 1, 1, inspect=False, disable_actions=True) == 0xF4).is_true()
+                ):
+                    state.ip = claripy.BVV(ip_val - 1, state.arch.bits)
+                    is_hlt = True
+            if is_hlt:
                 unicorn_obj.stop_reason = StopReason.STOP_HLT
             else:
                 raise SimUnicornError("Got STOP_NOSTART but steps > 0. This indicates a serious unicorn bug.")
@@ -1248,11 +1258,11 @@ class Unicorn(SimStatePlugin, SupportsMerge):
                 self._symbolic_offsets.update(range(d_off, d_off + d_size))
             eflags_val = self.state.solver.eval(flags)
             d_mask = (1 << self.state.arch.bits) - 1
-            if (self.state.solver.eval(d_reg) & d_mask) == d_mask:
-                eflags_val |= 0x400
-            else:
-                eflags_val &= ~0x400
+            eflags_val = (
+                (eflags_val | 0x400) if (self.state.solver.eval(d_reg) & d_mask) == d_mask else (eflags_val & ~0x400)
+            )
             uc.reg_write(self._uc_const.UC_X86_REG_EFLAGS, eflags_val)
+
         elif self.state.arch.qemu_name == "arm":
             flags = self._process_value(self.state.regs.flags, "reg")
             if flags is None:
