@@ -6,15 +6,20 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import unittest
 from collections import OrderedDict
+from types import SimpleNamespace
 
 from angr import ailment, claripy
-from angr.ailment.expression import Const
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const
+from angr.ailment.manager import Manager
+from angr.ailment.statement import Label, Return, SideEffectStatement
 from angr.analyses.decompiler.empty_node_remover import EmptyNodeRemover
+from angr.analyses.decompiler.optimization_passes.flip_boolean_cmp import FlipBooleanWalker
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
     BreakNode,
     CascadingConditionNode,
     CodeNode,
+    ConditionalBreakNode,
     ConditionNode,
     ContinueNode,
     IncompleteSwitchCaseNode,
@@ -317,6 +322,118 @@ class TestMultiNodeHoldsBlocksOnly(unittest.TestCase):
         assert new_multinode.nodes[0] is b0 and new_multinode.nodes[1] is new_b1
         assert (new_multinode.addr, new_multinode.idx) == (0x400000, 1)
         assert multinode.nodes[1] is b1
+
+
+class TestFlipBooleanWalker(unittest.TestCase):
+    """
+    Type 2 of FlipBooleanWalker turns `if (cond) { ... } return;` into `if (!cond) return; ...; return;`. It must leave
+    out the return after `...` when `...` cannot fall through to it, because that return can never be reached.
+    """
+
+    class _Functions:
+        """The one method of a function manager that is_statement_terminating calls."""
+
+        def __init__(self, returning):
+            self._returning = returning
+
+        def get_by_addr(self, addr):
+            return SimpleNamespace(addr=addr, returning=self._returning)
+
+    @staticmethod
+    def _return_block(addr):
+        return ailment.Block(addr, 4, statements=[Return(0, [], ins_addr=addr)])
+
+    @staticmethod
+    def _cond(manager):
+        return BinaryOp(
+            manager.next_atom(),
+            BinaryOpKind.CmpNE,
+            [Const(manager.next_atom(), 1, 32), Const(manager.next_atom(), 0, 32)],
+            False,
+            bits=1,
+        )
+
+    def _flip(self, true_node, functions=None, manager=None):
+        manager = manager if manager is not None else Manager()
+        cond_node = ConditionNode(0x400000, None, self._cond(manager), true_node)
+        ret = self._return_block(0x400020)
+        seq = SequenceNode(0x400000, nodes=[cond_node, ret])
+        # a last node that is not the return makes Type 2 apply whatever the size of the true node
+        kwargs = {"functions": functions} if functions is not None else {}
+        FlipBooleanWalker(None, manager, last_node=None, **kwargs).walk(seq)
+        assert cond_node.true_node is ret, "the condition was not flipped"
+        return seq, cond_node, ret
+
+    def _call_block(self, addr):
+        call = Call(None, Const(None, 0x400800, 32), args=[], bits=32)
+        return ailment.Block(addr, 4, statements=[SideEffectStatement(None, call, ins_addr=addr)])
+
+    def test_keeps_the_return_when_the_true_node_falls_through(self):
+        body = SequenceNode(0x400010, nodes=[ailment.Block(0x400010, 4)])
+        seq, cond_node, ret = self._flip(body)
+        assert seq.nodes == [cond_node, body, ret]
+
+    def test_drops_the_return_after_a_continue(self):
+        true_node = SequenceNode(0x400010, nodes=[ailment.Block(0x400010, 4), ContinueNode(0x400014, 0x400000)])
+        seq, cond_node, _ = self._flip(true_node)
+        assert seq.nodes == [cond_node, true_node]
+
+    def test_drops_the_return_after_a_break(self):
+        true_node = CodeNode(SequenceNode(0x400010, nodes=[BreakNode(0x400010, 0x400030)]), None)
+        seq, cond_node, _ = self._flip(true_node)
+        assert seq.nodes == [cond_node, true_node]
+
+    def test_keeps_the_return_after_a_conditional_break(self):
+        manager = Manager()
+        cond_break = ConditionalBreakNode(0x400014, self._cond(manager), 0x400030)
+        true_node = SequenceNode(0x400010, nodes=[ailment.Block(0x400010, 4), cond_break])
+        seq, cond_node, ret = self._flip(true_node, manager=manager)
+        assert seq.nodes == [cond_node, true_node, ret]
+
+    def test_drops_the_return_after_a_return(self):
+        true_node = MultiNode([ailment.Block(0x400010, 4), self._return_block(0x400014)])
+        seq, cond_node, _ = self._flip(true_node)
+        assert seq.nodes == [cond_node, true_node]
+
+    def test_drops_the_return_after_an_if_else_that_returns_on_both_sides(self):
+        manager = Manager()
+        true_node = ConditionNode(
+            0x400010, None, self._cond(manager), self._return_block(0x400010), self._return_block(0x400014)
+        )
+        seq, cond_node, _ = self._flip(true_node, manager=manager)
+        assert seq.nodes == [cond_node, true_node]
+
+    def test_keeps_the_return_after_an_if_with_one_returning_side(self):
+        manager = Manager()
+        true_node = ConditionNode(
+            0x400010, None, self._cond(manager), self._return_block(0x400010), ailment.Block(0x400014, 4)
+        )
+        seq, cond_node, ret = self._flip(true_node, manager=manager)
+        assert seq.nodes == [cond_node, true_node, ret]
+
+    def test_keeps_the_return_when_the_last_node_has_a_reaching_condition(self):
+        manager = Manager()
+        true_node = SequenceNode(0x400010, nodes=[CodeNode(self._return_block(0x400010), self._cond(manager))])
+        seq, cond_node, ret = self._flip(true_node, manager=manager)
+        assert seq.nodes == [cond_node, true_node, ret]
+
+    def test_keeps_the_return_when_a_label_follows_the_last_return(self):
+        block = ailment.Block(
+            0x400010, 4, statements=[Return(0, [], ins_addr=0x400010), Label(1, "LABEL_400014", ins_addr=0x400014)]
+        )
+        seq, cond_node, ret = self._flip(block)
+        assert seq.nodes == [cond_node, block, ret]
+
+    def test_drops_the_return_after_a_call_to_a_function_that_never_returns(self):
+        block = self._call_block(0x400010)
+        seq, cond_node, _ = self._flip(block, functions=self._Functions(returning=False))
+        assert seq.nodes == [cond_node, block]
+
+    def test_keeps_the_return_after_a_call_to_a_function_that_returns(self):
+        for functions in (self._Functions(returning=True), self._Functions(returning=None), None):
+            block = self._call_block(0x400010)
+            seq, cond_node, ret = self._flip(block, functions=functions)
+            assert seq.nodes == [cond_node, block, ret]
 
 
 if __name__ == "__main__":

@@ -88,6 +88,23 @@ def normalize_whitespace(s: str) -> str:
     return " ".join([l for l in [s.strip() for s in s.splitlines()] if l])
 
 
+def unreachable_returns(text: str) -> list[str]:
+    """
+    Find the return statements that directly follow a return, break or continue in the same block.
+    """
+    lines = text.splitlines()
+    found = []
+    for prev, line in zip(lines, lines[1:]):
+        indent = len(line) - len(line.lstrip())
+        if (
+            re.match(r"return\b", line.strip())
+            and indent == len(prev) - len(prev.lstrip())
+            and re.fullmatch(r"(return\b.*|break|continue);", prev.strip())
+        ):
+            found.append(f"{prev.strip()} {line.strip()}")
+    return found
+
+
 DecompilerOptionsDict = dict[str, list[tuple[DecompilationOption | str, Any]]]
 # decompilation recovers variables into a temporary knowledge base and publishes them through dec_variables, so
 # kb.variables need not be rolled back between structuring algorithms
@@ -2847,7 +2864,8 @@ class TestDecompiler(unittest.TestCase):
                 assert False, "Cannot find any return statements."
 
             # continue should always be followed by a curly brace, not another statement
-            if "continue;}" in t:
+            if "continue;" in t:
+                assert "continue;}" in t
                 t = t.replace("continue;}", "")
                 assert "continue;" not in t
 
@@ -3530,7 +3548,10 @@ class TestDecompiler(unittest.TestCase):
             )
             print_decompilation_result(d)
 
+            assert d.codegen is not None and d.codegen.text is not None
             assert d.codegen.text.count("switch (") == 1
+            # FlipBooleanCmp must not leave a copy of `return (v6 ^ 1) & 0xff;` after the break that ends the if
+            assert not unreachable_returns(d.codegen.text)
         # FIXME: Test default case handling
 
     def _setup_reverting_switch_clustering_and_lowering_cat_main_no_endpoint_dup(self):
@@ -7059,6 +7080,8 @@ class TestDecompiler(unittest.TestCase):
         assert "security_check_cookie" not in dec.codegen.text
         return_expressions = set(re.findall(r"\breturn\s+([^;]+);", dec.codegen.text))
         assert return_expressions == {"0", "1"}
+        # FlipBooleanCmp must not leave a `return 0;` after the `return 1;` that ends the function
+        assert not unreachable_returns(dec.codegen.text)
 
     def test_regs_preserved_across_syscalls(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "regs_preserved_across_syscalls")
