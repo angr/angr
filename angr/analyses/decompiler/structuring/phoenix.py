@@ -946,6 +946,8 @@ class PhoenixStructurer(StructurerBase):
 
         continue_edges: list[tuple[BaseNode, BaseNode]] = []
         outgoing_edges: list = []
+        # whether the do-while loop keeps statements of its latch (continue_node) in the loop body
+        latch_keeps_stmts = False
 
         # gotta pick one!
         # for now, we handle the most common case: both successors exist in the graph of the parent region, and
@@ -980,6 +982,7 @@ class PhoenixStructurer(StructurerBase):
             assert result_dowhile is not None
             loop_type = "do-while"
             continue_edges, outgoing_edges, continue_node, successor = result_dowhile
+            latch_keeps_stmts = not self._dowhile_latch_folds_into_condition(continue_node)
 
         if loop_type is None:
             # natural loop. select *any* exit edge to determine the successor
@@ -1281,6 +1284,8 @@ class PhoenixStructurer(StructurerBase):
                             # drop this node
                             self._region.remove_node(dst)
 
+        # continue edges that stay in the loop body unchanged
+        kept_continue_edges = 0
         if len(continue_edges) > 1:
             # convert all but one (the one that is the farthest from the head, topological-wise) head-going edges into
             # continues
@@ -1303,6 +1308,19 @@ class PhoenixStructurer(StructurerBase):
                 # don't enter loops because we can't rewrite a goto edge as continue if the jump to the loop head is
                 # inside another loop
                 _, _, cont_block = self._find_node_going_to_dst(src, continue_node, enter_loops=False)
+                if latch_keeps_stmts:
+                    # a continue goes to the loop condition and would skip the statements that the latch keeps in the
+                    # loop body, so the edge stays in the loop body, where the latch is reached like any other node.
+                    # an edge from a node that may become the head of a switch (one that holds a switch's dispatch or
+                    # jumps to it; see _compute_switch_candidate) is different: the switch would take the latch in as
+                    # one of its cases and the loop would lose its latch, so that edge keeps its jump, which becomes a
+                    # goto.
+                    if cont_block is not None and self._compute_switch_candidate(src, fullgraph):
+                        self.virtualized_edges.add((src, continue_node))
+                        self._region.detach_edge(src, continue_node)
+                    else:
+                        kept_continue_edges += 1
+                    continue
                 if cont_block is None:
                     src_succs = list(fullgraph.successors(src))
                     if (
@@ -1387,7 +1405,8 @@ class PhoenixStructurer(StructurerBase):
             self._committed_loop_successors[loop_head.addr] = successor.addr
             self._cyclic_match_failed_version = None
 
-        return bool(outgoing_edges or len(continue_edges) > 1), False
+        # an edge left in the loop body is not a refinement
+        return bool(outgoing_edges or len(continue_edges) - kept_continue_edges > 1), False
 
     def _committed_loop_successor(self, loop_head) -> Any:
         """
@@ -1558,9 +1577,6 @@ class PhoenixStructurer(StructurerBase):
                     # there is an out-going edge from the loop tail
                     # virtualize all other edges
                     continue_node = head_pred
-                    # a continue goes to the loop condition and skips any code that head_pred runs before it, so an
-                    # edge to head_pred is a continue only when no such code stays in the loop body
-                    head_pred_is_condition = self._dowhile_latch_folds_into_condition(head_pred)
                     loop_body = PhoenixStructurer._refine_cyclic_determine_loop_body(
                         graph,
                         fullgraph,
@@ -1574,10 +1590,8 @@ class PhoenixStructurer(StructurerBase):
                         if node is head_pred:
                             continue
                         succs = list(fullgraph.successors(node))
-                        if (
-                            head_pred_is_condition
-                            and head_pred in succs
-                            and not self._is_switch_cases_address_loaded_from_memory_head_or_jumpnode(fullgraph, node)
+                        if head_pred in succs and not self._is_switch_cases_address_loaded_from_memory_head_or_jumpnode(
+                            fullgraph, node
                         ):
                             # special case: if node is the header of a switch-case, then this is *not* a continue edge
                             continue_edges.append((node, head_pred))
