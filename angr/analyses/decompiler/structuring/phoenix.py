@@ -2902,10 +2902,14 @@ class PhoenixStructurer(StructurerBase):
         node, whose conditional jump was consumed when the if-then was structured) falls through to its graph
         successor. When that successor is another case entry, the switch's successor or default node, or lies outside
         the region, the fallthrough must become an explicit jump: case reordering and goto handling only see jump
-        statements, and the case would otherwise fall into the case emitted after it. The same holds when the body's
-        only successor is some other node of the region, for example the block that every case reaches when node_b is
-        itself one of the cases. Only a path that can go on past its last statement to that successor counts (see
-        _may_continue_past); without one, the jump would never run.
+        statements, and the case would otherwise fall into the case emitted after it. The same holds when the switch
+        has a node_b and the body's only successor is some other node of the region, for example the block that every
+        case reaches when node_b is itself one of the cases. Without a node_b, that only successor is normally the
+        switch's own end, which nothing here identifies as such. The rule is left out there: the break that
+        _switch_handle_gotos would make of the jump leaves an empty block behind in the case. So a case that falls to
+        the end of a switch without a node_b still runs into the case emitted after it, unless it is emitted last.
+        Only a path that can go on past its last statement to that successor counts (see _may_continue_past); without
+        one, the jump would never run.
         """
         if not case_node.nodes:
             return
@@ -2921,7 +2925,7 @@ class PhoenixStructurer(StructurerBase):
             for succ in successors
             if succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
         ]
-        if not fallthroughs and not case_entries_only and len(successors) == 1:
+        if not fallthroughs and not case_entries_only and node_b_addr is not None and len(successors) == 1:
             # the body falls off its end, and the only place that can go is this successor
             fallthroughs = successors
         if len(fallthroughs) != 1:
