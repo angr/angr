@@ -52,6 +52,7 @@ from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
 
 from .indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
+from .indirect_jump_resolvers.mips_elf_fast import MipsElfFastResolver
 
 if TYPE_CHECKING:
     from angr.codenode import CodeNode
@@ -2461,6 +2462,22 @@ class CFGBase(Analysis):
         """
         return end
 
+    def _is_mips_jump_through_t9(self, irsb: pyvex.IRSB) -> bool:
+        """
+        Test if a block ends with a MIPS jump through t9. Such a jump is a tail call, because PIC code computes gp from
+        the address of the function in t9. For example, malloc in mips/libc.so.6 ends with a jump through t9 to the
+        function at 0x484e00.
+
+        :param irsb:    The block to test.
+        :return:        True if the block ends with a jump through t9. False otherwise.
+        """
+        arch = self.project.arch
+        return (
+            isinstance(arch, (archinfo.ArchMIPS32, archinfo.ArchMIPS64))
+            and irsb.jumpkind == "Ijk_Boring"
+            and MipsElfFastResolver.jump_target_reg(irsb) == arch.registers["t9"][0]
+        )
+
     def _process_irrational_function_starts(
         self, functions, predetermined_function_addrs, blockaddr_to_funcaddr: dict[AddressType, MethodType]
     ):
@@ -2535,6 +2552,9 @@ class CFGBase(Analysis):
                 ):
                     continue
                 if block.vex_nostmt.jumpkind not in ("Ijk_Boring", "Ijk_InvalICache"):
+                    continue
+                if self._is_mips_jump_through_t9(self._lift(block_node.addr, size=block_node.size).vex):
+                    # The first function ends with a tail call to the second function
                     continue
                 if all(isinstance(stmt, pyvex.stmt.IMark) for stmt in block.vex.statements):
                     # the first block is empty

@@ -218,7 +218,7 @@ class MipsElfFastResolver(IndirectJumpResolver):
         :return: SUCCESS and the call target. RESUME and the value of t9 at the end of the first block if the second
                  block sets t9 itself. The value is None if we do not know it. FAILURE otherwise.
         """
-        jump_target_reg = self._get_jump_target_reg(second_block)
+        jump_target_reg = self.jump_target_reg(second_block)
         if jump_target_reg is None:
             return Case2Result.FAILURE, None
         resume = self._get_last_reg_setting_tmp(second_block, jump_target_reg) is not None
@@ -266,8 +266,13 @@ class MipsElfFastResolver(IndirectJumpResolver):
         return failure
 
     @staticmethod
-    def _get_jump_target_reg(block: pyvex.IRSB) -> int | None:
-        if block.jumpkind != "Ijk_Call":
+    def jump_target_reg(block: pyvex.IRSB) -> int | None:
+        """
+        :return: The offset of the register that holds the target of the call or the jump at the end of a block. None if
+                 the target does not come from a register.
+        """
+        # A tail call is a jump. For example, sub_50b038 in mips/busybox ends with `jr $t9` at 0x50b08c.
+        if block.jumpkind not in {"Ijk_Call", "Ijk_Boring"}:
             return None
         if not isinstance(block.next, pyvex.IRExpr.RdTmp):
             return None

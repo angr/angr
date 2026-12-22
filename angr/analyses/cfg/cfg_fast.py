@@ -4697,6 +4697,17 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 and (target_addr in self._function_prologue_addrs or self._block_restores_lr(src_node, irsb))
             ):
                 target_func_addr = target_addr
+            # case 5 (MIPS): a jump through t9 is a tail call. If we take the target as a part of the current function, we
+            # get a wrong gp there, and wrong targets for its calls.
+            if (
+                target_func_addr is None
+                and all_successors is not None
+                and len(all_successors) == 1
+                and real_target_addr not in self._traced_addresses
+                and irsb is not None
+                and self._is_mips_jump_through_t9(irsb)
+            ):
+                target_func_addr = target_addr
             # last resort: the block probably belongs to the current function
             if target_func_addr is None:
                 target_func_addr = current_function_addr
