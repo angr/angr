@@ -846,6 +846,23 @@ class TestArrayReturnType(unittest.TestCase):
         assert f"return {m.group(1)};" in text, text
 
 
+class TestLogicalChainCollapsing(unittest.TestCase):
+    def test_logical_operators_do_not_collapse(self):
+        # close_stdout: `if (a != 0 && (b == 0 || c != 9))`. The depth cutoff used to turn the condition into `...`;
+        # a chain of && and || is long, not deep, and only its operands collapse.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "dirname")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x402CB1)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.functions[0x402CB1], cfg=cfg.model, expr_collapse_depth=2
+        )
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert (
+            re.search(r"if \((close_stream\(stdout\)( != 0)?|\.\.\.) && \(\.\.\. \|\| \.\.\.\)\)", dec.codegen.text)
+            is not None
+        )
+
+
 class TestPointerStepInCommaExpression(unittest.TestCase):
     def test_pointer_increment_is_scaled_inside_comma_expression(self):
         # arm_mat_trans_f32: the same `p = p + 4` (bytes) on an `unsigned int *` printed as `p + 1` as a statement
