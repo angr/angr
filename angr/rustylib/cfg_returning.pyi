@@ -17,11 +17,14 @@ class ReturningAnalyzer:
         store: RecoveryFunctions,
         sweep: LinearSweepState,
         sim_procedures: dict[int, Any],
-        unresolvable_jump_target: type,
+        unresolvable_jump_target: int,
+        unresolvable_call_target: int,
         syscall: tuple,
         syscall_returning: Callable[[int], bool | None],
     ) -> None:
         """
+        :param unresolvable_jump_target: The address of UnresolvableJumpTarget.
+        :param unresolvable_call_target: The address of UnresolvableCallTarget.
         :param syscall: How to tell which addresses syscall_from_addr can return a procedure for: ("never",),
                         ("userland", kernel_base, align, max_number), ("dict", handlers), ("callback",
                         is_syscall_addr) or ("always",).

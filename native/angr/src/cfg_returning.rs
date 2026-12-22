@@ -4,13 +4,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
+use pyo3::types::{PyDict, PyTuple};
 use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::FxHashSet;
 
 use crate::cfg_jobs::ScanState;
 use crate::cfg_scan::LinearSweepState;
-use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
+use crate::function_graph::{EdgeKind, FunctionGraph, NodeKind, SiteKind};
 use crate::recovery_functions::RecoveryFunctions;
 
 /// Which addresses `simos.syscall_from_addr` can return a procedure for.
@@ -36,7 +36,8 @@ pub struct ReturningAnalyzer {
     store: Py<RecoveryFunctions>,
     sweep: Py<LinearSweepState>,
     sim_procedures: Py<PyDict>,
-    unresolvable_jump_target: Py<PyType>,
+    unresolvable_jump_target: u64,
+    unresolvable_call_target: u64,
     syscall: SyscallCheck,
     /// `syscall_returning(addr) -> bool | None`: `not NO_RET` of `syscall_from_addr(addr, allow_unsupported=False)`.
     syscall_returning: Py<PyAny>,
@@ -72,20 +73,21 @@ impl ReturningAnalyzer {
         })
     }
 
-    /// `n.sim_procedure.__class__ == UnresolvableJumpTarget` for a HookNode successor.
-    fn is_unresolvable_jump_target(
-        &self,
-        py: Python<'_>,
-        g: &FunctionGraph,
-        idx: u32,
-    ) -> PyResult<bool> {
-        if g.node_kind(idx)? != NodeKind::Hook {
-            return Ok(false);
+    /// The call sites of a function that have an unresolvable callee and no return site
+    /// (`CFGBase._ends_with_unresolvable_call`).
+    fn unresolvable_calls_without_return_site(&self, g: &FunctionGraph) -> PyResult<Vec<u32>> {
+        let mut sites = Vec::new();
+        for (site, callee) in g.edges_of_kind(EdgeKind::Call) {
+            if g.node_addr(callee)? == self.unresolvable_call_target
+                && !g
+                    .successors(site)?
+                    .into_iter()
+                    .any(|dst| g.edge_kind(site, dst) == Some(EdgeKind::FakeReturn))
+            {
+                sites.push(site);
+            }
         }
-        match self.sim_procedures.bind(py).get_item(g.node_addr(idx)?)? {
-            Some(proc) => proc.get_type().eq(self.unresolvable_jump_target.bind(py)),
-            None => Ok(false),
-        }
+        Ok(sites)
     }
 
     /// `CFGBase._determine_function_returning`
@@ -130,9 +132,7 @@ impl ReturningAnalyzer {
             .map(|s| (s, false))
             .chain(g.sites(SiteKind::Retout).into_iter().map(|s| (s, true)))
             .collect();
-        let reached_nodes = if sites.is_empty() {
-            None
-        } else {
+        let reach = || {
             g.reached_nodes(|callee| {
                 if !store.contains(callee) || store.is_returning_unknown(callee) {
                     None
@@ -141,6 +141,7 @@ impl ReturningAnalyzer {
                 }
             })
         };
+        let reached_nodes = if sites.is_empty() { None } else { reach() };
         for (site, retout) in sites {
             if let Some((reached, undecided)) = &reached_nodes
                 && !reached.contains(&site)
@@ -152,15 +153,18 @@ impl ReturningAnalyzer {
                 }
                 continue;
             }
-            let succs = g.successors(site)?;
-            let mut known = false;
-            for &s in &succs {
-                if !self.is_unresolvable_jump_target(py, &g, s)? {
-                    known = true;
-                    break;
+            let all_succs = g.successors(site)?;
+            let mut succs = Vec::with_capacity(all_succs.len());
+            for &s in &all_succs {
+                if g.node_addr(s)? != self.unresolvable_jump_target {
+                    succs.push(s);
                 }
             }
-            if !known {
+            if succs.len() != all_succs.len() {
+                // An unresolvable jump may lead to code that returns, so it never makes this function non-returning
+                bail_out = true;
+            }
+            if succs.is_empty() {
                 bail_out = true;
                 continue;
             }
@@ -203,7 +207,23 @@ impl ReturningAnalyzer {
             }
         }
 
-        Ok(if bail_out { None } else { Some(false) })
+        if bail_out {
+            return Ok(None);
+        }
+        let unresolvable_calls = self.unresolvable_calls_without_return_site(&g)?;
+        let ends_with_unresolvable_call = !unresolvable_calls.is_empty()
+            && (!all_completed
+                || match reach() {
+                    Some((reached, undecided)) => unresolvable_calls
+                        .iter()
+                        .any(|site| reached.contains(site) || undecided.contains(site)),
+                    None => true,
+                });
+        if ends_with_unresolvable_call {
+            // The callee may return, so the call never makes this function non-returning
+            return Ok(None);
+        }
+        Ok(Some(false))
     }
 }
 
@@ -212,12 +232,14 @@ impl ReturningAnalyzer {
     /// :param syscall: ("never",), ("userland", kernel_base, align, max_number), ("dict", handlers),
     ///                 ("callback", is_syscall_addr) or ("always",).
     #[new]
+    #[expect(clippy::too_many_arguments)]
     fn new(
         scan: Py<ScanState>,
         store: Py<RecoveryFunctions>,
         sweep: Py<LinearSweepState>,
         sim_procedures: Py<PyDict>,
-        unresolvable_jump_target: Py<PyType>,
+        unresolvable_jump_target: u64,
+        unresolvable_call_target: u64,
         syscall: &Bound<'_, PyTuple>,
         syscall_returning: Py<PyAny>,
     ) -> PyResult<Self> {
@@ -239,6 +261,7 @@ impl ReturningAnalyzer {
             sweep,
             sim_procedures,
             unresolvable_jump_target,
+            unresolvable_call_target,
             syscall,
             syscall_returning,
             python_calls: AtomicU64::new(0),
@@ -250,7 +273,6 @@ impl ReturningAnalyzer {
         visit.call(&self.store)?;
         visit.call(&self.sweep)?;
         visit.call(&self.sim_procedures)?;
-        visit.call(&self.unresolvable_jump_target)?;
         visit.call(&self.syscall_returning)?;
         match &self.syscall {
             SyscallCheck::Dict(d) => visit.call(d)?,

@@ -52,7 +52,6 @@ from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.recovery import NodeSpec, RecoveryFunctionManager, node_spec
 from angr.knowledge_plugins.xrefs import XRef, XRefType
 from angr.misc.ux import once
-from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.rustylib import SegmentList
 from angr.rustylib.cfb import CfbStore
 from angr.rustylib.cfg_block import (
@@ -1319,7 +1318,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             functions.store,
             self._sweep_state,
             self.project._sim_procedures,
-            UnresolvableJumpTarget,
+            self._unresolvable_jump_target_addr,
+            self._unresolvable_call_target_addr,
             syscall,
             self._syscall_returning,
         )

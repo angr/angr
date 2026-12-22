@@ -253,7 +253,7 @@ class TestCfgfast(unittest.TestCase):
         return {dst.addr for _, dst, data in cfg.graph.out_edges(node, data=True) if data["jumpkind"] == "Ijk_Call"}
 
     @staticmethod
-    def _successor_nodes(cfg, block_addr: int) -> list[CFGNode]:
+    def _successor_nodes(cfg: CFGFast, block_addr: int) -> list[CFGNode]:
         node = cfg.model.get_any_node(block_addr)
         assert node is not None
         return node.successors
