@@ -545,6 +545,45 @@ class TestCfgfast(unittest.TestCase):
 
         assert 0x140015683 not in cfg.kb.functions
 
+    def _region_cfg(self, binary: str, start: int, end: int):
+        proj = angr.Project(os.path.join(test_location, binary), auto_load_libs=False)
+        return proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(start, end)],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+        )
+
+    def test_zero_prefixed_instruction_is_not_padding_mips_be(self):
+        # 0x412e58: b 0x412ca8; addiu $a0, $zero, 4
+        # 0x412e60: move $t6, $zero    00 00 70 25
+        # 0x412e64: b 0x412ae4
+        cfg = self._region_cfg(os.path.join("mips", "dir"), 0x412E50, 0x412E6C)
+
+        assert cfg.model.get_any_node(0x412E60) is not None
+        assert cfg._seg_list.occupied_by_sort(0x412E60) == "code"
+        assert 0x412E64 not in cfg.kb.functions
+
+    def test_zero_prefixed_instruction_is_not_padding_mips_le(self):
+        # 0x42734c: jr $ra; addiu $sp, $sp, 0x230
+        # 0x427354: lw $a1, ($a1)      00 00 a5 8c
+        # 0x427358: lw $a0, ($a0)
+        cfg = self._region_cfg(os.path.join("mipsel", "busybox"), 0x427344, 0x427364)
+
+        assert cfg.model.get_any_node(0x427354) is not None
+        assert cfg._seg_list.occupied_by_sort(0x427354) == "code"
+        assert 0x427358 not in cfg.kb.functions
+
+    def test_zero_words_before_zero_prefixed_instruction_mips(self):
+        # 0x40de18: nop; nop
+        # 0x40de20: move $v0, $a0      00 80 10 25
+        cfg = self._region_cfg(os.path.join("mips", "dir"), 0x40DE08, 0x40DE40)
+
+        assert cfg._seg_list.occupied_by_sort(0x40DE18) == "alignment"
+        assert cfg._seg_list.occupied_by_sort(0x40DE1C) == "alignment"
+        assert cfg.model.get_any_node(0x40DE20) is not None
+
     #
     # Indirect jump resolvers
     #
