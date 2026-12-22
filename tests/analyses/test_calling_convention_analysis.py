@@ -1173,6 +1173,17 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         # the delay slot stores the fifth argument with sw $v0, 0x10($sp)
         assert _callsite_arg_count(("mipsel", "busybox"), 0x462564, 0x4632E8, 0x46330C, 0x1000) == 5
 
+    def test_callsite_arguments_are_not_inherited_from_the_preceding_call(self):
+        # abort is called after a call with four arguments
+        assert (
+            _callsite_arg_count(("mips64", "true"), 0x120002450, 0x1200024B0, 0x1200024B8, 0x100, include_plt=True) == 0
+        )
+        assert _callsite_arg_count(("mips", "dir"), 0x417440, 0x4174A0, 0x4174A8, 0x100, include_plt=True) == 0
+        # sync is called after a call with one argument
+        assert _callsite_arg_count(("mipsel", "busybox"), 0x4506DC, 0x450700, 0x450708, 0x100, include_plt=True) == 0
+        # mov w19, w0; bl 0x413210 after a call with five arguments
+        assert _callsite_arg_count(("aarch64", "ld-linux-aarch64.so.1"), 0x410BC4, 0x410C7C, 0x410C80, 0x200) == 1
+
 
 if __name__ == "__main__":
     # logging.getLogger("angr.analyses.variable_recovery.variable_recovery_fast").setLevel(logging.DEBUG)
