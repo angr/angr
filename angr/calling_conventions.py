@@ -3028,7 +3028,7 @@ class SimCCAArch64(SimCC):
                 padded_type = SimTypeNum(padded_size, signed=arg_type.signed).with_arch(self.arch)
                 return self._reference_arg(session, padded_type)
             return self._reference_arg(session, arg_type)
-        if not composite and not (isinstance(arg_type, SimTypeNum) and arg_type.size == 128):
+        if not composite and not (isinstance(arg_type, (SimTypeInt, SimTypeNum)) and arg_size == 128):
             return super().next_arg(session, arg_type)
 
         double_words = self._double_words(arg_type)

@@ -54,6 +54,7 @@ from angr.sim_type import (
     SimTypeBottom,
     SimTypeChar,
     SimTypeDouble,
+    SimTypeInt128,
     SimTypeLongDouble,
     SimTypeLongLong,
     SimTypeNum,
@@ -446,13 +447,12 @@ class TestCallingConvention(TestCase):
         assert spilled[7].get_footprint() == {SimStackArg(0, 8), SimStackArg(8, 8)}
         assert spilled[8] == SimStackArg(0x10, 4)
 
-        # A stack argument starts at its natural alignment even if an earlier spill left NSAA only 8-byte aligned.
-        aligned_spill = locs(*[integer] * 9, SimTypeNum(128))
-        assert aligned_spill[8] == SimStackArg(0, 4)
-        assert aligned_spill[9].get_footprint() == {SimStackArg(0x10, 8), SimStackArg(0x18, 8)}
+        for int128 in (SimTypeNum(128), SimTypeInt128()):
+            assert locs(integer, int128)[1].get_footprint() == {SimRegArg("x2", 8), SimRegArg("x3", 8)}
+            aligned_spill = locs(*[integer] * 9, int128)
+            assert aligned_spill[8] == SimStackArg(0, 4)
+            assert aligned_spill[9].get_footprint() == {SimStackArg(0x10, 8), SimStackArg(0x18, 8)}
 
-        # A 16-byte integral argument takes a register pair, starting on an even-numbered register.
-        assert locs(integer, SimTypeNum(128))[1].get_footprint() == {SimRegArg("x2", 8), SimRegArg("x3", 8)}
         for bits, size in ((1, 1), (9, 2), (33, 8)):
             assert locs(SimTypeNum(bits))[0] == SimRegArg("x0", size)
         for bits in (65, 96, 127):
