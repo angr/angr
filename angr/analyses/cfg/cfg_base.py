@@ -2252,6 +2252,12 @@ class CFGBase(Analysis):
                 # Skip alignment blocks
                 if self._is_noop_block(self.project.arch, block):
                     continue
+                if (
+                    self.project.arch.capstone_support
+                    and block.capstone.insns
+                    and all(self._is_noop_insn(insn) for insn in block.capstone.insns)
+                ):
+                    continue
                 if block.vex_nostmt.jumpkind not in ("Ijk_Boring", "Ijk_InvalICache"):
                     continue
                 if all(isinstance(stmt, pyvex.stmt.IMark) for stmt in block.vex.statements):

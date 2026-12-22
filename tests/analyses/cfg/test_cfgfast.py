@@ -1057,6 +1057,29 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.kb.functions[0x41A5EC].returning is True
         assert cfg.kb.functions["wmemcpy"].returning is True
 
+    def test_lea_padding_is_not_merged_with_next_function(self):
+        # Two `lea` instructions at 0x41e773 pad the function at 0x41e780
+        path = os.path.join(test_location, "i386", "libc.so.6")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(regions=[(0x41E773, 0x41E7A0)], normalize=True)
+
+        assert cfg.model.get_any_node(0x41E773).size == 13
+        assert cfg.model.get_any_node(0x41E780) is not None
+        assert cfg.kb.functions[0x41E773].block_addrs_set == {0x41E773}
+        assert 0x41E780 in cfg.kb.functions
+        assert 0x41E780 in cfg.kb.functions[0x41E780].block_addrs_set
+
+    def test_nop_padding_is_not_merged_with_next_function(self):
+        # Three `nop` instructions at 0x486c04 pad the function at 0x486c10
+        path = os.path.join(test_location, "ppc", "libc.so.6")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(regions=[(0x486C04, 0x486C18)], normalize=True)
+
+        assert cfg.model.get_any_node(0x486C04).size == 12
+        assert cfg.kb.functions[0x486C04].block_addrs_set == {0x486C04}
+        assert 0x486C10 in cfg.kb.functions
+        assert 0x486C10 in cfg.kb.functions[0x486C10].block_addrs_set
+
     def test_kepler_server_armhf(self):
         binary_path = os.path.join(test_location, "armhf", "kepler_server")
         proj = angr.Project(binary_path, auto_load_libs=False)
