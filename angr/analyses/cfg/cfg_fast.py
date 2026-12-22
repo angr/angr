@@ -5822,6 +5822,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         if cfg_node is not None and not cfg_node.is_simprocedure and not cfg_node.is_syscall:
             return NodeKind.BLOCK, addr, size, bool(thumb)
+        if cfg_node is None and size is None and jumpkind is None and not thumb:
+            # The block is not scanned yet, so we get its size from the Rust lifter
+            spec = self._block_node_spec(addr)
+            if spec is not None:
+                return spec
         # fall back to using the factory to create a snippet
         return node_spec(
             self.project.factory.snippet(addr, size=size, jumpkind=jumpkind, thumb=thumb, backup_state=base_state)

@@ -555,6 +555,20 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.kb.functions["set_extent_buffer_dirty"].returning is True
         assert cfg.kb.functions["btrfs_mark_buffer_dirty"].returning is True
 
+    def test_unscanned_return_sites_are_not_lifted_in_python(self):
+        # authenticate calls strcmp, which returns to 0x40068e. CFGFast finds that strcmp returns before it scans the
+        # return site.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        with mock.patch.object(proj.factory, "snippet", side_effect=AssertionError) as snippet:
+            cfg = proj.analyses.CFGFast(normalize=True)
+
+        snippet.assert_not_called()
+        authenticate = cfg.kb.functions["authenticate"]
+        assert authenticate.get_call_return(0x400664) == 0x40068E
+        return_site = authenticate.get_node(0x40068E)
+        assert return_site is not None
+        assert return_site.size == 4
+
     def test_unresolvable_call_does_not_make_function_nonreturning(self):
         # 0x49cb3e: blx r3    pthread_exit ends with a call to a function pointer
         proj = angr.Project(os.path.join(test_location, "armhf", "libc.so.6"), auto_load_libs=False)
