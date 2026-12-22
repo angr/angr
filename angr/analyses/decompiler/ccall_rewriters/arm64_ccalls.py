@@ -14,6 +14,7 @@ from angr.engines.vex.claripy.ccall import (
     ARM64G_CC_OP_SBC64,
     ARM64G_CC_OP_SUB32,
     ARM64G_CC_OP_SUB64,
+    ARM64G_CC_SHIFT_C,
     ARMG_CC_OP_ADC,
     ARMG_CC_OP_ADD,
     ARMG_CC_OP_COPY,
@@ -55,16 +56,21 @@ _OPS: dict[int, tuple[int, int]] = {
 
 class ARM64CCallRewriter(ARMCCallRewriter):
     """
-    Rewrites ``arm64g_calculate_condition`` following libVEX's guest_arm64_helpers.c. AArch64 evaluates condition codes
-    like AArch32 except that NV always holds and logical operations clear C and V, so each AArch64 cc_op is rewritten
-    as the ARM cc_op that computes the same flags, at the operation's width. 32-bit operations use the low halves of
-    their 64-bit operands.
+    Rewrites ``arm64g_calculate_condition`` and ``arm64g_calculate_flag_c`` following libVEX's
+    guest_arm64_helpers.c. AArch64 evaluates condition codes like AArch32 except that NV always holds and logical
+    operations clear C and V, so each AArch64 cc_op is rewritten as the ARM cc_op that computes the same flags, at the
+    operation's width. 32-bit operations use the low halves of their 64-bit operands.
     """
 
     __slots__ = ()
 
     def _rewrite(self, ccall: Expr.VEXCCallExpression) -> Expr.Expression | None:
-        if len(ccall.operands) != 4 or self._original_callee(ccall) != "arm64g_calculate_condition":
+        if len(ccall.operands) != 4:
+            return None
+        callee = self._original_callee(ccall)
+        if callee == "arm64g_calculate_flag_c":
+            return self._rewrite_flag_c(ccall)
+        if callee != "arm64g_calculate_condition":
             return None
         cond_n_op = ccall.operands[0]
         if not isinstance(cond_n_op, Expr.Const):
@@ -79,6 +85,73 @@ class ARM64CCallRewriter(ARMCCallRewriter):
         deps = [self._to_bits(dep, bits, ccall.tags) for dep in ccall.operands[1:]]
         r = self._condition(ccall, cond, arm_op, *deps)
         return None if r is None else self._wrap(ccall, r)
+
+    def _rewrite_flag_c(self, ccall: Expr.VEXCCallExpression) -> Expr.Expression | None:
+        """
+        The carry flag, which libVEX computes this way when an instruction reads it (adc, sbc, cset cs and their
+        relatives) rather than branching on a condition.
+        """
+        cc_op = ccall.operands[0]
+        if not isinstance(cc_op, Expr.Const):
+            return None
+        op = cc_op.value_int
+        if op in {ARM64G_CC_OP_LOGIC32, ARM64G_CC_OP_LOGIC64}:
+            return Expr.Const(ccall.idx, 0, ccall.bits, **ccall.tags)
+        if op not in _OPS:
+            return None
+        arm_op, bits = _OPS[op]
+        dep_1, dep_2, dep_3 = (self._to_bits(dep, bits, ccall.tags) for dep in ccall.operands[1:])
+        r = self._carry_flag(ccall, arm_op, dep_1, dep_2, dep_3)
+        return None if r is None else self._wrap(ccall, r)
+
+    def _carry_flag(
+        self,
+        ccall: Expr.VEXCCallExpression,
+        op: int,
+        dep_1: Expr.Expression,
+        dep_2: Expr.Expression,
+        dep_3: Expr.Expression,
+    ) -> Expr.Expression | None:
+        op = self._normalize_op(op, dep_3)
+        if op == ARMG_CC_OP_COPY:
+            shifted = self._shr(ccall, dep_1, ARM64G_CC_SHIFT_C)
+            return self._binop(ccall, BinaryOpKind.And, shifted, self._const(ccall, 1, dep_1.bits))
+        if op == ARMG_CC_OP_SUB:
+            return self._cmp(ccall, BinaryOpKind.CmpGE, dep_1, dep_2)
+        if op == ARMG_CC_OP_ADD:
+            return self._cmp(ccall, BinaryOpKind.CmpLT, self._binop(ccall, BinaryOpKind.Add, dep_1, dep_2), dep_1)
+        if op == ARMG_CC_OP_SBB:
+            # C = dep_1 >=u dep_2 when the carry in, dep_3, is set and dep_1 >u dep_2 when it is clear
+            if self._is_const(dep_3, 0):
+                return self._cmp(ccall, BinaryOpKind.CmpGT, dep_1, dep_2)
+            return self._logical(
+                ccall,
+                BinaryOpKind.LogicalOr,
+                self._cmp(ccall, BinaryOpKind.CmpGT, dep_1, dep_2),
+                self._logical(
+                    ccall,
+                    BinaryOpKind.LogicalAnd,
+                    self._is_nonzero(ccall, dep_3, True),
+                    self._cmp(ccall, BinaryOpKind.CmpEQ, dep_1, dep_2),
+                ),
+            )
+        if op == ARMG_CC_OP_ADC:
+            # res = dep_1 + dep_2 + dep_3; C = res <=u dep_1 when the carry in, dep_3, is set and res <u dep_1 when not
+            res = self._carry_result(ccall, op, dep_1, dep_2, dep_3)
+            if self._is_const(dep_3, 1):
+                return self._cmp(ccall, BinaryOpKind.CmpLE, res, dep_1)
+            return self._logical(
+                ccall,
+                BinaryOpKind.LogicalOr,
+                self._cmp(ccall, BinaryOpKind.CmpLT, res, dep_1),
+                self._logical(
+                    ccall,
+                    BinaryOpKind.LogicalAnd,
+                    self._is_nonzero(ccall, dep_3, True),
+                    self._cmp(ccall, BinaryOpKind.CmpEQ, res, dep_1),
+                ),
+            )
+        return None
 
     def _cond_logic(
         self, ccall: Expr.VEXCCallExpression, cond: int, op: int, res: Expr.Expression, shco: Expr.Expression
