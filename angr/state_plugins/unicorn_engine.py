@@ -1337,9 +1337,10 @@ class Unicorn(SimStatePlugin, SupportsMerge):
             state.regs.pc = self.uc.reg_read(self._uc_regs["pc"]) | 1
 
         if state.arch.name in {"X86", "AMD64"}:
-            # update the eflags
+            # update the eflags and VEX direction flag (d = -1 when DF=1 else +1)
             eflags = self.uc.reg_read(self._uc_const.UC_X86_REG_EFLAGS)
             state.regs.eflags = claripy.BVV(eflags, state.arch.bits)
+            state.regs.d = claripy.BVV((1 << state.arch.bits) - 1 if (eflags & 0x400) else 1, state.arch.bits)
             state.unicorn.trap_flag = bool(eflags & 0x100)
 
             # sync the fp clerical data
