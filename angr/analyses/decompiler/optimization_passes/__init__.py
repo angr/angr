@@ -40,6 +40,7 @@ from .ite_simplifier import ITESimplifier
 from .known_pattern_outliner import KnownPatternOutliner
 from .loop_condition_mse_rewriter import LoopConditionMSERewriter
 from .lowered_switch_simplifier import LoweredSwitchSimplifier
+from .memset_loop_simplifier import MemsetLoopSimplifier
 from .mips_gp_setting_simplifier import MipsGpSettingSimplifier
 from .mod_simplifier import ModSimplifier
 from .nan_guard_remover import NaNGuardRemover
@@ -48,6 +49,7 @@ from .pattern_outliner import PatternOutliner
 from .peephole_simplifier import PostStructuringPeepholeOptimizationPass
 from .register_save_area_simplifier import RegisterSaveAreaSimplifier
 from .register_save_area_simplifier_adv import RegisterSaveAreaSimplifierAdvanced
+from .rep_string_simplifier import RepStringSimplifier
 from .ret_addr_save_simplifier import RetAddrSaveSimplifier
 from .ret_deduplicator import ReturnDeduplicator
 from .return_duplicator_high import ReturnDuplicatorHigh
@@ -115,6 +117,8 @@ ALL_OPTIMIZATION_PASSES = [
     CmpFValueLowering,
     RegisterSaveAreaSimplifierAdvanced,
     InlinedStrlenSimplifier,
+    RepStringSimplifier,
+    MemsetLoopSimplifier,
     X87FpremLoopSimplifier,
     X87StatusWordSimplifier,
     ExclusiveAccessLoopSimplifier,
@@ -205,6 +209,7 @@ __all__ = (
     "KnownPatternOutliner",
     "LoopConditionMSERewriter",
     "LoweredSwitchSimplifier",
+    "MemsetLoopSimplifier",
     "MipsGpSettingSimplifier",
     "ModSimplifier",
     "NaNGuardRemover",
@@ -212,6 +217,7 @@ __all__ = (
     "PatternOutliner",
     "RegisterSaveAreaSimplifier",
     "RegisterSaveAreaSimplifierAdvanced",
+    "RepStringSimplifier",
     "RetAddrSaveSimplifier",
     "ReturnDeduplicator",
     "ReturnDuplicatorHigh",
