@@ -2296,6 +2296,7 @@ impl BlockScanner {
             TimelessScan::Resolved {
                 targets,
                 predecessor_dependent,
+                through_t9,
             } => {
                 self.count("ijr:resolved");
                 if predecessor_dependent {
@@ -2317,7 +2318,7 @@ impl BlockScanner {
                         continue;
                     }
                     let (to_outside, mut target_func_addr) =
-                        self.branching_to_outside(ctx, b, t, jk, succs.len())?;
+                        self.branching_to_outside(ctx, b, t, jk, succs.len(), through_t9)?;
                     if jk == JK_BORING && target_func_addr == b.func && b.addr == b.func {
                         // a function thunk is at the start of its function
                         target_func_addr = t;
@@ -2443,7 +2444,7 @@ impl BlockScanner {
                         return self.direct_call(ctx, b, succs, i, t, jk, false, out);
                     }
                     let (to_outside, mut target_func_addr) =
-                        self.branching_to_outside(ctx, b, t, jk, succs.len())?;
+                        self.branching_to_outside(ctx, b, t, jk, succs.len(), false)?;
                     if jk == JK_BORING && target_func_addr == b.func && b.addr == b.func {
                         // a function thunk is at the start of its function
                         target_func_addr = t;
@@ -2474,7 +2475,7 @@ impl BlockScanner {
                     || jk_str == "Ijk_Privileged"
                 {
                     let (to_outside, target_func_addr) =
-                        self.branching_to_outside(ctx, b, t, jk, succs.len())?;
+                        self.branching_to_outside(ctx, b, t, jk, succs.len(), false)?;
                     let edge = FuncEdge::Transition {
                         src: Some(b.src()),
                         dst_addr: t,
@@ -2766,6 +2767,7 @@ impl BlockScanner {
         target: u64,
         jk: u16,
         n_succs: usize,
+        through_t9: bool,
     ) -> PyResult<(bool, u64)> {
         let py = ctx.cfg.py();
         let cur = b.func;
@@ -2836,6 +2838,10 @@ impl BlockScanner {
             if tail_call {
                 tfa = Some(target);
             }
+        }
+        // A MIPS jump through t9 is a tail call. See `CFGBase._is_mips_jump_through_t9`.
+        if tfa.is_none() && through_t9 && jk == JK_BORING && n_succs == 1 && !traced {
+            tfa = Some(target);
         }
         let tfa = tfa.unwrap_or(cur);
         Ok((tfa != cur, tfa))

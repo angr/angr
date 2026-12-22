@@ -61,9 +61,10 @@ enum Case2 {
     Resume(Option<u64>),
 }
 
-/// `_get_jump_target_reg`
-fn jump_target_reg(ir: &VexIrsb) -> Option<i32> {
-    if jumpkind(ir.jumpkind) != JumpKind::Call {
+/// `MipsElfFastResolver.jump_target_reg`
+pub(super) fn jump_target_reg(ir: &VexIrsb) -> Option<i32> {
+    // A tail call is a jump. For example, sub_50b038 in mips/busybox ends with `jr $t9` at 0x50b08c.
+    if !matches!(jumpkind(ir.jumpkind), JumpKind::Call | JumpKind::Boring) {
         return None;
     }
     let next_tmp = ir.next_tmp()?;

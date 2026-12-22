@@ -7,6 +7,7 @@ use pyo3::types::{PyDict, PyList, PySet};
 use rustc_hash::FxHashSet;
 
 use super::cx::ArchConsts;
+use super::mips::jump_target_reg;
 use super::{
     Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver, make_resolver,
 };
@@ -283,12 +284,16 @@ impl ResolverChain {
         }
         let predecessor_dependent = self::jumpkind(jumpkind) == JumpKind::Call
             && call_target_depends_on_predecessors(&ir, &self.cx.arch);
+        let through_t9 = self.cx.arch.is_mips
+            && jump_target_reg(&ir)
+                .is_some_and(|reg| self.cx.arch.registers.get("t9").map(|r| r.0) == Some(reg));
         match self.rust_precheck(py, ir.addr, ir.size as i64)? {
             Ok(Some(t)) => {
                 self.cx.count("precheck:rust");
                 return Ok(TimelessScan::Resolved {
                     targets: vec![t],
                     predecessor_dependent,
+                    through_t9,
                 });
             }
             Ok(None) => self.cx.count("precheck:rust"),
@@ -323,6 +328,7 @@ impl ResolverChain {
                         return Ok(TimelessScan::Resolved {
                             targets: t,
                             predecessor_dependent,
+                            through_t9,
                         });
                     }
                     fx.apply(cfg)?;
@@ -387,6 +393,8 @@ pub enum TimelessScan {
         /// Targets in the resolver's return order.
         targets: Vec<u64>,
         predecessor_dependent: bool,
+        /// Whether the target comes from the `$t9` register of MIPS.
+        through_t9: bool,
     },
     Unresolved {
         predecessor_dependent: bool,

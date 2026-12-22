@@ -384,36 +384,41 @@ class TestCfgfast(unittest.TestCase):
         # The call after the taken branch uses the value from the delay slot
         assert self._call_targets(cfg, 0x5446F4) == {0x4A5E08}
 
-    def _mips_cfg(self, name: str, regions: list[tuple[int, int]]):
+    def _mips_cfg(self, name: str, regions: list[tuple[int, int]], python_resolver: bool) -> CFGFast:
         proj = angr.Project(os.path.join(test_location, name), auto_load_libs=False)
+        kwargs = {}
+        if python_resolver:
+            kwargs["indirect_jump_resolvers"] = python_indirect_jump_resolvers(proj, mips_elf_fast.MipsElfFastResolver)
         return proj.analyses.CFGFast(
-            normalize=True, regions=regions, function_starts=[regions[0][0]], start_at_entry=False
+            normalize=True, regions=regions, function_starts=[regions[0][0]], start_at_entry=False, **kwargs
         )
 
     def test_mips_tail_call_after_gp_is_reloaded(self):
         # sub_50b038 reloads gp from the stack at 0x50b074 after a call, and then loads t9 through gp:
         # 0x50b07c: lw $t9, -0x79c4($gp)
         # 0x50b08c: jr $t9
-        cfg = self._mips_cfg("mips/busybox", [(0x50B038, 0x50B094), (0x42600C, 0x426010)])
-        assert [n.addr for n in self._successor_nodes(cfg, 0x50B07C)] == [0x42600C]
+        for python_resolver in (False, True):
+            cfg = self._mips_cfg("mips/busybox", [(0x50B038, 0x50B094), (0x42600C, 0x426010)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x50B07C)] == [0x42600C]
 
-        # hash_free calls free in the same way at 0x40fae0
-        cfg = self._mips_cfg("mips/dir", [(0x40F9AC, 0x40FAE8)])
-        assert [n.name for n in self._successor_nodes(cfg, 0x40FAC4)] == ["free"]
+            # hash_free calls free in the same way at 0x40fae0
+            cfg = self._mips_cfg("mips/dir", [(0x40F9AC, 0x40FAE8)], python_resolver)
+            assert [n.name for n in self._successor_nodes(cfg, 0x40FAC4)] == ["free"]
 
     def test_mips_tail_call_starts_a_function(self):
         # malloc jumps to 0x484e00 through t9. The code there computes gp from t9 and calls 0x47e84c through gp.
-        cfg = self._mips_cfg("mips/libc.so.6", [(0x48483C, 0x484E48)])
-        assert [n.addr for n in self._successor_nodes(cfg, 0x484B5C)] == [0x484E00]
-        assert cfg.kb.functions[0x484E00].info["gp"] == 0x583960
-        assert 0x47E84C in {n.addr for n in self._successor_nodes(cfg, 0x484E00)}
+        for python_resolver in (False, True):
+            cfg = self._mips_cfg("mips/libc.so.6", [(0x48483C, 0x484E48)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x484B5C)] == [0x484E00]
+            assert cfg.kb.functions[0x484E00].info["gp"] == 0x583960
+            assert 0x47E84C in {n.addr for n in self._successor_nodes(cfg, 0x484E00)}
 
-        # The function at 0x54549c ends with a jump through t9 to the next function
-        cfg = self._mips_cfg("mips/libc.so.6", [(0x54549C, 0x545800)])
-        assert [n.addr for n in self._successor_nodes(cfg, 0x545630)] == [0x545668]
-        assert cfg.kb.functions[0x54549C].returning is True
-        assert 0x545668 not in cfg.kb.functions[0x54549C].block_addrs_set
-        assert cfg.kb.functions.contains_addr(0x545668)
+            # The function at 0x54549c ends with a jump through t9 to the next function
+            cfg = self._mips_cfg("mips/libc.so.6", [(0x54549C, 0x545800)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x545630)] == [0x545668]
+            assert cfg.kb.functions[0x54549C].returning is True
+            assert 0x545668 not in cfg.kb.functions[0x54549C].block_addrs_set
+            assert cfg.kb.functions.contains_addr(0x545668)
 
     def test_jump_over_a_loop_body_does_not_start_a_function(self):
         # skip_whitespace starts with a jump over the loop body at 0x43a604 to the loop condition at 0x43a608
