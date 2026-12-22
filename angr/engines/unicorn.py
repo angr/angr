@@ -3,13 +3,15 @@ from __future__ import annotations
 import copy
 import functools
 import logging
+from typing import Any
 
 import archinfo
+import pyvex
 
 import angr
 from angr import claripy, unicornlib
 from angr import sim_options as o
-from angr.errors import SimIRSBError, SimIRSBNoDecodeError, SimValueError
+from angr.errors import SimEngineError, SimIRSBError, SimIRSBNoDecodeError, SimMemoryError, SimValueError
 from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
 from angr.unicornlib import StopReason
@@ -17,6 +19,11 @@ from angr.utils.constants import DEFAULT_STATEMENT
 
 from .successors import SuccessorsEngine
 from .vex.heavy.heavy import VEXEarlyExit
+
+try:
+    import unicorn as _uc_module
+except ImportError:
+    _uc_module = None  # type: ignore
 
 # pylint: disable=arguments-differ
 
@@ -37,6 +44,7 @@ class SimEngineUnicorn(SuccessorsEngine):
         super().__init__(project)
         # Cache of details of basic blocks containing statements that need to re-executed
         self._block_details_cache = {}
+        self._active_uc_plugin: Any = None
         # Addresses of basic blocks which native interface will not execute
         self._stop_block_addrs_cache = set()
         # Stop reasons to track and not switch to native interface for those basic blocks
@@ -62,6 +70,7 @@ class SimEngineUnicorn(SuccessorsEngine):
     def __setstate__(self, args):
         super().__setstate__(args[0])
         self._block_details_cache = args[1]
+        self._active_uc_plugin = None
         self._stop_block_addrs_cache = args[2]
         self._stop_reasons_to_track = args[3]
 
@@ -125,11 +134,10 @@ class SimEngineUnicorn(SuccessorsEngine):
         state.unicorn.countdown_stop_point -= 1
 
     def _execute_block_instrs_in_vex(self, block_details):
-        if block_details["block_addr"] not in self._block_details_cache:
-            vex_block = self._get_vex_block_details(block_details["block_addr"], block_details["block_size"])
-            self._block_details_cache[block_details["block_addr"]] = vex_block
-        else:
-            vex_block = self._block_details_cache[block_details["block_addr"]]
+        vex_block = self._get_vex_block_details(block_details["block_addr"], block_details["block_size"])
+        owns_write_addrs = not hasattr(self, "_instr_mem_write_addrs")
+        if owns_write_addrs:
+            self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
 
         # Save breakpoints for restoring later
         saved_mem_read_breakpoints = copy.copy(self.state.inspect._breakpoints["mem_read"])
@@ -138,146 +146,229 @@ class SimEngineUnicorn(SuccessorsEngine):
             self.state.registers.store(reg_name, reg_value, inspect=False, disable_actions=True)
 
         self.state.scratch.set_tyenv(vex_block.tyenv)
-        for stmt_entry in block_details["stmts"]:
-            self._instr_mem_reads = list(stmt_entry["mem_dep"])  # pylint:disable=attribute-defined-outside-init
-            if self._instr_mem_reads:
-                # Insert breakpoint to set the correct memory read address
-                self.state.inspect.b("mem_read", when=BP_BEFORE, action=self._set_correct_mem_read_addr)
+        self.state.scratch.irsb = vex_block
+        if self.successors is not None:
+            self.successors.artifacts.setdefault("insn_addrs", [])
+        execute_default_exit = True
+        try:
+            for stmt_entry in block_details["stmts"]:
+                self._instr_mem_reads = list(stmt_entry["mem_dep"])  # pylint:disable=attribute-defined-outside-init
+                execute_default_exit = True
+                try:
+                    if self._instr_mem_reads:
+                        # Insert breakpoint to set the correct memory read address
+                        self.state.inspect.b("mem_read", when=BP_BEFORE, action=self._set_correct_mem_read_addr)
 
-            self.state.inspect.b("mem_write", when=BP_AFTER, action=self._save_mem_write_addrs)
-            execute_default_exit = True
-            # Execute handler from HeavyVEXMixin for the statement
-            vex_stmt = vex_block.statements[stmt_entry["stmt_idx"]]
-            self.stmt_idx = stmt_entry["stmt_idx"]  # pylint:disable=attribute-defined-outside-init
-            try:
-                super()._handle_vex_stmt(vex_stmt)  # pylint:disable=no-member
-            except VEXEarlyExit:
-                # Only one path is satisfiable in this branch.
-                execute_default_exit = False
+                    self.state.inspect.b("mem_write", when=BP_AFTER, action=self._save_mem_write_addrs)
+                    # Execute handler from HeavyVEXMixin for the statement
+                    vex_stmt = vex_block.statements[stmt_entry["stmt_idx"]]
+                    self.stmt_idx = stmt_entry["stmt_idx"]  # pylint:disable=attribute-defined-outside-init
+                    super()._handle_vex_stmt(vex_stmt)  # pylint:disable=no-member
+                except VEXEarlyExit:
+                    # Only one path is satisfiable in this branch.
+                    execute_default_exit = False
+                finally:
+                    # Restore breakpoints even if VEX statement execution raises an exception
+                    self.state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
+                    self.state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
+                    del self._instr_mem_reads
 
-            # Restore breakpoints
-            self.state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
-            self.state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
-            del self._instr_mem_reads
+            if execute_default_exit and block_details["has_symbolic_exit"]:
+                # Process block's default exit
+                self.stmt_idx = DEFAULT_STATEMENT  # pylint:disable=attribute-defined-outside-init
+                super()._handle_vex_defaultexit(vex_block.next, vex_block.jumpkind)  # pylint:disable=no-member
+        finally:
+            # Restore breakpoints on all successor states
+            for succ_state in self.successors.successors:
+                succ_state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
+                succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
 
-        if execute_default_exit and block_details["has_symbolic_exit"]:
-            # Process block's default exit
-            self.stmt_idx = DEFAULT_STATEMENT  # pylint:disable=attribute-defined-outside-init
-            super()._handle_vex_defaultexit(vex_block.next, vex_block.jumpkind)  # pylint:disable=no-member
-
-        # Restore breakpoints
-        for succ_state in self.successors.successors:
-            succ_state.inspect._breakpoints["mem_read"] = copy.copy(saved_mem_read_breakpoints)
-            succ_state.inspect._breakpoints["mem_write"] = copy.copy(saved_mem_write_breakpoints)
-
-        del self.stmt_idx
+            if hasattr(self, "stmt_idx"):
+                del self.stmt_idx
+            if owns_write_addrs and hasattr(self, "_instr_mem_write_addrs"):
+                del self._instr_mem_write_addrs
 
     def _execute_symbolic_instrs(self, syscall_data):
         recent_bbl_addrs = None
         stop_details = None
 
         self._instr_mem_write_addrs = set()  # pylint:disable=attribute-defined-outside-init
-        for block_details in self.state.unicorn.get_details_of_blocks_with_symbolic_vex_stmts():
-            self.state.scratch.guard = claripy.true()
+        try:
+            for block_details in self.state.unicorn.get_details_of_blocks_with_symbolic_vex_stmts():
+                self.state.scratch.guard = claripy.true()
+                try:
+                    if self.state.os_name == "CGC" and block_details["block_addr"] in {
+                        self.state.unicorn.cgc_random_addr,
+                        self.state.unicorn.cgc_receive_addr,
+                    }:
+                        # Re-execute CGC syscall
+                        reg_vals = dict(block_details["registers"])
+                        curr_regs = self.state.regs
+                        # If any regs are not present in the block details for re-execute, they are probably symbolic
+                        # and so were not saved in native interface. Use current register values in those cases: they
+                        # should have correct values right now.
+                        if block_details["block_addr"] == self.state.unicorn.cgc_receive_addr:
+                            # rx_bytes argument is set to 0 since we care about updating symbolic values only
+                            syscall_args = [
+                                reg_vals.get("ebx", curr_regs.ebx),
+                                reg_vals.get("ecx", curr_regs.ecx),
+                                reg_vals.get("edx", curr_regs.edx),
+                                0,
+                            ]
+                            syscall_simproc = self.state.project.simos.syscall_from_number(3, abi=None)
+                            syscall_simproc.arch = self.state.arch
+                            syscall_simproc.project = self.state.project
+                            syscall_simproc.state = self.state
+                            syscall_simproc.cc = self.state.project.simos.syscall_cc(self.state)
+                            ret_val = getattr(syscall_simproc, syscall_simproc.run_func)(*syscall_args)
+                            self.state.registers.store("eax", ret_val, inspect=False, disable_actions=True)
+                        elif block_details["block_addr"] == self.state.unicorn.cgc_random_addr:
+                            syscall_simproc = self.state.project.simos.syscall_from_number(7, abi=None)
+                            # rnd_bytes argument is set to 0 since we care about updating symbolic values only
+                            syscall_args = [reg_vals.get("ebx", curr_regs.ebx), reg_vals.get("ecx", curr_regs.ecx), 0]
+                            if o.UNICORN_HANDLE_CGC_RANDOM_SYSCALL in self.state.options:
+                                # Update concrete value before invoking syscall
+                                concrete_data = b""
+                                curr_size = 0
+                                max_size = self.state.solver.eval(syscall_args[1])
+                                while curr_size != max_size:
+                                    next_entry = syscall_data["random"].pop(0)
+                                    curr_size = curr_size + next_entry[1]
+                                    endianness = "little" if self.state.arch.memory_endness == "Iend_LE" else "big"
+                                    concrete_data = concrete_data + next_entry[0].to_bytes(next_entry[1], endianness)
+                            else:
+                                concrete_data = None
+
+                            syscall_simproc.arch = self.state.arch
+                            syscall_simproc.project = self.state.project
+                            syscall_simproc.state = self.state
+                            syscall_simproc.cc = self.state.project.simos.syscall_cc(self.state)
+                            ret_val = getattr(syscall_simproc, syscall_simproc.run_func)(*syscall_args, concrete_data)
+                            self.state.registers.store("eax", ret_val, inspect=False, disable_actions=True)
+                    else:
+                        if block_details["has_symbolic_exit"]:
+                            curr_succs_count = len(self.successors.successors)
+                            if not recent_bbl_addrs:
+                                recent_bbl_addrs = self.state.unicorn.get_recent_bbl_addrs()
+
+                            if not stop_details:
+                                stop_details = self.state.unicorn.get_stop_details()
+
+                        self._execute_block_instrs_in_vex(block_details)
+                        if block_details["has_symbolic_exit"]:
+                            curr_succs = self.successors.successors
+                            if len(curr_succs) == curr_succs_count + 1:
+                                # There is only one newly added satisfiable successor state and so that is the state
+                                # that follows path being traced
+                                self.state = curr_succs[curr_succs_count]
+                                self.successors.flat_successors.remove(self.state)
+                                self.successors.all_successors.remove(self.state)
+                                self.successors.successors.remove(self.state)
+                            else:
+                                # There are multiple satisfiable states. Use the state's record of basic blocks
+                                # executed and block where native interface stopped to determine which state followed
+                                # the path traced till now
+
+                                next_block_on_path = None
+                                if block_details["block_hist_ind"] + 1 < len(recent_bbl_addrs):
+                                    next_block_on_path = recent_bbl_addrs[block_details["block_hist_ind"] + 1]
+                                else:
+                                    next_block_on_path = stop_details.block_addr
+
+                                for succ in curr_succs[curr_succs_count:]:
+                                    if succ.addr == next_block_on_path:
+                                        self.state = succ
+                                        self.successors.flat_successors.remove(succ)
+                                        self.successors.successors.remove(succ)
+                                        break
+                                else:
+                                    raise Exception(
+                                        "Multiple valid successor states found but none followed the trace!"
+                                    )
+                except SimValueError as e:
+                    l.error(e)
+        finally:
+            del self._instr_mem_write_addrs
+
+    def _load_live_block_bytes(self, mem_addr: int, block_size: int) -> bytes:
+        if block_size <= 0:
+            return b""
+        uc_plug = self._active_uc_plugin
+        if uc_plug is not None and uc_plug._uc_state is not None and _uc_module is not None:
             try:
-                if self.state.os_name == "CGC" and block_details["block_addr"] in {
-                    self.state.unicorn.cgc_random_addr,
-                    self.state.unicorn.cgc_receive_addr,
-                }:
-                    # Re-execute CGC syscall
-                    reg_vals = dict(block_details["registers"])
-                    curr_regs = self.state.regs
-                    # If any regs are not present in the block details for re-execute, they are probably symbolic and so
-                    # were not saved in native interface. Use current register values in those cases: they should have
-                    # correct values right now.
-                    if block_details["block_addr"] == self.state.unicorn.cgc_receive_addr:
-                        # rx_bytes argument is set to 0 since we care about updating symbolic values only
-                        syscall_args = [
-                            reg_vals.get("ebx", curr_regs.ebx),
-                            reg_vals.get("ecx", curr_regs.ecx),
-                            reg_vals.get("edx", curr_regs.edx),
-                            0,
-                        ]
-                        syscall_simproc = self.state.project.simos.syscall_from_number(3, abi=None)
-                        syscall_simproc.arch = self.state.arch
-                        syscall_simproc.project = self.state.project
-                        syscall_simproc.state = self.state
-                        syscall_simproc.cc = self.state.project.simos.syscall_cc(self.state)
-                        ret_val = getattr(syscall_simproc, syscall_simproc.run_func)(*syscall_args)
-                        self.state.registers.store("eax", ret_val, inspect=False, disable_actions=True)
-                    elif block_details["block_addr"] == self.state.unicorn.cgc_random_addr:
-                        syscall_simproc = self.state.project.simos.syscall_from_number(7, abi=None)
-                        # rnd_bytes argument is set to 0 since we care about updating symbolic values only
-                        syscall_args = [reg_vals.get("ebx", curr_regs.ebx), reg_vals.get("ecx", curr_regs.ecx), 0]
-                        if o.UNICORN_HANDLE_CGC_RANDOM_SYSCALL in self.state.options:
-                            # Update concrete value before invoking syscall
-                            concrete_data = b""
-                            curr_size = 0
-                            max_size = self.state.solver.eval(syscall_args[1])
-                            while curr_size != max_size:
-                                next_entry = syscall_data["random"].pop(0)
-                                curr_size = curr_size + next_entry[1]
-                                endianness = "little" if self.state.arch.memory_endness == "Iend_LE" else "big"
-                                concrete_data = concrete_data + next_entry[0].to_bytes(next_entry[1], endianness)
-                        else:
-                            concrete_data = None
-
-                        syscall_simproc.arch = self.state.arch
-                        syscall_simproc.project = self.state.project
-                        syscall_simproc.state = self.state
-                        syscall_simproc.cc = self.state.project.simos.syscall_cc(self.state)
-                        ret_val = getattr(syscall_simproc, syscall_simproc.run_func)(*syscall_args, concrete_data)
-                        self.state.registers.store("eax", ret_val, inspect=False, disable_actions=True)
-                else:
-                    if block_details["has_symbolic_exit"]:
-                        curr_succs_count = len(self.successors.successors)
-                        if not recent_bbl_addrs:
-                            recent_bbl_addrs = self.state.unicorn.get_recent_bbl_addrs()
-
-                        if not stop_details:
-                            stop_details = self.state.unicorn.get_stop_details()
-
-                    self._execute_block_instrs_in_vex(block_details)
-                    if block_details["has_symbolic_exit"]:
-                        curr_succs = self.successors.successors
-                        if len(curr_succs) == curr_succs_count + 1:
-                            # There is only one newly added satisfiable successor state and so that is the state that
-                            # follows path being traced
-                            self.state = curr_succs[curr_succs_count]
-                            self.successors.flat_successors.remove(self.state)
-                            self.successors.all_successors.remove(self.state)
-                            self.successors.successors.remove(self.state)
-                        else:
-                            # There are multiple satisfiable states. Use the state's record of basic blocks executed
-                            # and block where native interface stopped to determine which state followed the path traced
-                            # till now
-
-                            next_block_on_path = None
-                            if block_details["block_hist_ind"] + 1 < len(recent_bbl_addrs):
-                                next_block_on_path = recent_bbl_addrs[block_details["block_hist_ind"] + 1]
-                            else:
-                                next_block_on_path = stop_details.block_addr
-
-                            for succ in curr_succs[curr_succs_count:]:
-                                if succ.addr == next_block_on_path:
-                                    self.state = succ
-                                    self.successors.flat_successors.remove(succ)
-                                    self.successors.successors.remove(succ)
-                                    break
-                            else:
-                                raise Exception("Multiple valid successor states found but none followed the trace!")
-            except SimValueError as e:
-                l.error(e)
-
-        del self._instr_mem_write_addrs
+                raw = bytes(uc_plug.uc.mem_read(mem_addr, block_size))
+                if len(raw) == block_size:
+                    return raw
+            except _uc_module.UcError:
+                pass
+        if self.state is not None:
+            try:
+                bv = self.state.memory.load(mem_addr, block_size, inspect=False, disable_actions=True)
+                if not bv.symbolic:
+                    return self.state.solver.eval(bv, cast_to=bytes)
+                prefix = bytearray()
+                for i in range(block_size):
+                    b1 = self.state.memory.load(mem_addr + i, 1, inspect=False, disable_actions=True)
+                    if b1.symbolic:
+                        break
+                    prefix.append(self.state.solver.eval(b1))
+                if prefix:
+                    return bytes(prefix)
+            except SimMemoryError:
+                pass
+        if self.project is not None and self.project.loader is not None:
+            try:
+                return bytes(self.project.loader.memory.load(mem_addr, block_size))
+            except KeyError:
+                return b""
+        return b""
 
     def _get_vex_block_details(self, block_addr, block_size):
-        # Mostly based on the lifting code in HeavyVEXMixin
-        # pylint:disable=no-member
-        irsb = self.project.factory.block(addr=block_addr, backup_state=self.state, size=block_size).vex
+        arch = self.state.arch if self.state is not None else self.project.arch
+        thumb = 1 if isinstance(arch, archinfo.ArchARM) and (block_addr & 1) == 1 else 0
+        mem_addr = (block_addr & ~1) if thumb else block_addr
+        insn_bytes = self._load_live_block_bytes(mem_addr, block_size)
+        state_globals: Any = self.state.globals if self.state is not None else None
+        cr0 = state_globals.get("x86_cr0") if state_globals is not None else None
+        cache_key = (block_addr, block_size, insn_bytes, cr0)
+        cached = self._block_details_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if not insn_bytes and block_size > 0:
+            raise SimEngineError(f"No bytes in memory for block starting at {block_addr:#x}.")
+
+        if thumb:
+            lift_data = b"\x00" * 8 + insn_bytes
+            bytes_offset = 9
+        else:
+            lift_data = insn_bytes
+            bytes_offset = 0
+
+        # sim_unicorn.cpp (State::lift_block) always lifts with opt_level=1,
+        # strict_block_end=True, and cross_insn_opt=True, even when
+        # project.selfmodifying_code is True or OPTIMIZE_IR is absent from state.options.
+        try:
+            irsb = pyvex.lift(
+                lift_data,
+                mem_addr + thumb,
+                arch,
+                max_bytes=len(insn_bytes),
+                max_inst=99,
+                bytes_offset=bytes_offset,
+                opt_level=1,
+                strict_block_end=True,
+                cross_insn_opt=True,
+                vex_archinfo=(
+                    {**arch.vex_archinfo, "x86_cr0": cr0} if cr0 is not None and arch.vex_archinfo is not None else None
+                ),
+            )
+        except pyvex.PyVEXError as e:
+            raise SimIRSBNoDecodeError(f"IR decoding error at {block_addr:#x}.") from e
+
         if irsb.size == 0:
             if irsb.jumpkind == "Ijk_NoDecode":
-                if not self.state.project.is_hooked(irsb.addr):
+                if self.state is None or not self.state.project.is_hooked(irsb.addr):
                     raise SimIRSBNoDecodeError(
                         f"IR decoding error at 0x{irsb.addr:02x}. You can hook this instruction"
                         " with a python replacement using project.hook"
@@ -288,6 +379,7 @@ class SimEngineUnicorn(SuccessorsEngine):
 
             raise SimIRSBError(f"Empty IRSB found at 0x{irsb.addr:02x}.")
 
+        self._block_details_cache[cache_key] = irsb
         return irsb
 
     def _set_correct_mem_read_addr(self, state):
@@ -429,6 +521,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             # fail out, force fallback to next engine
             return super().process_successors(successors, **kwargs)
 
+        self._active_uc_plugin = state.unicorn
         try:
             state.unicorn.set_stops(extra_stop_points)
             if last_block_details is not None:
@@ -442,6 +535,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             self._execute_symbolic_instrs(syscall_data=syscall_data)
             state.unicorn.finish(self.state)
         finally:
+            self._active_uc_plugin = None
             state.unicorn.destroy(self.state)
 
         state = self.state
