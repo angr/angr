@@ -123,6 +123,28 @@ fn phi_collapses_to_const(
     Ok(true)
 }
 
+/// The order of a block's statements once the statements at `moved`, phis that collapsed to a constant, go to the end
+/// of the block's head, as `angr.utils.ssa.place_after_phis` does. The head is the block's phis and labels before its
+/// first statement that is neither: every phi comes before every statement that is neither a label nor a phi, and
+/// the assignment that stands for a phi must follow the labels, which in SSA form come after the phis, so that a jump
+/// to a label runs it. `kinds[i]` is `(is_label_or_noop, is_phi)` of statement `i`: a NoOp is the placeholder
+/// dead-assignment removal leaves until it rebuilds the graph, and counts as part of the head like a label. Only
+/// statements inside the head move.
+fn order_after_phis(kinds: &[(bool, bool)], moved: &[usize]) -> Vec<usize> {
+    let n = kinds.len();
+    let is_moved = |i: usize| moved.contains(&i);
+    let head_end = (0..n)
+        .find(|&i| !is_moved(i) && !kinds[i].0 && !kinds[i].1)
+        .unwrap_or(n);
+    let mut moving: Vec<usize> = moved.iter().copied().filter(|&i| i < head_end).collect();
+    moving.sort_unstable();
+    moving.dedup();
+    let mut order: Vec<usize> = (0..head_end).filter(|&i| !is_moved(i)).collect();
+    order.extend(moving);
+    order.extend(head_end..n);
+    order
+}
+
 fn assignment(stmt: &AilStatement, dst: &Arc<AilExpression>, src: AilExpression) -> Statement {
     Statement::wrap(AilStatement {
         header: StmtHeader::new(stmt.header.idx, stmt.header.tags.clone()),
@@ -253,6 +275,8 @@ fn run<'py>(
     }
 
     let mut replaced = false;
+    // the statements of phis that collapsed to a constant
+    let mut collapsed: Vec<usize> = Vec::new();
     let mut sizes: HashMap<usize, i64> = HashMap::new();
     // the statements that have rejected a replacement
     let mut saturated: HashSet<usize> = HashSet::new();
@@ -370,6 +394,7 @@ fn run<'py>(
                     replaced = true;
                     let s = assignment(stmt, dst, new);
                     stmts[stmt_idx] = Current::Rebuilt(s);
+                    collapsed.push(stmt_idx);
                     break;
                 } else {
                     let (mut r, new_src) = src.replace_ail(old, &new);
@@ -427,11 +452,25 @@ fn run<'py>(
             [PyBool::new(py, false).to_owned().into_any(), block.clone()],
         )?);
     }
+    // a phi that collapsed to a constant goes behind the phis that are left and the labels
+    let kinds: Vec<(bool, bool)> = stmts
+        .iter()
+        .map(|s| {
+            let st = s.stmt();
+            (
+                matches!(st.inner, StmtInner::Label { .. } | StmtInner::NoOp),
+                st.is_phi_assignment(),
+            )
+        })
+        .collect();
+    let order = order_after_phis(&kinds, &collapsed);
+    let mut slots: Vec<Option<Current<'py>>> = stmts.into_iter().map(Some).collect();
     let new_statements = PyList::empty(py);
-    for s in stmts {
-        match s {
-            Current::Original(obj, _) => new_statements.append(obj)?,
-            Current::Rebuilt(s) => new_statements.append(Bound::new(py, s)?)?,
+    for i in order {
+        match slots[i].take() {
+            Some(Current::Original(obj, _)) => new_statements.append(obj)?,
+            Some(Current::Rebuilt(s)) => new_statements.append(Bound::new(py, s)?)?,
+            None => return Err(Stop::Unsupported("a statement is placed twice")),
         }
     }
     let new_block = block.call_method0(intern!(py, "copy"))?;
@@ -513,6 +552,45 @@ mod tests {
             &ConstValue::Float(f64::NAN),
             &ConstValue::Float(f64::NAN)
         ));
+    }
+
+    #[test]
+    fn a_collapsed_phi_goes_behind_the_remaining_phis() {
+        const LABEL: (bool, bool) = (true, false);
+        const PHI: (bool, bool) = (false, true);
+        const OTHER: (bool, bool) = (false, false);
+        // label, phi, collapsed phi, phi, other: the collapsed phi follows the last phi
+        assert_eq!(
+            order_after_phis(&[LABEL, PHI, OTHER, PHI, OTHER], &[2]),
+            vec![0, 1, 3, 2, 4]
+        );
+        // a collapsed phi that already follows every phi stays where it is
+        assert_eq!(
+            order_after_phis(&[LABEL, PHI, OTHER, OTHER], &[2]),
+            vec![0, 1, 2, 3]
+        );
+        // nothing collapsed
+        assert_eq!(order_after_phis(&[PHI, OTHER], &[]), vec![0, 1]);
+        // a statement behind the head of the block never moves
+        assert_eq!(
+            order_after_phis(&[PHI, OTHER, OTHER, PHI], &[2]),
+            vec![0, 1, 2, 3]
+        );
+        // two collapsed phis keep their order behind the last phi
+        assert_eq!(
+            order_after_phis(&[OTHER, OTHER, PHI, OTHER], &[0, 1]),
+            vec![2, 0, 1, 3]
+        );
+        // in SSA form the label follows the phis; a collapsed phi goes behind the label too
+        assert_eq!(
+            order_after_phis(&[OTHER, PHI, LABEL, OTHER], &[0]),
+            vec![1, 2, 0, 3]
+        );
+        // with no phi left, a collapsed phi ahead of the label still goes behind it
+        assert_eq!(
+            order_after_phis(&[OTHER, LABEL, OTHER], &[0]),
+            vec![1, 0, 2]
+        );
     }
 
     #[test]
