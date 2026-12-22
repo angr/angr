@@ -2121,6 +2121,9 @@ impl Sweep {
             }
 
             let zeros_length = self.scan_for_repeating_bytes(bytes, start_addr, Some(0x00), 2)?;
+            // Zero padding fills whole instruction words, so we leave a partly-zero word to the decoder
+            let zeros_length = zeros_length
+                - zeros_length.min((start_addr + zeros_length) % self.instruction_alignment.max(1));
             if zeros_length > 0 {
                 matched_something = true;
                 seg_list.occupy(start_addr, zeros_length, Some(SORT_ALIGNMENT.to_owned()));
