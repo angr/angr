@@ -1,8 +1,17 @@
 from __future__ import annotations
 
-from angr.ailment.expression import ITE, BinaryOp
+from angr.ailment.expression import ITE, BinaryOp, BinaryOpKind
 
 from .base import PeepholeOptimizationExprBase
+
+_SWAPPED = {
+    BinaryOpKind.CmpEQ: BinaryOpKind.CmpEQ,
+    BinaryOpKind.CmpNE: BinaryOpKind.CmpNE,
+    BinaryOpKind.CmpLT: BinaryOpKind.CmpGT,
+    BinaryOpKind.CmpLE: BinaryOpKind.CmpGE,
+    BinaryOpKind.CmpGT: BinaryOpKind.CmpLT,
+    BinaryOpKind.CmpGE: BinaryOpKind.CmpLE,
+}
 
 
 class RemoveRedundantITEBranches(PeepholeOptimizationExprBase):
@@ -11,23 +20,26 @@ class RemoveRedundantITEBranches(PeepholeOptimizationExprBase):
     NAME = "Remove redundant ITE branches"
     expr_classes = (ITE,)
 
+    @staticmethod
+    def _is_negation(cond0: BinaryOp, cond1: BinaryOp) -> bool:
+        negated = BinaryOp.COMPARISON_NEGATION.get(cond0.op)
+        # a signed comparison is not negated by an unsigned one
+        if negated is None or cond1.signed != cond0.signed:
+            return False
+        lhs, rhs = cond0.operands
+        if cond1.op == negated and lhs.likes(cond1.operands[0]) and rhs.likes(cond1.operands[1]):
+            return True
+        # `0 <= a` is the negation of `a < 0`
+        return cond1.op == _SWAPPED.get(negated) and lhs.likes(cond1.operands[1]) and rhs.likes(cond1.operands[0])
+
     def optimize(self, expr: ITE, **kwargs):
         # ITE(cond, a, ITE(!cond, b, c)) ==> ITE(cond, a, b)
         if (
             isinstance(expr.iffalse, ITE)
-            # cascading ITEs
             and isinstance(expr.cond, BinaryOp)
-            # are they negating each other?
             and isinstance(expr.iffalse.cond, BinaryOp)
-            and expr.cond.op in BinaryOp.COMPARISON_NEGATION
-            and expr.iffalse.cond.op == BinaryOp.COMPARISON_NEGATION[expr.cond.op]
-            # a signed comparison is not negated by an unsigned one
-            and expr.iffalse.cond.signed == expr.cond.signed
+            and self._is_negation(expr.cond, expr.iffalse.cond)
         ):
-            cond0_operands = expr.cond.operands
-            cond1_operands = expr.iffalse.cond.operands
-            if cond0_operands[0].likes(cond1_operands[0]) and cond0_operands[1].likes(cond1_operands[1]):
-                # YES...
-                return ITE(expr.idx, expr.cond, expr.iftrue, expr.iffalse.iftrue, **expr.tags)
+            return ITE(expr.idx, expr.cond, expr.iftrue, expr.iffalse.iftrue, **expr.tags)
 
         return None

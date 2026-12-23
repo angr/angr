@@ -1603,6 +1603,18 @@ class TestRemoveRedundantITEBranches(unittest.TestCase):
             result = opt.optimize(self._nested_ite(signed, signed))
             assert isinstance(result, ITE) and not isinstance(result.iffalse, ITE)
 
+    def test_swapped_operands_are_collapsed(self):
+        # 0 <= a ? x : (a < 0 ? y : z)
+        a, zero = Register(None, 0, 32), Const(None, 0, 32)
+        x, y, z = (Const(None, v, 32) for v in (1, 2, 3))
+        opt = RemoveRedundantITEBranches(None, None, Manager())
+        for inner_op, collapsed in ((BinaryOpKind.CmpLT, True), (BinaryOpKind.CmpLE, False)):
+            outer = BinaryOp(None, BinaryOpKind.CmpLE, [zero, a], True, bits=1)
+            inner = BinaryOp(None, inner_op, [a, zero], True, bits=1)
+            result = opt.optimize(ITE(None, outer, x, ITE(None, inner, y, z)))
+            assert (result is not None) is collapsed
+            assert result is None or (isinstance(result, ITE) and result.iffalse.likes(y))
+
     def test_mixed_signedness_is_left_alone(self):
         opt = RemoveRedundantITEBranches(None, None, Manager())
         assert opt.optimize(self._nested_ite(True, False)) is None
