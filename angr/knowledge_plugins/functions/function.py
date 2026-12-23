@@ -53,7 +53,7 @@ from angr.serializable import Serializable
 from angr.sim_type import SimTypeFunction, cpp_decl_specifies_arguments_only, parse_defns
 from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
-from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
 
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
@@ -2572,7 +2572,13 @@ class Function(Serializable):
             block = project.factory.block(addr, size=size)
             return block_branch_ins_addr(block.instruction_addrs, block.addr, block.size, project.arch)
 
-        self._graph.normalize(is_arm_arch(project.arch), branch_ins_addr)
+        def is_delay_slot(addr: int, size: int, ins_addr: int) -> bool:
+            block = project.factory.block(addr, size=size)
+            return block.instruction_addrs[-1] == ins_addr and block_ends_with_branch(block.vex)
+
+        self._graph.normalize(
+            is_arm_arch(project.arch), branch_ins_addr, is_delay_slot if project.arch.branch_delay_slot else None
+        )
 
         # Clear the cache
         self.clear_cache()

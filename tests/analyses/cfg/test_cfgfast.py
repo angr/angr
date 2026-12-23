@@ -329,6 +329,27 @@ class TestCfgfast(unittest.TestCase):
         assert node is not None
         assert [n.addr for n in node.successors] == [0x4B27D8]
 
+    def test_mips_jump_into_delay_slot(self):
+        proj = angr.Project(os.path.join(test_location, "mips", "jump_into_delay_slot"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        # The `beqz` at 0x20170 is in one block with its delay slot at 0x20174, which is the target of the jump at 0x20188
+        graph = cfg.kb.functions["conditional_branch"].graph
+        assert {(src.addr, dst.addr) for src, dst in graph.edges()} == {
+            (0x2016C, 0x20178),
+            (0x2016C, 0x20184),
+            (0x20174, 0x20178),
+            (0x20184, 0x20174),
+        }
+
+        # The `jr` at 0x201a4 and its delay slot at 0x201a8 are both jump targets
+        func = cfg.kb.functions["shared_return"]
+        expected = {0x20190: 8, 0x20198: 8, 0x201A0: 4, 0x201A4: 8, 0x201A8: 4}
+        assert {block.addr: block.size for block in func.graph} == expected
+        for block_addr, size in expected.items():
+            node = cfg.model.get_any_node(block_addr)
+            assert node is not None and node.size == size
+
     def test_mips_branch_address_of_edges(self):
         # The exit statement of `bnez` at 0x43aef4 is in its delay slot, and the exit statement of `beql` at 0x43af00 is
         # before its delay slot
