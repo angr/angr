@@ -35,7 +35,7 @@ from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, Extract, Insert, VirtualVariable
 from angr.ailment.statement import Assignment, Statement
 from angr.utils.ail import has_call
-from angr.utils.ssa import get_dirty_exprs, get_vvar_uselocs
+from angr.utils.ssa import get_dirty_exprs, get_vvar_uselocs, has_load_expr
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -81,6 +81,10 @@ class InsertExtractReverter(OptimizationPass):
                     # Effect-free assignments, e.g., of the next half to a register, may separate the two Inserts
                     while i > 0 and self._is_transparent(new_stmts[i]):
                         i -= 1
+                    if has_load_expr(new_stmts[i]) and any(self._is_stack_def(s) for s in new_stmts[i + 1 : j]):
+                        # The load may read the slot of a stack variable that is assigned between the two Inserts
+                        j += 1
+                        continue
                 result = self._try_collapse(
                     new_stmts[i], new_stmts[j], vvar_defs, use_counts, orphan_candidates, concat_whole
                 )
@@ -111,6 +115,10 @@ class InsertExtractReverter(OptimizationPass):
     @staticmethod
     def _is_insert_assignment(stmt: Statement) -> bool:
         return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and isinstance(stmt.src, Insert)
+
+    @staticmethod
+    def _is_stack_def(stmt: Statement) -> bool:
+        return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.was_stack
 
     @staticmethod
     def _is_transparent(stmt: Statement) -> bool:
