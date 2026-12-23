@@ -80,6 +80,41 @@ class TestMIPSBranchLikely(unittest.TestCase):
         assert isinstance(jump, Jump) and isinstance(jump.target, Const) and jump.target.value == 0x41DD54
         assert [succ.addr for succ in graph.successors(delay_slot)] == [0x41DD54]
 
+    def _decompile(self, binary: tuple[str, str], func_addr: int) -> str:
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(test_location, *binary),
+            func_addr,
+            project_kwargs={"auto_load_libs": False},
+            expand_call_tree=False,
+            run_ccc=False,
+        )
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[func_addr], cfg=cfg)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        return dec.codegen.text
+
+    def test_loop_of_one_block_stores_in_the_delay_slot(self):
+        # 0x406020: daddiu $v0, $v0, 8
+        # 0x406024: bnel $v0, $v1, 0x406020
+        # 0x406028: sd $zero, ($v0)
+        text = self._decompile(("mips64", "ld.so.1"), 0x405FD0)
+        # The store is the last statement of the loop, and the loop only ends at the comparison
+        assert re.search(r"while \(1\)\s*\{\s*(\w+) \+= 1;\s*if \(\1 == &\w+\)\s*break;\s*\*\1 = 0;\s*\}", text)
+
+    def test_loop_of_one_block_updates_a_register_in_the_delay_slot(self):
+        # __strtok_r_1c skips the delimiters at the start of the string:
+        # 0x4b32a8: lb $v1, ($v0)
+        # 0x4b32ac: beql $v1, $a0, 0x4b32a8
+        # 0x4b32b0: daddiu $v0, $v0, 1
+        text = self._decompile(("mips64", "libc.so.6"), 0x4B3288)
+        assert re.search(r"while \(1\)\s*\{\s*(\w+) = \*(\w+);\s*if \(\1 != \w+\)\s*break;\s*\2 \+= 1;\s*\}", text)
+
+    def test_atomic_loop_with_an_empty_delay_slot(self):
+        # The loop at 0x4edcb4 stores with `sc` and ends with a `beql` and `move $at, $at`
+        text = self._decompile(("mips", "libc.so.6"), 0x4EDC9C)
+        assert "atomic_exchange(" in text
+        assert "__store_exclusive" not in text
+
 
 if __name__ == "__main__":
     unittest.main()

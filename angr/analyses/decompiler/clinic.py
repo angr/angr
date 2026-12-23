@@ -4966,6 +4966,28 @@ class Clinic(Analysis, Serializable):
 
         return ail_graph
 
+    @staticmethod
+    def _only_restores_registers(statements: list[ailment.Stmt.Statement]) -> bool:
+        """
+        Test if statements before SSA have no effect, because they only write registers back to themselves.
+
+        :param statements:  The statements to test.
+        :return:            True if the statements only read registers and write the same values back. False otherwise.
+        """
+        tmp_registers: dict[int, ailment.Expr.Register] = {}
+        for stmt in statements:
+            if not isinstance(stmt, ailment.Stmt.Assignment):
+                return False
+            if isinstance(stmt.dst, ailment.Expr.Tmp) and isinstance(stmt.src, ailment.Expr.Register):
+                tmp_registers[stmt.dst.tmp_idx] = stmt.src
+                continue
+            if not (isinstance(stmt.dst, ailment.Expr.Register) and isinstance(stmt.src, ailment.Expr.Tmp)):
+                return False
+            register = tmp_registers.get(stmt.src.tmp_idx)
+            if register is None or not register.likes(stmt.dst):
+                return False
+        return True
+
     def _split_branch_likely_delay_slots(
         self, ail_graph: networkx.DiGraph[ailment.Block]
     ) -> networkx.DiGraph[ailment.Block]:
@@ -5018,14 +5040,15 @@ class Clinic(Analysis, Serializable):
                 cond_stmt.false_target, ailment.Expr.Const
             ):
                 continue
-            if ail_graph.has_edge(block, block):
-                # a branch-likely to the start of its own block makes a single-block loop that leaves at the conditional
-                # jump and runs the delay slot as the rest of its body. this is the shape of a lifted rep stosX, which
-                # SSA and structuring already handle as a head-controlled loop
-                continue
             branch_target = cond_stmt.false_target.value_int, cond_stmt.false_target_idx
             if not any((succ.addr, succ.idx) == branch_target for succ in ail_graph.succ[block]):
                 # the branch leaves the function
+                continue
+            if self._only_restores_registers(block.statements[cond_stmt_idx + 1 :]):
+                # We remove a delay slot that does nothing instead of splitting the block, because
+                # ExclusiveAccessLoopSimplifier only finds loops of one block. For example, the loop at 0x4198f8 in
+                # mips/libc.so.6 ends with a `beql` and `move $at, $at`.
+                block.statements = block.statements[: cond_stmt_idx + 1]
                 continue
             if tail_addr in block_addrs:
                 l.warning("Cannot split the branch-likely block at %#x: %#x is taken.", block.addr, tail_addr)
@@ -5101,9 +5124,14 @@ class Clinic(Analysis, Serializable):
             in_edges = list(ail_graph.in_edges(block, data=True))
             out_edges = list(ail_graph.out_edges(block, data=True))
             ail_graph.remove_node(block)
+            # A branch-likely instruction can jump to the start of its own block. Then the tail jumps back to the head. For
+            # example, the block at 0x406020 in mips64/ld.so.1 is a loop that clears an array in its delay slot.
             for pred, _, data in in_edges:
-                ail_graph.add_edge(pred, head, **data)
+                if pred is not block:
+                    ail_graph.add_edge(pred, head, **data)
             for _, succ, data in out_edges:
+                if succ is block:
+                    succ = head
                 if (succ.addr, succ.idx) == branch_target:
                     ail_graph.add_edge(head, tail, **data)
                     ail_graph.add_edge(tail, succ, **data)
