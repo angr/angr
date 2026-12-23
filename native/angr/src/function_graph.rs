@@ -984,6 +984,7 @@ impl FunctionGraph {
         self.call_sites.iter().position(|c| c.0 == addr)
     }
 
+    #[cfg(test)]
     fn to_payload(&self) -> Payload {
         self.to_payload_with_discs().0
     }

@@ -216,7 +216,6 @@ class Block(Serializable):
         size=None,
         max_size=None,
         byte_string=None,
-        vex=None,
         thumb=False,
         backup_state=None,
         extra_stop_points=None,
@@ -230,6 +229,7 @@ class Block(Serializable):
         const_prop=False,
         initial_regs=None,
         skip_stmts=False,
+        vex=None,
     ):
         if arch is not None:
             self.arch = arch
@@ -283,10 +283,15 @@ class Block(Serializable):
         self._bytes = byte_string
         self.size = size
 
-        if size is None:
-            if vex is not None:
+        if vex is not None:
+            if size is None:
                 size = vex.size
-            elif byte_string is not None:
+                self.size = size
+            if not skip_stmts:
+                self._parse_vex_info(vex)
+
+        if size is None:
+            if byte_string is not None:
                 size = len(byte_string)
                 self.size = size
             else:

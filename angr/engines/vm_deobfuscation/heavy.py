@@ -173,11 +173,12 @@ class VMHeavyMixin(HeavyVEXMixin):
         if irsb.jumpkind != "Ijk_NoDecode":
             return irsb
         # the temporary patches are not writes of the program, so we hide them from the self-modifying code check
-        dirty_addrs = set(self.state.scratch.dirty_addrs)
+        scratch = self.state.scratch
+        dirty_addrs, dirty_last_byte = scratch.dirty_addrs.copy(), scratch._dirty_last_byte
 
         def _restore_dirty_addrs():
-            self.state.scratch.dirty_addrs.clear()
-            self.state.scratch.dirty_addrs.update(dirty_addrs)
+            scratch.dirty_addrs = dirty_addrs
+            scratch._dirty_last_byte = dirty_last_byte
 
         def _relift():
             new_irsb = self.lift_vex(

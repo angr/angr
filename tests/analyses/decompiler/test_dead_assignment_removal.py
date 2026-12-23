@@ -97,6 +97,9 @@ def _find_dead_statements(
     simplifier._propagator_dead_vvar_ids = set()
     simplifier._remove_dead_memdefs = remove_dead_memdefs
     simplifier._stackarg_offset_manager = None
+    simplifier._avoid_vvar_ids = set()
+    simplifier._options = SimplificationOptions()
+    simplifier._frame_read_vvar_ids = frozenset()
 
     to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_statements(model, blocks, retpoints or set())
     expected = simplifier._find_dead_statements_py(model, blocks, retpoints or set())

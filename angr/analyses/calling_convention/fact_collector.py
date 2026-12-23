@@ -275,9 +275,12 @@ def _foreign_nodes(func: Function) -> dict[int, tuple[bool, int]]:
 
     :return: A dict of node IDs -> (is a CFGNode, size).
     """
+    node_objs = func._node_objs
+    if node_objs is None:
+        return {}
     return {
         idx: (isinstance(obj, CFGNode), obj.size or 0)
-        for idx, obj in func._node_objs.items()
+        for idx, obj in node_objs.items()
         if not isinstance(obj, CodeNode)
     }
 
@@ -441,8 +444,9 @@ class FactCollector(Analysis):
         sp_offset = self.project.arch.sp_offset
         pops = set()
         skip = []
+        node_objs = func._node_objs or {}
         for idx in func._graph.endpoints(EndpointKind.RETURN):
-            endpoint = func._node_objs.get(idx)
+            endpoint = node_objs.get(idx)
             irsb = getattr(endpoint, "irsb", None) if isinstance(endpoint, CFGNode) else None
             if irsb is None or endpoint.size == 0:
                 continue

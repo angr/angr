@@ -493,7 +493,7 @@ class _FrameValues:
 
     def value(self, expr, key) -> Val | None:
         """Return the frame dependence of `expr` evaluated in block `key`, or None if `expr` has none."""
-        kind = expr.pykind
+        kind = expr.kind
         if kind == _CONST_KIND:
             return None
         if kind == _VVAR_KIND:
@@ -505,7 +505,7 @@ class _FrameValues:
             return self._memo[memo_key]
         except KeyError:
             pass
-        handler = _HANDLERS.get(expr.pykind)
+        handler = _HANDLERS.get(kind)
         v = self._opaque(expr, key) if handler is None else handler(self, expr, key)
         self._memo[memo_key] = v
         return v
@@ -1314,8 +1314,8 @@ class _FrameValues:
             self._update(self.vvars, varid, v)
 
 
-_CONST_KIND = int(Const._kind)
-_VVAR_KIND = int(VirtualVariable._kind)
+_CONST_KIND = Const._kind
+_VVAR_KIND = VirtualVariable._kind
 
 # maps an expression kind to its handler
 _HANDLERS = {
@@ -1336,7 +1336,7 @@ _HANDLERS = {
         (VEXCCallExpression, _FrameValues._v_ccall),
     )
     # Call also matches macros, and we keep macros opaque
-    for kind in ((int(marker._kind),) if marker is Call else marker._match_kind_ints)
+    for kind in ((marker._kind,) if marker is Call else marker._match_kinds)
 }
 
 

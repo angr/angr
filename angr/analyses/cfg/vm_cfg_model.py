@@ -104,6 +104,42 @@ class VMCFGModel(CFGModel):
         return results
 
     #
+    # Edge queries. `CFGModel` asks SpillingCFG for the jumpkinds of edges, and a plain graph keeps them as edge data.
+    #
+
+    def get_predecessors_and_jumpkinds(self, node, excluding_fakeret=True):
+        return [
+            (pred, data["jumpkind"])
+            for pred, _, data in self.graph.in_edges([node], data=True)
+            if not excluding_fakeret or data["jumpkind"] != "Ijk_FakeRet"
+        ]
+
+    def get_successors_and_jumpkinds(self, node, excluding_fakeret=True):
+        return [
+            (succ, data["jumpkind"])
+            for _, succ, data in self.graph.out_edges([node], data=True)
+            if not excluding_fakeret or data["jumpkind"] != "Ijk_FakeRet"
+        ]
+
+    def get_predecessors(self, cfgnode, excluding_fakeret=True, jumpkind=None):
+        if not excluding_fakeret and jumpkind is None:
+            return list(self.graph.predecessors(cfgnode)) if cfgnode in self.graph else []
+        return [
+            pred
+            for pred, jk in self.get_predecessors_and_jumpkinds(cfgnode, excluding_fakeret=excluding_fakeret)
+            if jumpkind is None or jk == jumpkind
+        ]
+
+    def get_successors(self, node, excluding_fakeret=True, jumpkind=None):
+        if not excluding_fakeret and jumpkind is None:
+            return list(self.graph.successors(node)) if node in self.graph else []
+        return [
+            succ
+            for succ, jk in self.get_successors_and_jumpkinds(node, excluding_fakeret=excluding_fakeret)
+            if jumpkind is None or jk == jumpkind
+        ]
+
+    #
     # Pickling. `CFGModel.__getstate__` only walks its own `__slots__`, so we collect slots across the MRO.
     #
 

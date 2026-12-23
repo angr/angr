@@ -107,6 +107,58 @@ _l = logging.getLogger(__name__)
 _VERIFY_INCREMENTAL_RD = os.environ.get("VERIFY_INCREMENTAL_RD", "").lower() not in {"", "0", "no", "false"}
 
 
+def _strongly_connected_components(succs: dict[int, set[int]]):
+    """
+    Iterative Tarjan SCC over a plain adjacency map. Yields sets of node IDs, like
+    networkx.strongly_connected_components().
+    """
+    index_of: dict[int, int] = {}
+    lowlink: dict[int, int] = {}
+    on_stack: set[int] = set()
+    stack: list[int] = []
+    counter = 0
+
+    for root, root_succs in succs.items():
+        if root in index_of:
+            continue
+        work = [(root, iter(root_succs))]
+        index_of[root] = lowlink[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+
+        while work:
+            node, it = work[-1]
+            advanced = False
+            for succ in it:
+                if succ not in index_of:
+                    index_of[succ] = lowlink[succ] = counter
+                    counter += 1
+                    stack.append(succ)
+                    on_stack.add(succ)
+                    work.append((succ, iter(succs[succ])))
+                    advanced = True
+                    break
+                if succ in on_stack and index_of[succ] < lowlink[node]:
+                    lowlink[node] = index_of[succ]
+            if advanced:
+                continue
+
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                lowlink[parent] = min(lowlink[parent], lowlink[node])
+            if lowlink[node] == index_of[node]:
+                scc = set()
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    scc.add(member)
+                    if member == node:
+                        break
+                yield scc
+
+
 class HasVVarNotification(Exception):
     """
     Notifies the existence of a VirtualVariable.
@@ -707,6 +759,8 @@ class AILSimplifier(Analysis):
         self._arg_vvars = arg_vvars
         self._avoid_vvar_ids = avoid_vvar_ids if avoid_vvar_ids is not None else set()
         self._propagator_dead_vvar_ids: set[int] = set()
+        # per-block cache of dirty/ccall-defined vvar IDs, keyed by block key, validated by block identity
+        self._dirty_vvar_scan_cache: dict[tuple[int, int], tuple[Block, set[int]]] = {}
         # assignments with dead destinations that we reduce to the Reference that defines a stack variable
         self._dead_dst_carriers: dict[tuple[int, int | None, int], Expression] = {}
         # only set to True when any simplification pass has modified the graph or updated any blocks.
@@ -3319,22 +3373,9 @@ class AILSimplifier(Analysis):
 
         :return: Statements to remove per block, statements to keep per block, and the ids of all dead vvars.
         """
-        sites = rd.current_sites
-        manager = self._stackarg_offset_manager
-        if (manager is not None and manager.all_stackarg_vvars is None) or any(
-            not same_statements(new.statements, old.statements) for old, new in self.blocks.items()
-        ):
-            return self._find_dead_statements_py(rd, blocks, retpoints)
-        to_remove, to_keep, dead_vvar_ids = sites.dead_statements(
-            self._removed_vvar_ids,
-            self._propagator_dead_vvar_ids,
-            rd.func_args,
-            rd.implicit_uses,
-            retpoints,
-            manager.all_stackarg_vvars if manager is not None else None,
-            self._remove_dead_memdefs,
-        )
-        return defaultdict(set, to_remove), defaultdict(set, to_keep), dead_vvar_ids
+        # The Rust search, `rd.current_sites.dead_statements`, does not have the rules that `_find_dead_vvars` has for
+        # extra definitions, variadic calls, stack variables with taken addresses and VM contexts
+        return self._find_dead_statements_py(rd, blocks, retpoints)
 
     def _find_dead_statements_py(
         self, rd: SRDAModel, blocks: dict[Address, Block], retpoints: set[Address]
@@ -3641,6 +3682,31 @@ class AILSimplifier(Analysis):
             if stmt.tags.get("fp_exception_probe", False)
             or (stmt.src.tags.get("ins_addr"), stmt.src.tags.get("vex_stmt_idx")) not in finder.found
         }
+
+    @staticmethod
+    def _get_vvar_used_by(vvar_id: int, rd: SRDAModel, blocks_dict: dict[tuple[int, int], Block]) -> set[int | None]:
+        """
+        Get all atoms that use a specified virtual variable. The atoms are in the form of virtual variable ID or None
+        (indicating the virtual variable is used by another statement like Store).
+
+        :param vvar_id:     ID of the virtual variable.
+        :param rd:          The SRDA model.
+        :return:            The set of vvar use atoms.
+        """
+
+        used_by: set[int | None] = set()
+        for used_vvar, loc in rd.all_vvar_uses[vvar_id]:
+            if used_vvar is None:
+                # no explicit reference
+                used_by.add(None)
+            elif loc.block_addr is not None:
+                assert loc.stmt_idx is not None
+                stmt = blocks_dict[(loc.block_addr, loc.block_idx)].statements[loc.stmt_idx]
+                if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
+                    used_by.add(stmt.dst.varid)
+                else:
+                    used_by.add(None)
+        return used_by
 
     def _find_cyclic_dependent_phis_and_dirty_vvars(self, rd: SRDAModel, dead_vvar_ids: set[int]) -> set[int]:
         """
