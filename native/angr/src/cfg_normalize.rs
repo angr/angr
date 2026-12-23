@@ -197,6 +197,8 @@ struct Normalizer<'py> {
     graph: &'py CfgGraph,
     detach_cb: Bound<'py, PyAny>,
     is_arm: bool,
+    /// None when the architecture does not have delay slots
+    delay_slot_cb: Option<Bound<'py, PyAny>>,
     objs: Vec<Obj>,
     /// insertion numbers of the records of the first `seqs.len()` handles, ascending
     seqs: Vec<u32>,
@@ -338,6 +340,15 @@ impl<'py> Normalizer<'py> {
         list.iter().any(|&x| objs[x].key() == k)
     }
 
+    /// `CFGBase._ends_with_delay_slot`
+    fn ends_with_delay_slot(&self, h: usize) -> PyResult<bool> {
+        let Some(cb) = &self.delay_slot_cb else {
+            return Ok(false);
+        };
+        let obj = self.objs[h];
+        cb.call1((obj.addr, obj.size))?.extract()
+    }
+
     fn run(&mut self) -> PyResult<()> {
         // bucket the nodes by end address
         let briefs = self.graph.with_store(|st| st.node_briefs())?;
@@ -392,11 +403,20 @@ impl<'py> Normalizer<'py> {
                 let smallest = all[0];
                 let mut others: Vec<usize> = all[1..].to_vec();
                 if self.full(smallest).ins_len() > 0 {
-                    others.retain(|&n| {
-                        self.full(n)
-                            .ins_last_decoded()
-                            .is_some_and(|a| self.full(smallest).ins_contains(a))
-                    });
+                    let mut kept = Vec::with_capacity(others.len());
+                    for n in others {
+                        let Some(last) = self.full(n).ins_last_decoded() else {
+                            continue;
+                        };
+                        // We do not break a node between a branch and its delay slot
+                        if self.full(smallest).ins_contains(last)
+                            && !(last == self.objs[smallest].addr
+                                && self.ends_with_delay_slot(n)?)
+                        {
+                            kept.push(n);
+                        }
+                    }
+                    others = kept;
                 }
                 if others.is_empty() {
                     self.end_to_nodes.shift_remove(&key);
@@ -646,12 +666,14 @@ pub fn normalize_cfg_graph(
     graph: &Bound<'_, CfgGraph>,
     detach: &Bound<'_, PyAny>,
     is_arm: bool,
+    ends_with_delay_slot: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<NormalizeResult> {
     let mut n = Normalizer {
         py,
         graph: graph.get(),
         detach_cb: detach.clone(),
         is_arm,
+        delay_slot_cb: ends_with_delay_slot.cloned(),
         objs: Vec::new(),
         seqs: Vec::new(),
         by_id: FxHashMap::default(),

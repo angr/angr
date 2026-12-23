@@ -5743,7 +5743,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
             if node is not None:
                 node._detach()
 
-        no_return, groups, warnings = normalize_cfg_graph(graph._graph, _detach, is_arm_arch(self.project.arch))
+        no_return, groups, warnings = normalize_cfg_graph(
+            graph._graph,
+            _detach,
+            is_arm_arch(self.project.arch),
+            self._ends_with_delay_slot if self.project.arch.branch_delay_slot else None,
+        )
         model = self.model
         for addr in no_return:
             model.mark_node_addr_has_return(addr, has_return=False)
