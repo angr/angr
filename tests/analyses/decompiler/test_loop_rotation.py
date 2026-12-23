@@ -8,6 +8,21 @@ import os
 import re
 import unittest
 
+from angr.ailment import BinaryOpKind, Block, Manager
+from angr.ailment.expression import (
+    BinaryOp,
+    Call,
+    Const,
+    Expression,
+    Load,
+    Phi,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
+from angr.ailment.statement import Assignment, SideEffectStatement
+from angr.analyses.decompiler.region_simplifiers.loop_rotation import RotatedLoopSimplifier
+from angr.analyses.decompiler.structurer_nodes import ConditionNode, LoopNode, SequenceNode
+from angr.analyses.decompiler.variable_map import variable_map_of
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests", "x86_64")
@@ -20,6 +35,45 @@ def _decompile(binary: str, addr: int, **kwargs) -> str:
     return dec.codegen.text
 
 
+HEAD, NODE, NEXT = 1, 2, 3
+
+
+def _simplify_list_loop(guard_reads_link: bool, bottom_reads_link: bool, has_call: bool) -> SequenceNode:
+    """
+    Run RotatedLoopSimplifier on `if (..) { do { node = phi(head, next); next = *node; f(node); } while (..); }`.
+
+    :param guard_reads_link:    True to test `*head` in the guard. False to test `head`.
+    :param bottom_reads_link:   True to test `*node` at the bottom of the loop. False to test `next`.
+    :param has_call:            True to keep the call to `f`.
+    """
+    m = Manager()
+
+    def var(varid: int) -> VirtualVariable:
+        return VirtualVariable(m.next_atom(), varid, 64, VirtualVariableCategory.REGISTER, oident=varid * 8)
+
+    def link(varid: int) -> Load:
+        return Load(m.next_atom(), var(varid), 8, "Iend_LE")
+
+    def nonzero(expr: Expression) -> BinaryOp:
+        return BinaryOp(m.next_atom(), BinaryOpKind.CmpNE, [expr, Const(m.next_atom(), 0, 64)], False, bits=1)
+
+    phi = Phi(m.next_atom(), 64, [((0x100, 0), var(HEAD)), ((0x200, 0), var(NEXT))])
+    stmts = [
+        Assignment(m.next_atom(), var(NODE), phi, ins_addr=0x200),
+        Assignment(m.next_atom(), var(NEXT), link(NODE), ins_addr=0x204),
+    ]
+    if has_call:
+        call = Call(m.next_atom(), "f", args=[var(NODE)], bits=64)
+        stmts.append(SideEffectStatement(m.next_atom(), call, ins_addr=0x208))
+    body = SequenceNode(0x200, nodes=[Block(0x200, 0x10, statements=stmts, idx=0)])
+    bottom = nonzero(link(NODE) if bottom_reads_link else var(NEXT))
+    loop = LoopNode("do-while", bottom, body, addr=0x200)
+    guard = nonzero(link(HEAD) if guard_reads_link else var(HEAD))
+    region = SequenceNode(0x100, nodes=[ConditionNode(0x100, None, guard, loop)])
+    RotatedLoopSimplifier(region, m, None, None, variable_map_of(m))
+    return region
+
+
 class TestRotatedLoopSimplifier(unittest.TestCase):
     def test_guarded_dowhile(self):
         # a string comparison of crontab (-O2): c = *a; if (c) { do { ..; c = *++a; } while (c); }
@@ -28,11 +82,25 @@ class TestRotatedLoopSimplifier(unittest.TestCase):
         assert "} while (" not in text
 
     def test_stale_bottom_test_is_kept(self):
-        # a function of crond (-O2) frees a list: the bottom test reads the link of the node of this iteration, and
-        # the guard tests the first node
+        # The bottom test reads the link of the node of this iteration after the call. The guard tests the first node
+        for guard_reads_link in (True, False):
+            (guard,) = _simplify_list_loop(guard_reads_link, bottom_reads_link=True, has_call=True).nodes
+            assert isinstance(guard, ConditionNode)
+            assert isinstance(guard.true_node, LoopNode) and guard.true_node.sort == "do-while"
+
+        # `next` is the node of the next iteration, and `*node` equals `next` without the call
+        for bottom_reads_link, has_call in ((False, True), (True, False)):
+            (loop,) = _simplify_list_loop(False, bottom_reads_link, has_call).nodes
+            assert isinstance(loop, LoopNode) and loop.sort == "while"
+
+    def test_link_read_before_the_node_is_freed(self):
+        # a function of crond (-O2) frees a list: for (e = u->crontab; e != NULL; e = ne) { ne = e->next; free_entry(e); }
+        # The code reads the link before the call, so the exit test must not read the link of the freed node
         text = _decompile("decbench_cronie_crond_O2_noinline_stripped", 0x408050)
-        assert re.search(r"if \(ptr->field_28\)\n\s+\{\n\s+do\n", text)
-        assert "} while (*v2);" in text
+        assert re.search(
+            r"for \((\w+) = ptr->field_28; \1; \1 = (\w+)\)\n\s+\{\n\s+\2 = \*\1;\n\s+sub_408e20\(\1\);\n\s+\}", text
+        )
+        assert "while (" not in text
 
     def test_guard_on_the_loaded_value(self):
         # a function of dash (-O2) frees a NULL-terminated array: p = *list; if (*list) { do { .. } while (p[1]); }
