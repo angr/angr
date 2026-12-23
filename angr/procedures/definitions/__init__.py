@@ -906,6 +906,76 @@ def load_type_collections(only=None, skip=None) -> None:
         pass
 
 
+class _PrototypeNameIndex:
+    """
+    Maps function names to the non-syscall libraries that may have prototypes of these functions.
+
+    We rebuild the index when the number of registered libraries or the number of prototypes of a library changes.
+    """
+
+    def __init__(self) -> None:
+        self._libs: list[SimLibrary] = []
+        self._registered: tuple[int, int] = (-1, -1)
+        self._sizes: list[tuple[int, int]] = []
+        self._by_name: dict[str, list[int]] = {}
+        # Indices of the libraries that do not look up prototypes by function names directly
+        self._unindexed: list[int] = []
+
+    @staticmethod
+    def _count_registered() -> tuple[int, int]:
+        return len(SIM_LIBRARIES), sum(map(len, SIM_LIBRARIES.values()))
+
+    def _is_current(self) -> bool:
+        if self._count_registered() != self._registered:
+            return False
+        return all(
+            len(lib.prototypes) == n_protos and len(lib.prototypes_json) == n_json
+            for lib, (n_protos, n_json) in zip(self._libs, self._sizes, strict=True)
+        )
+
+    def _rebuild(self) -> None:
+        self._libs = []
+        self._sizes = []
+        self._by_name = {}
+        self._unindexed = []
+        seen: set[int] = set()
+        for lib_name in sorted(SIM_LIBRARIES):
+            for lib in SIM_LIBRARIES[lib_name]:
+                if id(lib) in seen or isinstance(lib, SimSyscallLibrary):
+                    continue
+                seen.add(id(lib))
+                idx = len(self._libs)
+                self._libs.append(lib)
+                self._sizes.append((len(lib.prototypes), len(lib.prototypes_json)))
+                if type(lib) is not SimLibrary:
+                    self._unindexed.append(idx)
+                    continue
+                for func_name in lib.prototypes.keys() | lib.prototypes_json.keys():
+                    self._by_name.setdefault(func_name, []).append(idx)
+        self._registered = self._count_registered()
+
+    def libraries(self, func_name: str) -> list[SimLibrary]:
+        if not self._is_current():
+            self._rebuild()
+        indexed = self._by_name.get(func_name)
+        indices = self._unindexed if indexed is None else sorted(indexed + self._unindexed)
+        return [self._libs[idx] for idx in indices]
+
+
+_PROTOTYPE_NAME_INDEX = _PrototypeNameIndex()
+
+
+def libraries_with_prototype_name(func_name: str) -> list[SimLibrary]:
+    """
+    Find the non-syscall libraries that may have a prototype of a function.
+
+    :param func_name: The name of the function.
+    :return: The libraries in the order of their names. `has_prototype` returns False for every non-syscall library
+             that is not in the list.
+    """
+    return _PROTOTYPE_NAME_INDEX.libraries(func_name)
+
+
 def load_win32_type_collections() -> None:
     if once("load_win32_type_collections"):
         load_type_collections(only={"win32"})
