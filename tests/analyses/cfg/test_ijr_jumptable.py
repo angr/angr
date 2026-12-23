@@ -87,11 +87,14 @@ class TestRustJumpTableResolver(unittest.TestCase):
         assert [len(t.entries) for t in ij.jumptables] == [19]
 
     def test_call_through_pointers_in_data(self):
-        # `call [[0x410550] + off]`, where both loads read pointers in .data
+        # `call [[0x410550] + 0x28]`, where both loads read pointers in .data
+        # The pointer at 0x410550 is initialized to `SCDispatch`, and main sets it to `UTF8Dispatch` in UTF-8 mode
+        # The call reaches 0x40a874 or 0x40aceb, so we do not resolve it to the target in `SCDispatch` alone
         cfg = _cfg("x86_64/dwdiff")
         node = cfg.model.get_any_node(0x40AD98)
         assert node is not None
-        assert [succ.addr for succ in node.successors] == [0x40A874]
+        assert [succ.name for succ in node.successors] == ["UnresolvableCallTarget"]
+        assert not cfg.indirect_jumps[0x40AD98].resolved_targets
 
     def test_jump_through_unknown_pointer_skips_the_python_resolver(self):
         # __overflow jumps to `[[rdi + 0xd8] + 0x18]`, which is a function in the vtable of its FILE argument
