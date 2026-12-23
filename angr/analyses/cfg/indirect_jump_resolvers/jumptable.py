@@ -347,8 +347,9 @@ class JumpTableProcessor(
             return False
         if len(self.block.instruction_addrs) == 1:
             return ins_addr == self.block.instruction_addrs[0]
-        if self.arch.branch_delay_slot and len(self.block.instruction_addrs) >= 3:
-            return ins_addr in self.block.instruction_addrs[-3:]
+        if self.arch.branch_delay_slot:
+            # The branch and its delay slot are the last two instructions
+            return ins_addr in self.block.instruction_addrs[-4:]
         return ins_addr in self.block.instruction_addrs[-2:]
 
     @staticmethod

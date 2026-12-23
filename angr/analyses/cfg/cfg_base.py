@@ -2880,6 +2880,21 @@ class CFGBase(Analysis):
                     ):
                         stack.add(dst_key)
 
+    def _is_single_jump_block(self, node: CFGNode, target_addr: int) -> bool:
+        """
+        Test if a block with one successor has no other instructions than the jump to the successor. On MIPS, the block
+        also has the delay slot of the jump.
+
+        :param node:        The CFG node of the block.
+        :param target_addr: Address of the successor.
+        :return:            True if the block has one instruction, or if it has a MIPS jump and its delay slot. False
+                            otherwise.
+        """
+        num_insns = len(node.instruction_addrs)
+        return num_insns == 1 or (
+            self.project.arch.branch_delay_slot and num_insns == 2 and target_addr != node.addr + node.size
+        )
+
     def _is_likely_function_thunk(self, src: CFGNode, src_funcaddr: int, all_edges: list | None) -> bool:
         # A single-instruction block at function entry with a single Ijk_Boring successor that does not
         # jump to the next instruction is a thunk (e.g. jmp <target>).
@@ -2888,11 +2903,11 @@ class CFGBase(Analysis):
         # because the block was incorrectly assigned to a different function (src_addr != current_function_addr). Now
         # that make_functions() has corrected the function assignment, re-evaluate: the jump target should be a
         # separate function.
-        if src.addr == src_funcaddr and len(src.instruction_addrs) == 1 and all_edges is not None:
+        if src.addr == src_funcaddr and all_edges is not None:
             non_ret_edges = [dst for _, dst, d in all_edges if d["jumpkind"] != "Ijk_FakeRet"]
             if len(non_ret_edges) == 1:
                 dst = non_ret_edges[0]
-                return src.addr + src.size != dst.addr
+                return self._is_single_jump_block(src, dst.addr) and src.addr + src.size != dst.addr
         return False
 
     def _graph_traversal_handler(

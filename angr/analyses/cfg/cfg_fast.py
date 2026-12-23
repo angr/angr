@@ -62,7 +62,7 @@ from angr.utils.funcid import (
 )
 from angr.utils.go_runtime import find_go_runtime_functions, has_go_hint
 from angr.utils.ins_addr_list import InsAddrList
-from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vex import block_branch_ins_addr, exit_branch_ins_addr
 
 from .cfg_arch_options import CFGArchOptions
 from .cfg_base import CFGBase
@@ -3077,12 +3077,13 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         """
         If the function at ``addr`` consists of a single instruction that unconditionally and directly jumps
         somewhere (i.e. it "simply jumps to another function and does nothing else"), return the jump target
-        address; otherwise None.
+        address; otherwise None. On MIPS, the function also has the delay slot of the jump.
         """
+        num_insns = 2 if self.project.arch.branch_delay_slot else 1
         try:
             block = self.project.factory.block(addr)
             # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
-            if block.instructions != 1:
+            if block.instructions != num_insns:
                 return None
             vex = block.vex
         except (SimMemoryError, SimTranslationError, SimEngineError):
@@ -3965,56 +3966,27 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         successors = []
 
         if irsb.statements:
-            last_ins_addr = None
             ins_addr = addr
-            ins_len = None
             for i, stmt in enumerate(irsb.statements):
                 if isinstance(stmt, pyvex.IRStmt.Exit):
                     if self._is_division_fault_exit(ins_addr, stmt):
                         continue
-                    if not self.project.arch.branch_delay_slot:
-                        branch_ins_addr = ins_addr
-                    elif last_ins_addr is None or (ins_len is not None and ins_len > ins_addr - last_ins_addr):
-                        # the current IMark spans more bytes than a single instruction: the lifter
-                        # merged the branch and its delay slot into one IMark (Valgrind 3.27.1+),
-                        # so the exit belongs to the branch itself
-                        branch_ins_addr = ins_addr
-                    else:
-                        # the exit sits in the delay-slot IMark; the branch is the previous
-                        # instruction
-                        branch_ins_addr = last_ins_addr
-                    assert branch_ins_addr is not None
+                    branch_ins_addr = exit_branch_ins_addr(
+                        ins_addr, irsb.instruction_addresses, irsb.addr, irsb.size, self.project.arch
+                    )
                     if self._is_branch_vex_artifact_only(irsb, branch_ins_addr, stmt):
                         continue
                     successors.append((i, branch_ins_addr, stmt.dst, stmt.jumpkind))
                 elif isinstance(stmt, pyvex.IRStmt.IMark):
-                    last_ins_addr = ins_addr
                     ins_addr = stmt.addr + stmt.delta
-                    ins_len = stmt.len
         else:
             for ins_addr, stmt_idx, exit_stmt in irsb.exit_statements:
                 if self._is_division_fault_exit(ins_addr, exit_stmt):
                     continue
-                branch_ins_addr = ins_addr
-                if (
-                    self.project.arch.branch_delay_slot
-                    and irsb.instruction_addresses
-                    and ins_addr in irsb.instruction_addresses
-                ):
-                    idx_ = irsb.instruction_addresses.index(ins_addr)
-                    if idx_ > 0:
-                        next_ins_addr = (
-                            irsb.instruction_addresses[idx_ + 1]
-                            if idx_ + 1 < len(irsb.instruction_addresses)
-                            else irsb.addr + irsb.size
-                        )
-                        if next_ins_addr - ins_addr <= ins_addr - irsb.instruction_addresses[idx_ - 1]:
-                            # the exit-carrying IMark covers a single instruction: it is the delay
-                            # slot and the branch is the previous instruction. otherwise the IMark
-                            # merges the branch and its delay slot (Valgrind 3.27.1+) and ins_addr
-                            # is already the branch address
-                            branch_ins_addr = irsb.instruction_addresses[idx_ - 1]
-                elif self._is_branch_vex_artifact_only(irsb, branch_ins_addr, exit_stmt):
+                branch_ins_addr = exit_branch_ins_addr(
+                    ins_addr, irsb.instruction_addresses, irsb.addr, irsb.size, self.project.arch
+                )
+                if self._is_branch_vex_artifact_only(irsb, branch_ins_addr, exit_stmt):
                     continue
                 successors.append((stmt_idx, branch_ins_addr, exit_stmt.dst, exit_stmt.jumpkind))
 
@@ -4650,7 +4622,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             # tail-jump heuristic: keep a target inside that extent in the current function.
             if (
                 target_func_addr is None
-                and len(src_node.instruction_addrs) == 1
+                and self._is_single_jump_block(src_node, target_addr)
                 and src_addr == current_function_addr
                 and jumpkind == "Ijk_Boring"
                 and all_successors is not None

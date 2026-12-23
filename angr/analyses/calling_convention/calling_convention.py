@@ -843,8 +843,9 @@ class CallingConventionAnalysis(Analysis):
             if caller.is_simprocedure or caller.is_alignment:
                 # do not analyze SimProcedures or alignment stubs
                 continue
-            if src.instruction_addrs:
-                call_sites_by_function[caller].append((src.addr, src.instruction_addrs[-1]))
+            call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
+            if call_insn_addr is not None:
+                call_sites_by_function[caller].append((src.addr, call_insn_addr))
 
         call_sites_by_function_list = sorted(call_sites_by_function.items(), key=lambda x: x[0].addr)[
             :max_analyzing_callsites
@@ -2090,11 +2091,16 @@ class CallingConventionAnalysis(Analysis):
             for src, _, data in self._cfg.graph.in_edges(target, data=True):
                 if (
                     data.get("jumpkind") == "Ijk_Call"
-                    and src.instruction_addrs
+                    and (
+                        call_insn_addr := block_branch_ins_addr(
+                            src.instruction_addrs, src.addr, src.size, self.project.arch
+                        )
+                    )
+                    is not None
                     and self.kb.functions.contains_addr(src.function_address)
                     and not self.kb.functions[src.function_address].is_simprocedure
                 ):
-                    callsites.add((src.function_address, src.addr, src.instruction_addrs[-1]))
+                    callsites.add((src.function_address, src.addr, call_insn_addr))
         uses = []
         for caller_addr, block_addr, insn_addr in sorted(callsites)[:max_callsites]:
             fact = self._analyze_callsite(caller_addr, block_addr, insn_addr)
