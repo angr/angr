@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound as RangeBound;
 use std::sync::{Mutex, MutexGuard};
 
+use num_bigint::BigInt;
 use pyo3::exceptions::{PyKeyError, PyOverflowError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
@@ -58,23 +59,6 @@ struct Rec {
     flags: u8,
 }
 
-/// A size that converts to a Python int.
-#[derive(Clone, Copy)]
-struct PySize(i128);
-
-impl<'py> IntoPyObject<'py> for PySize {
-    type Target = PyInt;
-    type Output = Bound<'py, PyInt>;
-    type Error = std::convert::Infallible;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match i64::try_from(self.0) {
-            Ok(v) => v.into_pyobject(py),
-            Err(_) => self.0.into_pyobject(py),
-        }
-    }
-}
-
 impl Rec {
     fn new(kind: u8, class: u8, size: Option<i64>) -> Rec {
         Rec {
@@ -102,8 +86,8 @@ impl Rec {
         }
     }
 
-    fn size_opt(&self) -> Option<PySize> {
-        self.sized().then(|| PySize(self.real_size()))
+    fn size_opt(&self) -> Option<BigInt> {
+        self.sized().then(|| BigInt::from(self.real_size()))
     }
 
     /// Returns the value of the size field for an Unknown of `size` bytes. `size` must be between 1 and 2**64.
@@ -492,7 +476,7 @@ type SpecTuple<'py> = (
     usize,
     u64,
     u8,
-    Option<PySize>,
+    Option<BigInt>,
     u8,
     u32,
     u32,
@@ -1252,7 +1236,7 @@ impl CfbStore {
 }
 
 /// (addr, size, class, sort id)
-type IntervalRow = (u64, Option<PySize>, u8, u16);
+type IntervalRow = (u64, Option<BigInt>, u8, u16);
 
 type KeyBounds = (RangeBound<u64>, RangeBound<u64>);
 
