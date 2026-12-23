@@ -2683,6 +2683,9 @@ class CallingConventionAnalysis(Analysis):
             capstone.x86.X86_REG_XMM7,
         ]
         for blk in func.blocks:
+            if blk.bytes is None or blk.bytes.count(b"\x0f\x29") < len(xmm_regs):
+                # each movaps [base+disp], xmm_i is encoded as 0f 29 /r
+                continue
             run: list[tuple[int, int]] = []  # (base, disp)
             for insn in blk.capstone.insns:
                 if not (
