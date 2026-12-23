@@ -32,8 +32,9 @@ class TestMemsetLoopSimplifier(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         fills = re.findall(r"\n\s+memset\(&(\w+)\[\w+ \+ 1\], 0, \(unsigned int\)~\w+ & 7\);", text)
+        # The code reads the pointer to the second buffer once, before calls that may write `g_40d0e8`
+        assert len(fills) == 2 and re.findall(rf"\n\s+{fills[1]} = (.*);", text) == ["g_40d0e8"]
         # the two calls follow each other: the zero-count tests are gone
-        assert len(fills) == 2 and fills[1] == "g_40d0e8"
         assert re.search(r"memset\([^\n]*\n\s+memset\(", text)
         assert re.search(r"\] = 0;\n\s+\}", text) is None
 
