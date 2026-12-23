@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use rustc_hash::FxHashMap;
 
-use crate::cfg_scan::{LoaderSnapshot, PRINTABLE, Snapshot};
+use crate::cfg::scan::{LoaderSnapshot, PRINTABLE, Snapshot};
 use crate::segmentlist::SegmentList;
 use crate::shared_borrow::SharedBorrow;
 

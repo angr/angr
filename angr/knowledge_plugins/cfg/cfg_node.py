@@ -10,7 +10,7 @@ from archinfo.arch_soot import SootAddressDescriptor
 from angr.codenode import BlockNode, HookNode, SyscallNode
 from angr.engines.successors import SimSuccessors
 from angr.protos import cfg_pb2
-from angr.rustylib.cfg_graph import BYTES_LOADER, BYTES_MANUAL, BYTES_NONE, CfgGraph
+from angr.rustylib.cfg.graph import BYTES_LOADER, BYTES_MANUAL, BYTES_NONE, CfgGraph
 from angr.serializable import Serializable
 from angr.utils.ins_addr_list import InsAddrList
 
@@ -18,7 +18,7 @@ from .block_id import BlockID
 
 if TYPE_CHECKING:
     from angr.block import Block, SootBlock
-    from angr.rustylib.cfg_graph import NodeFieldsTuple
+    from angr.rustylib.cfg.graph import NodeFieldsTuple
 
     from .cfg_model import CFGModel
 

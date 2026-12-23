@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from .cfg_scan import LoaderSnapshot
+from .cfg.scan import LoaderSnapshot
 from .vexlift import VexLifter
 
 class ResolverChain:

@@ -1,7 +1,7 @@
 from . import (
     ailment,
     automaton,
-    cfg_scan,
+    cfg,
     claripy,
     fact_collector,
     function_core,
@@ -201,7 +201,7 @@ __all__ = [
     "SegmentList",
     "ailment",
     "automaton",
-    "cfg_scan",
+    "cfg",
     "claripy",
     "fact_collector",
     "function_core",

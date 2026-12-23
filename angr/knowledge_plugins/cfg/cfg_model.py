@@ -12,7 +12,7 @@ from sortedcontainers import SortedList
 from angr.engines.vex.lifter import VEX_IRSB_MAX_SIZE
 from angr.errors import AngrCFGError
 from angr.protos import cfg_pb2, primitives_pb2
-from angr.rustylib.cfg_graph import CfgGraph
+from angr.rustylib.cfg.graph import CfgGraph
 from angr.rustylib.memory_data import InsnDataMap, guess_data_type, tidy_data_references
 from angr.serializable import Serializable
 from angr.utils.enums_conv import cfg_jumpkind_to_pb
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.functions import Function
     from angr.knowledge_plugins.xrefs import XRef, XRefManager
     from angr.rustylib import SegmentList
-    from angr.rustylib.cfg_scan import LoaderSnapshot
+    from angr.rustylib.cfg.scan import LoaderSnapshot
 
     from .types import CFG_ADDR_TYPES
 

@@ -20,7 +20,7 @@ import networkx
 from archinfo.arch_soot import SootAddressDescriptor
 
 from angr.knowledge_plugins.native_addr import MAX_ADDR, is_native_addr
-from angr.rustylib.cfg_graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
+from angr.rustylib.cfg.graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
 
 from .block_id import BlockID
 from .cfg_node import CFGENode, CFGNode, bytes_mode_of

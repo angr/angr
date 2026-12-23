@@ -54,7 +54,7 @@ from angr.knowledge_plugins.xrefs import XRef, XRefType
 from angr.misc.ux import once
 from angr.rustylib import SegmentList
 from angr.rustylib.cfb import CfbStore
-from angr.rustylib.cfg_block import (
+from angr.rustylib.cfg.block import (
     RUN_DEFERRED_IJR_STAGE,
     RUN_EH_PARSE_STAGE,
     RUN_FRONT_JOB,
@@ -65,8 +65,8 @@ from angr.rustylib.cfg_block import (
     AbortFlag,
     BlockScanner,
 )
-from angr.rustylib.cfg_funcs import FunctionsBuilder
-from angr.rustylib.cfg_jobs import (
+from angr.rustylib.cfg.funcs import FunctionsBuilder
+from angr.rustylib.cfg.jobs import (
     CFGJob,
     CFGJobType,
     FunctionCallEdge,
@@ -75,10 +75,10 @@ from angr.rustylib.cfg_jobs import (
     FunctionTransitionEdge,
     ScanState,
 )
-from angr.rustylib.cfg_normalize import normalize_cfg_graph
-from angr.rustylib.cfg_post import OverlapScan, release_freed_heap, x86_alignment_verdicts
-from angr.rustylib.cfg_returning import ReturningAnalyzer
-from angr.rustylib.cfg_scan import LinearSweepState, func_addrs_from_prologues
+from angr.rustylib.cfg.normalize import normalize_cfg_graph
+from angr.rustylib.cfg.post import OverlapScan, release_freed_heap, x86_alignment_verdicts
+from angr.rustylib.cfg.returning import ReturningAnalyzer
+from angr.rustylib.cfg.scan import LinearSweepState, func_addrs_from_prologues
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.rustylib.vexlift import LiftSummary, VexLifter, deregister_all_readonly_regions, register_readonly_region
 from angr.simos import SimOS, SimUserland, SimWindows
@@ -120,8 +120,8 @@ if TYPE_CHECKING:
     from angr.engines.pcode.lifter import IRSB as PcodeIRSB
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
     from angr.knowledge_plugins.cfg.types import CFGNODE_K
-    from angr.rustylib.cfg_jobs import PendingJobs, TracedAddresses
-    from angr.rustylib.cfg_scan import LoaderSnapshot
+    from angr.rustylib.cfg.jobs import PendingJobs, TracedAddresses
+    from angr.rustylib.cfg.scan import LoaderSnapshot
 
 
 VEX_IRSB_MAX_SIZE = 400

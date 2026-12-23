@@ -8,8 +8,8 @@ use pyo3::types::{PyDict, PyTuple};
 use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::FxHashSet;
 
-use crate::cfg_jobs::ScanState;
-use crate::cfg_scan::LinearSweepState;
+use crate::cfg::jobs::ScanState;
+use crate::cfg::scan::LinearSweepState;
 use crate::function_graph::{EdgeKind, FunctionGraph, NodeKind, SiteKind};
 use crate::recovery_functions::RecoveryFunctions;
 
@@ -30,7 +30,7 @@ enum SyscallCheck {
     Always,
 }
 
-#[pyclass(module = "angr.rustylib.cfg_returning")]
+#[pyclass(module = "angr.rustylib.cfg.returning")]
 pub struct ReturningAnalyzer {
     scan: Py<ScanState>,
     store: Py<RecoveryFunctions>,
@@ -323,7 +323,7 @@ impl ReturningAnalyzer {
     }
 }
 
-pub fn cfg_returning(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ReturningAnalyzer>()?;
     Ok(())
 }

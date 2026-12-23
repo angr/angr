@@ -28,7 +28,7 @@ from .simos import SimOS, os_mapping
 
 if TYPE_CHECKING:
     from angr.go.utils.version import GoVersionRange
-    from angr.rustylib.cfg_scan import LoaderSnapshot
+    from angr.rustylib.cfg.scan import LoaderSnapshot
 
 l = logging.getLogger(name=__name__)
 

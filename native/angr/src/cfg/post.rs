@@ -1,6 +1,6 @@
 //! Drivers for CFGFast post-analysis passes.
 //!
-//! `OverlapScan` (`angr.rustylib.cfg_post.OverlapScan`) runs the two walks of
+//! `OverlapScan` (`angr.rustylib.cfg.post.OverlapScan`) runs the two walks of
 //! `CFGFast._remove_redundant_overlapping_blocks` over the sorted node keys of a `CfgGraph`: it picks the
 //! function heads that may start with alignment nops, then yields the pairs of overlapping blocks in the order the
 //! Python loop visits them. Python lifts and mutates the graph and the functions for each candidate, so every
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
-use crate::cfg_graph::CfgGraph;
-use crate::cfg_scan::{LoaderSnapshot, Snapshot};
+use crate::cfg::graph::CfgGraph;
+use crate::cfg::scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::RecoveryFunctions;
 use crate::shared_borrow::SharedBorrow;
@@ -222,7 +222,7 @@ enum Head {
     Unknown,
 }
 
-#[pyclass(module = "angr.rustylib.cfg_post")]
+#[pyclass(module = "angr.rustylib.cfg.post")]
 pub struct OverlapScan {
     /// Sorted node keys; `append_keys` adds the nodes created by the first walk.
     keys: Vec<Key>,
@@ -600,7 +600,7 @@ fn release_freed_heap() -> bool {
     }
 }
 
-pub fn cfg_post(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OverlapScan>()?;
     m.add(
         "X86_NOPS",

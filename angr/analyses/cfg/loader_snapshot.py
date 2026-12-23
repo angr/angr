@@ -1,5 +1,5 @@
 """
-Build the Rust-side :class:`angr.rustylib.cfg_scan.LoaderSnapshot`: an immutable copy of what CFG recovery needs
+Build the Rust-side :class:`angr.rustylib.cfg.scan.LoaderSnapshot`: an immutable copy of what CFG recovery needs
 from cle (objects, sections, segments, symbols, memory backers, arch constants), taken once per analysis.
 """
 
@@ -29,13 +29,13 @@ from cle.backends.macho.section import MachOSection
 from cle.backends.region import Region, Section
 from cle.backends.regions import Regions
 
-from angr.rustylib.cfg_scan import LoaderSnapshot
+from angr.rustylib.cfg.scan import LoaderSnapshot
 
 if TYPE_CHECKING:
     from cle import Loader
 
 
-# cfg_scan.BackendKind, in the order CFGBase._executable_memory_regions tests backends
+# cfg.scan.BackendKind, in the order CFGBase._executable_memory_regions tests backends
 KIND_ELF = 0
 KIND_PE = 1
 KIND_XBE = 2

@@ -12,10 +12,10 @@ use super::{
     Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver, make_resolver,
 };
 use crate::ailment::vex_ffi::JumpKind;
-use crate::cfg_jobs::{
+use crate::cfg::jobs::{
     FuncEdge, JobRec, ScanState, SrcNode, cpython_set_order, jk_intern, py_hash_u64,
 };
-use crate::cfg_scan::LoaderSnapshot;
+use crate::cfg::scan::LoaderSnapshot;
 use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, Stmt, VexIrsb};
 use crate::vexlift::{NextExpr, VEX_IRSB_MAX_SIZE, VexLifter, jumpkind, jumpkind_from_name};

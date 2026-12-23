@@ -1,6 +1,6 @@
 //! `CFGBase.make_functions` in Rust.
 //!
-//! `FunctionsBuilder` (`angr.rustylib.cfg_funcs.FunctionsBuilder`) rebuilds the functions of a CFG from the
+//! `FunctionsBuilder` (`angr.rustylib.cfg.funcs.FunctionsBuilder`) rebuilds the functions of a CFG from the
 //! `CfgGraph` and the scan-time `RecoveryFunctions` store: the block-to-function map, `_addr_to_funcaddr`, the
 //! traversal of `_graph_bfs_custom` / `_graph_traversal_handler` and the `FunctionManager._add_*` calls it makes.
 //! The new functions are records of a private `RecoveryFunctions` store (graphs, flags, callgraph, all with the
@@ -17,10 +17,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySet, PyString};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cfg_graph::{
+use crate::cfg::graph::{
     CfgGraph, EdgeRec, FLAG_SYSCALL, FLAG_THUMB, node_id, split_id, uses_x87_stack_of,
 };
-use crate::cfg_scan::LoaderSnapshot;
+use crate::cfg::scan::LoaderSnapshot;
 use crate::function_core::{FunctionCore, FunctionIndex};
 use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
 use crate::function_record_encode::{PlainFunction, encode, put_info_json};
@@ -180,7 +180,7 @@ impl NodeSet {
     }
 }
 
-#[pyclass(module = "angr.rustylib.cfg_funcs")]
+#[pyclass(module = "angr.rustylib.cfg.funcs")]
 pub struct FunctionsBuilder {
     graph: Py<CfgGraph>,
     /// the scan-time functions (`known_functions`); read only
@@ -1745,7 +1745,7 @@ impl FunctionsBuilder {
     }
 }
 
-pub fn cfg_funcs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FunctionsBuilder>()?;
     Ok(())
 }

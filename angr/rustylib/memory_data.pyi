@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
 from . import SegmentList
-from .cfg_scan import LoaderSnapshot
+from .cfg.scan import LoaderSnapshot
 
 type Fields = tuple[int | None, int | None, str | None, int | None, int | None, bytes | None]
 

@@ -1,6 +1,6 @@
 //! Packed, segmented storage for the whole-program CFG graph (`CFGModel.graph`).
 //!
-//! Exposed as `angr.rustylib.cfg_graph.CfgGraph`. Nodes are `(addr, size)` keys; the owning Python `SpillingCFG`
+//! Exposed as `angr.rustylib.cfg.graph.CfgGraph`. Nodes are `(addr, size)` keys; the owning Python `SpillingCFG`
 //! maps its block keys onto node ids. The graph is partitioned into address-window segments (`addr >> shift`);
 //! a node id packs `(segment slot, local index)` into one u64. Each segment is a self-contained
 //! `SegGraph`: an edge whose endpoints lie in two segments is stored in both, the foreign endpoint being
@@ -2782,7 +2782,7 @@ impl Store {
 
 // --- Python class ------------------------------------------------------------------------------
 
-#[pyclass(module = "angr.rustylib.cfg_graph", frozen)]
+#[pyclass(module = "angr.rustylib.cfg.graph", frozen)]
 pub struct CfgGraph {
     /// Backend calls run Python (py-lmdb releases the GIL), so another thread may call in while an operation
     /// is in flight; a mutex (not pyo3's borrow checker) makes that wait instead of raising.
@@ -3764,7 +3764,7 @@ impl CfgGraph {
     }
 }
 
-pub fn cfg_graph(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CfgGraph>()?;
     m.add("PRESENT_JUMPKIND", PRESENT_JUMPKIND)?;
     m.add("PRESENT_INS_ADDR", PRESENT_INS_ADDR)?;

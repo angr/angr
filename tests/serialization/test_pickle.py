@@ -17,7 +17,7 @@ from angr.claripy import BVS
 from angr.knowledge_base import KnowledgeBase
 from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
 from angr.knowledge_plugins.functions.function_manager import SpillingFunctionDict
-from angr.rustylib.cfg_graph import CfgGraph
+from angr.rustylib.cfg.graph import CfgGraph
 from angr.storage import SimFile
 from tests.common import bin_location
 

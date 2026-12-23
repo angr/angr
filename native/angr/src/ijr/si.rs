@@ -3,7 +3,7 @@
 use rustc_hash::FxHashMap;
 
 use super::symex::{Arena, BinOp, CmpKind, ConvKind, Id, Node, UnOp, mask};
-use crate::cfg_scan::Snapshot;
+use crate::cfg::scan::Snapshot;
 
 /// The maximum number of elements that a vector reserves before we read the entries of a table.
 pub const RESERVE_CAP: usize = 4096;
@@ -939,7 +939,7 @@ mod tests {
     use crate::ijr::symex::Arena;
 
     fn eval(ar: &Arena, ranges: &Ranges, e: Id) -> Option<Si> {
-        let snap = crate::cfg_scan::Snapshot::empty_for_tests();
+        let snap = crate::cfg::scan::Snapshot::empty_for_tests();
         SiEval::new(ar, ranges, &snap, 4096).eval(e, 0)
     }
 
@@ -989,7 +989,7 @@ mod tests {
     #[test]
     fn signed_ranges_across_zero() {
         let mut ar = Arena::default();
-        let snap = crate::cfg_scan::Snapshot::empty_for_tests();
+        let snap = crate::cfg::scan::Snapshot::empty_for_tests();
         let x = ar.reg(16, 64);
         let c = ar.konst((-0x40i64) as u64, 64);
         let neg64 = (-0x40i64) as u64 as u128;
@@ -1031,7 +1031,7 @@ mod tests {
     #[test]
     fn bit_counts_and_relations() {
         let mut ar = Arena::default();
-        let snap = crate::cfg_scan::Snapshot::empty_for_tests();
+        let snap = crate::cfg::scan::Snapshot::empty_for_tests();
         // bsf of a nonzero pmovmskb mask: below 16
         let m = ar.opaque(16);
         let mask16 = ar.conv(ConvKind::Zext, 16, 64, m);
@@ -1101,7 +1101,7 @@ mod tests {
     #[test]
     fn unsigned_ranges_meet_forward_values() {
         let mut ar = Arena::default();
-        let snap = crate::cfg_scan::Snapshot::empty_for_tests();
+        let snap = crate::cfg::scan::Snapshot::empty_for_tests();
         // x in [0x40, 0x80), and (x - 0x40) >=u 0x20: the second range wraps through x, but x - 0x40 is in
         // [0, 0x3f] and so in [0x20, 0x3f]
         let x = ar.reg(32, 64);
