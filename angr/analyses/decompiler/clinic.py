@@ -6552,18 +6552,43 @@ class Clinic(Analysis, Serializable):
         return False
 
     @staticmethod
-    def _same_condition(ref: Expression, cond: Expression) -> bool | None:
+    def _same_condition(ref: Expression, cond: Expression, tmp_defs: dict[int, Expression]) -> bool | None:
         """
         True if cond is the comparison ref, False if it is the negation of ref, None if the two are unrelated.
         """
         if not (isinstance(ref, ailment.Expr.BinaryOp) and isinstance(cond, ailment.Expr.BinaryOp)):
             return None
         negated_op = ailment.Expr.BinaryOp.COMPARISON_NEGATION.get(ref.op)
-        if negated_op is None or not all(a.likes(b) for a, b in zip(ref.operands, cond.operands)):
+        if negated_op is None:
             return None
+        if not all(a.likes(b) for a, b in zip(ref.operands, cond.operands)):
+            return Clinic._same_flag_condition(ref, cond, tmp_defs)
         if cond.op == ref.op:
             return True
         return False if cond.op == negated_op else None
+
+    @staticmethod
+    def _same_flag_condition(
+        ref: ailment.Expr.BinaryOp, cond: ailment.Expr.BinaryOp, tmp_defs: dict[int, Expression]
+    ) -> bool | None:
+        """
+        Same as `_same_condition`, but for conditions that LibVEX leaves as calls to `armg_calculate_condition`.
+        """
+        if not (ref.op == cond.op == BinaryOpKind.CmpNE and ref.operands[1].likes(cond.operands[1])):
+            return None
+        calls = [Clinic._resolve_tmp(c.operands[0], tmp_defs) for c in (ref, cond)]
+        ops = []
+        for call in calls:
+            if not (isinstance(call, ailment.Expr.VEXCCallExpression) and call.callee == "armg_calculate_condition"):
+                return None
+            ops.append(Clinic._resolve_tmp(call.operands[0], tmp_defs))
+        if not all(isinstance(op, ailment.Expr.Const) for op in ops) or not all(
+            a.likes(b) for a, b in zip(calls[0].operands[1:], calls[1].operands[1:])
+        ):
+            return None
+        # Bits 4 to 7 of the first operand are the condition code, and bit 4 negates the condition
+        difference = ops[0].value_int ^ ops[1].value_int
+        return {0: True, 0x10: False}.get(difference)
 
     @staticmethod
     def _ite_condition(ite: ailment.Expr.ITE, tmp_defs: dict[int, Expression]) -> Expression:
@@ -6605,7 +6630,7 @@ class Clinic(Analysis, Serializable):
                 ref = conds[0]
             elif ins_addr not in non_it_insns and it_insn_addr is None:
                 it_insn_addr = ins_addr
-            elif ref is None or len(conds) != 1 or self._same_condition(ref, conds[0]) is None:
+            elif ref is None or len(conds) != 1 or self._same_condition(ref, conds[0], tmp_defs) is None:
                 return ins_addr if it_insn_addr is None else it_insn_addr
             else:
                 it_insn_addr = None
@@ -6636,7 +6661,7 @@ class Clinic(Analysis, Serializable):
             elif not all_related:
                 break
             else:
-                same = self._same_condition(ref, cond)
+                same = self._same_condition(ref, cond, tmp_defs)
                 if same is None:
                     continue
             value = ite.iftrue if same == take_true else ite.iffalse

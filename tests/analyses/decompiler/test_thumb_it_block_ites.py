@@ -130,6 +130,12 @@ class TestThumbITBlockITEs(unittest.TestCase):
         text = decompile(I2C, 0x8002411, window=0x200)
         assert re.search(r"a0->field_40 = a0->field_40 \| 1;\n\s+v\d+->field_14 = 0xfffffeff;\n\s+}", text) is not None
 
+    def test_flag_helper_conditions_in_two_arms(self):
+        # _vfprintf_r in RIOT: cmp r2, #0x6f; ite ne; movne.w lr, #0xa; moveq.w lr, #8
+        # LibVEX does not know the entry ITSTATE of this block and leaves both conditions as flag helpers
+        text = decompile(RIOT, 0x80025A5, window=0x400)
+        assert re.search(r"lr = \(\w+ != 111 \? 10 : 8\);", text) is not None
+
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]
         text = decompile(SDRAM, 0x8000E95)
