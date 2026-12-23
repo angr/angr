@@ -7,10 +7,12 @@ __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-bu
 import os
 import unittest
 from typing import Any
+from unittest import mock
 
 import angr
 from angr.analyses.cfg import cfg_fast as cfg_fast_mod
 from angr.analyses.cfg.cfg_base import CFGBase
+from angr.knowledge_plugins.functions import FunctionManager
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -267,6 +269,35 @@ class TestCfgfastAbortResume(unittest.TestCase):
         assert len(cfg2.model.graph.edges) == edge_count
         assert set(proj.kb.functions) == func_addrs
         assert sum(len(refs) for refs in proj.kb.xrefs.xrefs_by_ins_addr.values()) == xref_count
+
+    def test_exception_during_recovery_leaves_usable_functions(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+
+        class StopRecovery(Exception):
+            pass
+
+        def callback(percentage, text=None, cfg=None, **kwargs):  # pylint:disable=unused-argument
+            if cfg is not None and len(cfg.model.graph) >= 60:
+                raise StopRecovery
+
+        with mock.patch.object(cfg_fast_mod, "PROGRESS_NOTIFY_INTERVAL", 0), self.assertRaises(StopRecovery):
+            proj.analyses.CFGFast(normalize=True, progress_callback=callback)
+
+        # the functions that were recovered before the exception are in a plain function manager
+        functions = proj.kb.functions
+        assert type(functions) is FunctionManager
+        assert len(functions) > 10
+        entry_func = functions.get_by_addr(proj.entry)
+        assert entry_func.name == "_start"
+        assert proj.entry in entry_func.block_addrs_set
+        assert functions.function(name="_start") is entry_func
+        assert functions.floor_func(proj.entry + 1) is entry_func
+        assert functions.callgraph.number_of_edges() > 0
+
+        # a new recovery can start from the same knowledge base
+        proj.analyses.CFGFast(normalize=True)
+        assert proj.kb.functions.function(name="main") is not None
 
     def test_abort_during_ij_resolution(self):
         # pylint: disable=protected-access

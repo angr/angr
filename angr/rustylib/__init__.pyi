@@ -1,4 +1,17 @@
-from . import ailment, automaton, claripy, fact_collector, function_graph, fuzzer, graph_utils, icicle, x87
+from . import (
+    ailment,
+    automaton,
+    cfg_scan,
+    claripy,
+    fact_collector,
+    function_core,
+    function_graph,
+    fuzzer,
+    graph_utils,
+    icicle,
+    vexlift,
+    x87,
+)
 
 class Segment:
     """
@@ -188,11 +201,14 @@ __all__ = [
     "SegmentList",
     "ailment",
     "automaton",
+    "cfg_scan",
     "claripy",
     "fact_collector",
+    "function_core",
     "function_graph",
     "fuzzer",
     "graph_utils",
     "icicle",
+    "vexlift",
     "x87",
 ]

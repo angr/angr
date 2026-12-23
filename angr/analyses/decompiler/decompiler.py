@@ -12,7 +12,7 @@ import networkx
 
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.analyses.cfg import CFGFast
+from angr.analyses.cfg import CFGBase
 from angr.analyses.typehoon.typehoon import Typehoon
 from angr.analyses.typehoon.typevars import TypeVariableManager
 from angr.enums import Flavors
@@ -175,7 +175,7 @@ class Decompiler(Analysis):
     def __init__(
         self,
         func: Function | str | int,
-        cfg: CFGFast | CFGModel | None = None,
+        cfg: CFGBase | CFGModel | None = None,
         options=None,
         preset: str | DecompilationPreset | None = None,
         optimization_passes=None,
@@ -218,7 +218,7 @@ class Decompiler(Analysis):
 
         if cfg is None:
             cfg = self.func._function_manager.kb.cfgs.get_most_accurate()
-        self._cfg = cfg.model if isinstance(cfg, CFGFast) else cfg
+        self._cfg = cfg.model if isinstance(cfg, CFGBase) else cfg
         self._options = self._parse_options(options) if options else []
         self.options_by_class: defaultdict[str, list[tuple[DecompilationOption, Any]]] = defaultdict(list)
         for o, v in self._options:

@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 import networkx
+from archinfo.arch_soot import SootMethodDescriptor
 
 from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode
 from angr.enums import Flavors
@@ -21,6 +22,7 @@ class SootFunction(Function):
     A representation of a Soot function.
     """
 
+    # addr is a SootMethodDescriptor, which the integer FunctionCore.addr cannot hold
     __slots__ = (
         "_addr_to_block_node",
         "_block_sizes",
@@ -33,7 +35,10 @@ class SootFunction(Function):
         "_ret_sites",
         "_retout_sites",
         "_startpoint",
+        "addr",
     )
+
+    addr: SootMethodDescriptor  # type: ignore[reportIncompatibleVariableOverride]
 
     def __init__(self, function_manager, addr, name=None, syscall=None):
         """
@@ -43,16 +48,10 @@ class SootFunction(Function):
         :param name:            (Optional) The name of the function.
         :param syscall:         (Optional) Whether this function is a syscall or not.
         """
-        self._dirty = False
-        self.meta_only = False
-        self.read_only = False
-        self.evicted = False
-        self._is_default_name = False
-        self._ran_cca = False
         self._transition_graph: networkx.DiGraph[CodeNode] = networkx.DiGraph()
         self._local_transition_graph = None
         # The Shimple CFG is already normalized.
-        self._normalized = True
+        self.normalized = True
 
         # block nodes at whose ends the function returns
         self._ret_sites = set()
@@ -70,7 +69,7 @@ class SootFunction(Function):
         self._call_sites = {}
         self.addr = addr
         self._function_manager = function_manager
-        self._is_syscall = syscall
+        self._is_syscall = bool(syscall)
         self._from_signature = None
 
         self._project = project = self._function_manager.kb.project
@@ -91,7 +90,7 @@ class SootFunction(Function):
             binary_name = os.path.basename(self.binary.binary)
 
         self._name = addr.__repr__()
-        self._binary_name = binary_name
+        self.binary_name = binary_name
 
         # Stack offsets of those arguments passed in stack variables
         self._argument_stack_variables = []
@@ -115,7 +114,7 @@ class SootFunction(Function):
         # Whether this function returns or not. `None` means it's not determined yet
         self._returning = None
 
-        self._is_alignment = None
+        self._is_alignment = False
 
         # Determine returning status for SimProcedures and Syscalls
         hooker = None
@@ -134,7 +133,7 @@ class SootFunction(Function):
 
         self._info = FunctionInfo(self)
         self._dirty = False
-        self.tags = ()  # store function tags. can be set manually by performing CodeTagging analysis.
+        self._tags = ()
 
     def normalize(self):
         # The Shimple CFG is already normalized.
@@ -189,17 +188,10 @@ class SootFunction(Function):
         N = the number of nodes in the graph,
         P = the number of connected components.
 
-        The cyclomatic complexity value is lazily computed and cached for future use.
-        Initially this value is None until it is computed for the first time
-
         :return: The cyclomatic complexity of the function.
         :rtype: int
         """
-        if self._cyclomatic_complexity is None:
-            self._cyclomatic_complexity = (
-                self.transition_graph.number_of_edges() - self.transition_graph.number_of_nodes() + 2
-            )
-        return self._cyclomatic_complexity
+        return self.transition_graph.number_of_edges() - self.transition_graph.number_of_nodes() + 2
 
     @property
     def block_addrs(self):
@@ -221,6 +213,9 @@ class SootFunction(Function):
         """
 
         return self._local_block_addrs
+
+    def local_block_count(self) -> int:
+        return len(self._local_block_addrs)
 
     def get_block(self, addr: int, size: int | None = None, byte_string: bytes | None = None):
         """
@@ -259,9 +254,12 @@ class SootFunction(Function):
 
     def __getstate__(self):
         # self._local_transition_graph is a cache. don't pickle it
-        d = {
-            k: getattr(self, k) for k in Function.__slots__ + self.__slots__ if k != "__weakref__" and hasattr(self, k)
-        }
+        d = self._core_state()
+        d.update(
+            (k, getattr(self, k))
+            for k in Function.__slots__ + self.__slots__
+            if k != "__weakref__" and hasattr(self, k)
+        )
         d["_local_transition_graph"] = None
         d["_project"] = None
         d["_function_manager"] = None
@@ -270,6 +268,9 @@ class SootFunction(Function):
     @property
     def endpoints(self):
         return list(itertools.chain(*self._endpoints.values()))
+
+    def has_endpoints(self) -> bool:
+        return len(self.endpoints) > 0
 
     @property
     def endpoints_with_type(self):
@@ -697,8 +698,7 @@ class SootFunction(Function):
         func.retaddr_on_stack = self.retaddr_on_stack
         func._sp_delta = self._sp_delta
         func._calling_convention = self._calling_convention
-        func._prototypes = dict(self._prototypes)
-        func._prototype_sources = dict(self._prototype_sources)
+        func._copy_prototypes_from(self)
         func._returning = self._returning
         func._is_alignment = self.is_alignment
         func.startpoint = self.startpoint
@@ -706,7 +706,7 @@ class SootFunction(Function):
         func._block_sizes = self._block_sizes.copy()
         func._local_blocks = self._local_blocks.copy()
         func._local_block_addrs = self._local_block_addrs.copy()
-        func._info = self._info.copy(func)
+        func._info = self.info.copy(func)
         func.tags = self.tags
         func._dirty = self._dirty
 

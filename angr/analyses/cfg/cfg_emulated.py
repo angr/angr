@@ -1370,6 +1370,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
                     self._indirect_jump_resolved(ij, ij.addr, None, resolved_targets)
             else:
                 # Try to resolve this indirect jump using heavier approaches
+                assert ij is not None
                 resolved_targets = self._process_one_indirect_jump(ij, func_graph_complete=False)
                 successors = self._convert_indirect_jump_targets_to_states(job, resolved_targets)
 
@@ -1378,7 +1379,7 @@ class CFGEmulated(ForwardAnalysis, CFGBase):  # pylint: disable=abstract-method
             else:
                 # It's unresolved. Add it to the wait list (but apparently we don't have any better way to resolve it
                 # right now).
-                self._indirect_jumps_to_resolve.add(ij)
+                self._indirect_jumps_to_resolve[ij] = None
 
         if not successors:
             # Get all successors of this block

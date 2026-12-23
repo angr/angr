@@ -47,6 +47,7 @@ class FlirtSigPropagation(Analysis):
                     continue
                 # only now do we need the matched function's name and an editable predecessor object
                 func_name = functions.get_func_name(func_addr)
+                assert func_name is not None
                 pred_func = functions.get_by_addr(pred_addr)
                 pred_func.from_signature = "flirt"
                 pred_func.is_default_name = False

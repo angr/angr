@@ -7,9 +7,13 @@ import os
 import subprocess
 import sys
 import unittest
+from typing import Any
+
+from sortedcontainers import SortedDict
 
 import angr
-from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
+from angr.knowledge_plugins.cfg import CFGModel
+from angr.knowledge_plugins.cfg.memory_data import MemoryData, MemoryDataSort
 from angr.knowledge_plugins.xrefs import XRef, XRefManager, XRefType
 from angr.rustylib import SegmentList
 from tests.common import bin_location
@@ -23,8 +27,8 @@ _HASH_SNIPPET = (
 class _ListOrderedXRefManager(XRefManager):
     """Returns xrefs in a fixed order so the test does not depend on set iteration order."""
 
-    def get_xrefs_by_dst(self, dst):
-        return sorted(super().get_xrefs_by_dst(dst), key=lambda r: -r.ins_addr)
+    def get_xrefs_by_dst(self, dst) -> Any:
+        return sorted(super().get_xrefs_by_dst(dst), key=lambda r: r.ins_addr or 0, reverse=True)
 
 
 class TestXRefs(unittest.TestCase):
@@ -55,6 +59,62 @@ class TestXRefs(unittest.TestCase):
         assert sort == MemoryDataSort.GOTPLTEntry
         assert size == 8
         assert cfg.model.memory_data[0x606FE0].sort == MemoryDataSort.GOTPLTEntry
+
+
+class TestXRefManager(unittest.TestCase):
+    @staticmethod
+    def _manager() -> tuple[XRefManager, CFGModel]:
+        model = CFGModel("CFGFast")
+        model.memory_data[0x100] = MemoryData(0x100, 8, MemoryDataSort.CodeReference)
+        no_kb: Any = None
+        xrefs = XRefManager(no_kb)
+        xrefs.bind_cfg_model(model)
+        for ins_addr, dst in ((0x10, 0x100), (0x14, 0x100), (0x14, 0x200), (0x20, 0x300), (0x30, 0x400)):
+            xrefs.add_xref(XRef(ins_addr=ins_addr, block_addr=0x10, stmt_idx=2, dst=dst, xref_type=XRefType.Offset))
+        return xrefs, model
+
+    def test_views_are_read_only(self):
+        xrefs, model = self._manager()
+        by_dst: Any = xrefs.xrefs_by_dst
+        assert len(by_dst) == 4 and list(by_dst) == [0x100, 0x200, 0x300, 0x400] and 0x100 in by_dst
+        assert {x.ins_addr for x in by_dst[0x100]} == {0x10, 0x14}
+        assert all(x.memory_data is model.memory_data[0x100] for x in by_dst[0x100])
+        # reading a missing key gives an empty set and does not create the key
+        assert by_dst[0x250] == set() and by_dst.get(0x250) is None and 0x250 not in by_dst
+        assert xrefs.get_next_xref_addr_by_dst(0x201) == 0x300
+        assert [k for k, _ in xrefs.xrefs_by_ins_addr.items()] == [0x10, 0x14, 0x20, 0x30]
+        with self.assertRaises(TypeError):
+            by_dst[0x250] = set()
+        # the returned sets are copies
+        by_dst[0x100].clear()
+        assert len(xrefs.get_xrefs_by_dst(0x100)) == 2
+
+    def test_region_queries(self):
+        xrefs, _ = self._manager()
+        ref = SortedDict({**xrefs.xrefs_by_dst})
+        for start in (-8, 0, 0x100, 0x101, 0x300, 0x400, 0x401, 2**64):
+            for end in (-1, 0, 0x100, 0x250, 0x300, 0x400, 0x500, 2**64, 2**64 + 8):
+                expected = set()
+                for k in ref.irange(start, end, inclusive=(True, False)):
+                    expected |= ref[k]
+                assert xrefs.get_xrefs_by_dst_region(start, end) == expected, (start, end)
+        # the end and the first address with an xref after it are not part of the result
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x10, 0x14)} == {0x10}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x15)} == {0x14}
+        assert {x.ins_addr for x in xrefs.get_xrefs_by_ins_addr_region(0x11, 0x21)} == {0x14, 0x20}
+        assert xrefs.get_xrefs_by_ins_addr_region(0x15, 0x20) == set()
+        assert xrefs.get_xrefs_by_ins_addr_region(0x14, 0x14) == set()
+        for minimum, maximum in ((-8, None), (None, 2**64), (-8, 2**64), (2**64, None), (None, -8)):
+            assert list(xrefs.xrefs_by_dst.irange(minimum, maximum)) == list(ref.irange(minimum, maximum))
+
+    def test_copy_and_clear(self):
+        xrefs, model = self._manager()
+        clone = xrefs.copy()
+        clone.add_xref(XRef(ins_addr=0x40, dst=0x100, xref_type=XRefType.Read))
+        assert len(xrefs.get_xrefs_by_dst(0x100)) == 2 and len(clone.get_xrefs_by_dst(0x100)) == 3
+        assert next(iter(clone.get_xrefs_by_dst(0x100))).memory_data is model.memory_data[0x100]
+        clone.clear()
+        assert len(clone.xrefs_by_ins_addr) == 0 and len(xrefs.xrefs_by_ins_addr) == 4
 
 
 if __name__ == "__main__":

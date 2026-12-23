@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Iterator
+from typing import overload
 
 
 class InsAddrList:
@@ -53,7 +54,11 @@ class InsAddrList:
     def __bool__(self) -> bool:
         return len(self._ins_sizes) > 0
 
-    def __getitem__(self, idx):
+    @overload
+    def __getitem__(self, idx: int) -> int: ...
+    @overload
+    def __getitem__(self, idx: slice) -> list[int]: ...
+    def __getitem__(self, idx: int | slice) -> int | list[int]:
         if isinstance(idx, slice):
             return [self[i] for i in range(*idx.indices(len(self._ins_sizes)))]
         if idx < 0:

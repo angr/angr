@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
 
+import io
 import logging
 import os
 import struct
@@ -276,6 +277,100 @@ class TestCfgfastDataReferences(unittest.TestCase):
         irsb = pyvex.lift(code, 0, proj.arch)
         assert any(isinstance(const.value, float) for const in irsb.all_constants)
         cfg._collect_data_references_by_scanning_stmts(irsb, 0)
+
+
+BLOB_BASE = 0x400000
+
+
+def _amd64_data_blob() -> bytes:
+    """Code with RIP-relative references to strings, a wide string, a pointer array and raw bytes."""
+    data_off = 0x100
+    code = bytearray()
+    data = bytearray()
+    targets = {}
+
+    def put(name, blob):
+        targets[name] = data_off + len(data)
+        data.extend(blob)
+
+    put("s1", b"Hello, ")  # not null-terminated, merged with s2
+    put("s2", b"world!\x00")
+    put("w", "Wide string!".encode("utf-16-le") + b"\x00\x00")
+    data.extend(b"\x00" * (-len(data) % 8))
+    put("parr", b"\x00" * 24)
+    put("q", struct.pack("<Q", 0x1122334455667788))
+    put("t1", b"pointed-to text\x00")
+    put("t2", b"another one\x00")
+    put("raw", bytes(range(0x80, 0xC0)))
+    put("tail", b"zz")
+    struct.pack_into(
+        "<QQQ",
+        data,
+        targets["parr"] - data_off,
+        BLOB_BASE + targets["t1"],
+        BLOB_BASE + targets["t2"],
+        BLOB_BASE + targets["raw"],
+    )
+    for i, name in enumerate(("s1", "s2", "w", "parr", "q", "raw")):
+        # lea r64, [rip + disp32]
+        disp = targets[name] - (len(code) + 7)
+        code += bytes([0x48, 0x8D, 0x05 | (i << 3)]) + struct.pack("<i", disp)
+    code += b"\xc3"
+    code += b"\x90" * (data_off - len(code))
+    return bytes(code + data)
+
+
+def _guess_custom_sort(model, irsb, irsb_addr, stmt_idx, data_addr, max_size):  # pylint:disable=unused-argument
+    if data_addr % 16 == 0:
+        return "custom-sort", 4
+    return None, None
+
+
+BLOB_MEMORY_DATA = {
+    "AMD64-handler": [
+        (43, 212, "unknown", None, None, None, None),
+        (256, 7, "string", 13, 7, None, b"Hello, world!"),
+        (263, 7, "string", None, 7, None, b"world!"),
+        (270, 24, "unicode", None, 26, None, b"W\x00i\x00d\x00e\x00 \x00s\x00t\x00r\x00i\x00n\x00g\x00!\x00"),
+        (294, 2, "alignment", None, None, None, None),
+        (296, 24, "pointer-array", None, None, None, None),
+        (320, 4, "custom-sort", None, 8, None, None),
+        (328, 16, "string", None, 28, None, b"pointed-to text"),
+        (344, 12, "string", None, 78, 304, b"another one"),
+        (356, 64, "unknown", None, None, None, None),
+    ],
+}
+
+
+class TestDataTidyRecorded(unittest.TestCase):
+    @staticmethod
+    def _memory_data(cfg, base: int = 0) -> list[tuple]:
+        return [
+            (
+                addr - base,
+                md.size,
+                md.sort,
+                md.reference_size,
+                md.max_size,
+                None if md.pointer_addr is None else md.pointer_addr - base,
+                md.content,
+            )
+            for addr, md in cfg.model.memory_data.items()
+        ]
+
+    @staticmethod
+    def _blob_cfg(data: bytes, arch: str, **kwargs):
+        proj = angr.Project(
+            io.BytesIO(data),
+            main_opts={"backend": "blob", "arch": arch, "base_addr": BLOB_BASE, "entry_point": BLOB_BASE},
+            auto_load_libs=False,
+        )
+        return proj.analyses.CFGFast(normalize=False, **kwargs)
+
+    def test_amd64_blob_with_guessing_handler(self):
+        cfg = self._blob_cfg(_amd64_data_blob(), "AMD64", data_type_guessing_handlers=[_guess_custom_sort])
+        assert self._memory_data(cfg, BLOB_BASE) == BLOB_MEMORY_DATA["AMD64-handler"]
+        assert cfg._seg_list.occupied_by_sort(BLOB_BASE + 320) == "custom-sort"
 
 
 if __name__ == "__main__":

@@ -138,7 +138,7 @@ class RustDecompilationTarget(unittest.TestCase):
                 )
             else:
                 proj.analyses.CFGFast(normalize=True)
-            callgraph = proj.kb.functions.callgraph
+            callgraph = proj.kb.functions.callgraph.to_networkx()
             ccc_funcs = set(func_addrs)
             for addr in func_addrs:
                 if self.CCC_CALL_DEPTH is None:
@@ -410,7 +410,7 @@ class TestRustFormatMacrosTemplateLayout(unittest.TestCase):
             )
         else:
             recover_call_tree_cfg(proj, func_addrs, depth=call_depth)
-        callgraph = proj.kb.functions.callgraph
+        callgraph = proj.kb.functions.callgraph.to_networkx()
         ccc_funcs = set(func_addrs)
         for addr in func_addrs:
             if call_depth is None:
@@ -549,7 +549,7 @@ class TestGrexMain(unittest.TestCase):
     def test_option_returned_in_two_registers(self):
         proj = angr.Project(_rust_showcase_binary("grex"), auto_load_libs=False)
         recover_call_tree_cfg(proj, [self.FUNC_ADDR], depth=2)
-        callgraph = proj.kb.functions.callgraph
+        callgraph = proj.kb.functions.callgraph.to_networkx()
         ccc_funcs = set(networkx.single_source_shortest_path_length(callgraph, self.FUNC_ADDR, cutoff=2))
         proj.analyses.CompleteCallingConventions(prioritize_func_addrs=ccc_funcs, skip_other_funcs=True)
         proj.rustc_version = "1.92.0"

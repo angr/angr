@@ -45,11 +45,27 @@ class GotoSimplifier(SequenceWalker):
         self._function = function
         self._kb = kb
         self.irreducible_gotos = set()
+        self._outside_target_addrs: set[int] | None = None
 
         super().__init__(handlers)
         self._node_addrs: set[int] = NodeAddressFinder(node).addrs
 
         self.walk(node)
+
+    def _outside_targets(self) -> set[int]:
+        """
+        Get the addresses of the blocks of other functions that this function jumps to.
+        """
+        if self._outside_target_addrs is None:
+            if self._function is None:
+                self._outside_target_addrs = set()
+            else:
+                self._outside_target_addrs = {
+                    dst.addr
+                    for _, dst, data in self._function.transition_graph.edges(data=True)
+                    if data.get("outside", False)
+                }
+        return self._outside_target_addrs
 
     def _handle_sequencenode(self, node, successor=None, **kwargs):
         """
@@ -129,8 +145,9 @@ class GotoSimplifier(SequenceWalker):
                 goto_target = last_stmt.target.value
                 if successor and goto_target == successor.addr:
                     can_remove = True
-                elif goto_target not in self._node_addrs:
-                    # the target block has been removed and is no longer exist. we assume this goto is useless
+                elif goto_target not in self._node_addrs and goto_target not in self._outside_targets():
+                    # The target block has been removed, so we assume this goto is useless. We keep a goto to a block
+                    # of another function that this function jumps to, such as a tail shared with another function.
                     can_remove = True
                 else:
                     can_remove = False

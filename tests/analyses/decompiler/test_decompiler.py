@@ -2527,7 +2527,8 @@ class TestDecompiler(unittest.TestCase):
         # a region-scoped CFG subtly changes the recovered return type of align_nstrftime, so the
         # whole-binary CFG must stay; CompleteCallingConventions is scoped to the call tree instead.
         cfg = proj.analyses.CFGFast(normalize=True)
-        funcs = networkx.descendants(proj.kb.functions.callgraph, 0x40ADE4) | {0x40ADE4}  # print_long_format
+        callgraph = proj.kb.functions.callgraph.to_networkx()
+        funcs = networkx.descendants(callgraph, 0x40ADE4) | {0x40ADE4}  # print_long_format
         proj.analyses.CompleteCallingConventions(cfg=cfg, prioritize_func_addrs=funcs, skip_other_funcs=True)
         return proj
 

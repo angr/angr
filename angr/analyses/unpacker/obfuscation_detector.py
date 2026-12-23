@@ -57,7 +57,7 @@ class ObfuscationDetector(Analysis):
         high_clc = False  # pylint:disable=unused-variable
 
         if self.project.arch.name == "AMD64":
-            cg = self.kb.functions.callgraph
+            cg = self.kb.functions.callgraph.to_networkx()
             sccs = networkx.strongly_connected_components(cg)
 
             for scc in sccs:

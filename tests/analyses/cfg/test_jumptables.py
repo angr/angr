@@ -19,7 +19,7 @@ from angr.knowledge_plugins.cfg import IndirectJumpType
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import IndirectJump
 
-from tests.common import bin_location
+from tests.common import bin_location, python_indirect_jump_resolvers
 
 test_location = os.path.join(bin_location, "tests")
 l = logging.getLogger("angr.tests.test_jumptables")
@@ -3045,6 +3045,30 @@ class TestJumpTableResolver(unittest.TestCase):
             0x18E5A,
         ]
 
+    def test_table_checks_only_behind_the_rust_resolver(self):
+        # a base state turns the Rust resolvers off for the run; the Python resolver then works as on its own
+        for with_base_state, expected in ((False, True), (True, False)):
+            p = angr.Project(os.path.join(test_location, "x86_64", "switch_0"), auto_load_libs=False)
+            resolvers = python_indirect_jump_resolvers(p)
+            base_state = p.factory.blank_state() if with_base_state else None
+            cfg = p.analyses[CFGFast].prep()(normalize=True, indirect_jump_resolvers=resolvers, base_state=base_state)
+            assert len(cfg.model.jump_tables) == 1
+            checks = [r.check_tables_in_run for r in resolvers if isinstance(r, JumpTableResolver)]
+            assert checks == [expected]
+
+    def test_indirect_jump_target_limit(self):
+        p = angr.Project(os.path.join(test_location, "x86_64", "cfg_switches"), auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(normalize=True)
+        assert sorted(cfg.model.jump_tables) == [0x40053A, 0x4005BC, 0x40065A, 0x4006E1]
+        # the smallest table has 6 entries
+        cfg = p.analyses[CFGFast].prep()(normalize=True, indirect_jump_target_limit=5)
+        assert not cfg.model.jump_tables
+
+    def test_amd64_jumptable_with_5000_entries(self):
+        p = angr.Project(os.path.join(test_location, "x86_64", "jumptable_5000"), auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(normalize=True)
+        assert len(cfg.model.jump_tables[0x401028].jumptable_entries) == 5000
+
     def test_amd64_rust_jumptable_single_block_no_overbound_check(self):
         p = angr.Project(
             os.path.join(test_location, "x86_64", "1cbbf108f44c8f4babde546d26425ca5340dccf878d306b90eb0fbec2f83ab51"),
@@ -3676,6 +3700,7 @@ class TestJumpTableResolverConstantsFarFromJump(unittest.TestCase):
 
         jump = cfg.indirect_jumps[0x409605]
         assert jump.jumptable_addr == 0x4071CC
+        assert jump.jumptable_entries is not None
         assert len(jump.jumptable_entries) == 136
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 

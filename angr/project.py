@@ -15,6 +15,7 @@ import cle
 from archinfo.arch_soot import ArchSoot, SootAddressDescriptor
 
 from angr.knowledge_base import KnowledgeBase
+from angr.knowledge_plugins.functions.function_manager import DEFAULT_FUNCTION_CACHE_LIMIT
 
 from .analyses.analysis import AnalysesHub, AnalysesHubWithDefault
 from .engines.pcode.lifter import PcodeBasicBlockLifter
@@ -27,6 +28,7 @@ from .simos import SimOS, os_mapping
 
 if TYPE_CHECKING:
     from angr.go.utils.version import GoVersionRange
+    from angr.rustylib.cfg_scan import LoaderSnapshot
 
 l = logging.getLogger(name=__name__)
 
@@ -76,7 +78,9 @@ CACHE_CONFIG_KEYS = {"functions", "cfg_nodes", "cfg_segment_bytes"}
 # Graphs of binaries with more executable code than this are paged to the RuntimeDb.
 CFG_PAGED_EXECUTABLE_BYTES = 1024 * 1024
 CFG_SEGMENT_BUDGET_MIN = 128 * 1024 * 1024
-CFG_SEGMENT_BUDGET_MAX = 512 * 1024 * 1024
+CFG_SEGMENT_BUDGET_MAX = 1024 * 1024 * 1024
+# The default budget for resident CFG graph segments in bytes per byte of executable code.
+CFG_SEGMENT_BUDGET_PER_CODE_BYTE = 32
 _SIM_LIBRARY_COMPATIBILITY_ALIASES = {"wsock32.dll": "ws2_32.dll"}
 
 _UNSET = object()
@@ -126,6 +130,9 @@ class Project:
     arch: archinfo.Arch
     # class-level default so that projects unpickled from before this attribute existed still work
     _language_confidence: str | None = None
+    # The number of changes of `_sim_procedures`. CFGFast uses this value to tell when its copy of the hooks is stale.
+    # Remember to update this number if you add code that changes `_sim_procedures`.
+    _hook_version: int = 0
 
     def __init__(
         self,
@@ -268,6 +275,8 @@ class Project:
         self._language_confidence: str | None = None
         self._detected_languages: list[str] | None = None
         self._go_version_range: Any = _UNSET
+        # (key, snapshot) of the last loader_snapshot()
+        self._loader_snapshot_cache: tuple[tuple, LoaderSnapshot] | None = None
         self.is_java_project = isinstance(self.arch, ArchSoot)
         self.is_java_jni_project = isinstance(self.arch, ArchSoot) and getattr(
             self.simos, "is_javavm_with_jni_support", False
@@ -610,6 +619,7 @@ class Project:
         #    l.error("Consider also using angr.SIM_LIBRARIES instead of angr.SIM_PROCEDURES or angr.procedures.")
 
         self._sim_procedures[addr] = hook
+        self._hook_version += 1
         return None
 
     def is_hooked(self, addr) -> bool:
@@ -647,6 +657,7 @@ class Project:
             return
 
         del self._sim_procedures[addr]
+        self._hook_version += 1
 
     def hook_symbol(self, symbol_name, simproc, kwargs=None, replace: bool | None = None):
         """
@@ -771,6 +782,7 @@ class Project:
                 new_sim_procedures[key_address] = simproc_obj
 
         self._sim_procedures = new_sim_procedures
+        self._hook_version += 1
 
     #
     # A convenience API (in the style of triton and manticore) for symbolic execution.
@@ -859,6 +871,7 @@ class Project:
                     "analyses",
                     "_llm_client",
                     "_pcode_block_lifter",
+                    "_loader_snapshot_cache",
                 }
             }
         finally:
@@ -869,6 +882,7 @@ class Project:
         self.__dict__.setdefault("_go_version_range", _UNSET)
         self._llm_client = _UNSET
         self._pcode_block_lifter = None
+        self._loader_snapshot_cache = None
         try:
             self._initialize_analyses_hub()
         except AngrNoPluginError:
@@ -990,6 +1004,24 @@ class Project:
             self._go_version_range = go_version_range(self)
         return self._go_version_range
 
+    def loader_snapshot(self) -> LoaderSnapshot:
+        """
+        A LoaderSnapshot of the loader, rebuilt only when objects are loaded or removed, a memory backer is added or
+        replaced, or an object gains symbols. The snapshot shares the backers, so in-place memory writes are visible.
+        """
+        from angr.analyses.cfg import loader_snapshot  # pylint:disable=import-outside-toplevel
+
+        loader = self.loader
+        key = (
+            tuple((id(obj), len(obj.symbols)) for obj in loader.all_objects),
+            tuple((start, id(data)) for start, data in loader.memory.backers()),
+        )
+        cached = self._loader_snapshot_cache
+        if cached is None or cached[0] != key:
+            cached = (key, loader_snapshot.build_loader_snapshot(loader, self.arch))
+            self._loader_snapshot_cache = cached
+        return cached[1]
+
     @property
     def goos(self) -> str | None:
         """The main binary's GOOS, when its container format tells."""
@@ -1020,10 +1052,10 @@ class Project:
                 sz = None
 
         if sz is None:
-            return 5000  # sigh
+            return DEFAULT_FUNCTION_CACHE_LIMIT  # sigh
         if sz < 256 * 1024:
             return None  # if the binary is small, don't cache functions
-        return min(((sz // 512) // 100 + 1) * 100, 5000)
+        return DEFAULT_FUNCTION_CACHE_LIMIT
 
     def get_cfg_node_cache_limit(self) -> int | None:
         """
@@ -1072,11 +1104,13 @@ class Project:
         """
         Byte budget for resident CFG graph segments (cache_limits key ``cfg_segment_bytes``); a graph with a budget
         is paged to the RuntimeDb from the start. None keeps the graph fully resident. By default only binaries with
-        more than CFG_PAGED_EXECUTABLE_BYTES of executable code are paged.
+        more than CFG_PAGED_EXECUTABLE_BYTES of executable code are paged, and their budget is
+        CFG_SEGMENT_BUDGET_PER_CODE_BYTE times the executable code size, limited to the range between
+        CFG_SEGMENT_BUDGET_MIN and CFG_SEGMENT_BUDGET_MAX.
         """
         if "cfg_segment_bytes" in self.cache_limits:
             return self.cache_limits["cfg_segment_bytes"]
         code = self.executable_bytes()
         if code <= CFG_PAGED_EXECUTABLE_BYTES:
             return None
-        return min(max(CFG_SEGMENT_BUDGET_MIN, code * 16), CFG_SEGMENT_BUDGET_MAX)
+        return min(max(CFG_SEGMENT_BUDGET_MIN, code * CFG_SEGMENT_BUDGET_PER_CODE_BYTE), CFG_SEGMENT_BUDGET_MAX)

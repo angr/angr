@@ -89,6 +89,8 @@ class TestRuntimeDbMapResize(unittest.TestCase):
         late_reader = threading.Thread(target=read_later)
         late_reader.start()
         assert not read.wait(0.05)
+        # a pending resize does not release mapped pages
+        assert not self.rtdb.release_mapped_pages()
 
         close.set()
         assert read.wait(5)

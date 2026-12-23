@@ -322,13 +322,15 @@ class PropagatorAnalysis(ForwardAnalysis, Analysis):  # pylint:disable=abstract-
         """
 
         # Filter replacements and remove all TOP values
-        if self.model.replacements is not None:
-            for codeloc in list(self.model.replacements.keys()):
+        replacements = self.model.replacements
+        if replacements is not None:
+            assert isinstance(replacements, dict)
+            for codeloc in list(replacements.keys()):
                 filtered_rep = {}
-                for k, v in self.model.replacements[codeloc].items():
+                for k, v in replacements[codeloc].items():
                     if isinstance(v, claripy.ast.Base) and not PropagatorState.is_top(v):
                         filtered_rep[k] = v
-                self.model.replacements[codeloc] = filtered_rep
+                replacements[codeloc] = filtered_rep
 
         if self._cache_results:
             self.kb.propagations.update(self.prop_key, self.model)
