@@ -6572,30 +6572,44 @@ class Clinic(Analysis, Serializable):
     def _it_arms_end(self, ctx_addr: int, ite_ins_addr: int, first_insn_end: int, block_end: int) -> int:
         """
         Find the end of the run of THUMB instructions after ite_ins_addr that are predicated on the condition of the
-        ITE at ite_ins_addr or on its negation.
+        ITE at ite_ins_addr or on its negation. The run may span several IT blocks.
         """
         block = self._lift_with_context(ctx_addr, block_end)
         if block is None:
             return first_insn_end
         tmp_defs = BlockDefs(block.statements).tmps
         conds_by_insn: dict[int, list[Expression]] = {}
+        # An IT instruction only writes ITSTATE and the instruction pointer
+        it_insn_regs = {self.project.arch.registers[name][0] for name in ("itstate", "pc")}
+        non_it_insns: set[int] = set()
         for stmt in block.statements:
             if stmt.tags["ins_addr"] < ite_ins_addr:
                 continue
             conds = conds_by_insn.setdefault(stmt.tags["ins_addr"], [])
+            if not (
+                isinstance(stmt, Assignment)
+                and isinstance(stmt.dst, AILRegister)
+                and stmt.dst.reg_offset in it_insn_regs
+            ):
+                non_it_insns.add(stmt.tags["ins_addr"])
             if isinstance(stmt, Assignment) and isinstance(stmt.src, ailment.Expr.ITE):
                 conds.append(self._ite_condition(stmt.src, tmp_defs))
             elif isinstance(stmt, ailment.Stmt.Store) and isinstance(stmt.data, ailment.Expr.ITE):
                 conds.append(self._ite_condition(stmt.data, tmp_defs))
         ref = None
+        it_insn_addr = None
         for ins_addr, conds in conds_by_insn.items():
             if ins_addr == ite_ins_addr:
                 if not conds:
                     return first_insn_end
                 ref = conds[0]
+            elif ins_addr not in non_it_insns and it_insn_addr is None:
+                it_insn_addr = ins_addr
             elif ref is None or len(conds) != 1 or self._same_condition(ref, conds[0]) is None:
-                return ins_addr
-        return block_end
+                return ins_addr if it_insn_addr is None else it_insn_addr
+            else:
+                it_insn_addr = None
+        return block_end if it_insn_addr is None else it_insn_addr
 
     def _select_ite_arms(self, block: ailment.Block, take_true: bool, all_related: bool, start_idx: int = 0) -> bool:
         """

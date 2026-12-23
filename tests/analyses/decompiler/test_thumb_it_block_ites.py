@@ -124,6 +124,12 @@ class TestThumbITBlockITEs(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         assert re.search(r"\bsub_1041\(a0 \+ 1\b", dec.codegen.text) is not None
 
+    def test_two_it_blocks_on_one_condition(self):
+        # HAL_I2C_ER_IRQHandler in STM32Cube: lsls r0, r5, #0x17; itttt mi; ldrmi r2, [r4, #0x40]; orrmi r2, r2, #1;
+        # strmi r2, [r4, #0x40]; mvnmi r2, #0x100; it mi; strmi r2, [r3, #0x14]
+        text = decompile(I2C, 0x8002411, window=0x200)
+        assert re.search(r"a0->field_40 = a0->field_40 \| 1;\n\s+v\d+->field_14 = 0xfffffeff;\n\s+}", text) is not None
+
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]
         text = decompile(SDRAM, 0x8000E95)
