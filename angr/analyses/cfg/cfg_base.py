@@ -2488,7 +2488,7 @@ class CFGBase(Analysis):
         project = self.project
         records = []
         for addr, graph, syscall, simproc, plt, ret, info in funcs:
-            if fm.is_plt_cached(addr) if plt is None else plt:
+            if fm.is_plt_stub_addr(addr) if plt is None else plt:
                 plt_addrs.add(addr)
             normalized = (
                 prenormalize
@@ -2568,7 +2568,7 @@ class CFGBase(Analysis):
                 x87_funcs,
                 prenormalize,
                 fm.get_binary_name_cached,
-                fm.is_plt_cached,
+                fm.is_plt_stub_addr,
             )
         ) is not None:
             plain_funcs, funcs = chunk

@@ -32,6 +32,7 @@ from .callgraph import CallGraph
 from .function import Function, FunctionRecord, demangle_function_name
 from .function_index import (
     FLAG_ALIGNMENT,
+    FLAG_PLT,
     FLAG_SIMPROCEDURE,
     FLAG_SYSCALL,
     AnyFunctionIndex,
@@ -1227,7 +1228,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
                 func.local_block_count(),
                 func.from_signature,
                 func.name,
-                function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
+                function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt),
             )
             if func.tags:
                 self._func_tags[addr] = func.tags
@@ -1329,7 +1330,10 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         with open(filepath, "w", encoding="utf-8") as f:
             f.writelines(f"{src:#x}\tDirectEdge\t{dst:#x}\n" for src, dst in self.callgraph.edges())
 
-    def is_plt_cached(self, addr: int) -> bool:
+    def is_plt_stub_addr(self, addr: int) -> bool:
+        """
+        Whether the loader lists an address as a PLT stub. A new function at a PLT stub address is a PLT function.
+        """
         if addr_overflow(addr):
             return False
         cached = self._index.plt_cached(addr)
@@ -1406,11 +1410,11 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def set_function_flag(self, addr: K, flag: int, v: bool) -> None:
         """
-        Update one cached flag of a function. Called by the setters of Function.is_syscall, Function.is_simprocedure
-        and Function.is_alignment.
+        Update one cached flag of a function. Called by the setters of Function.is_syscall, Function.is_simprocedure,
+        Function.is_alignment and Function.is_plt.
 
         :param addr:    Address of the function.
-        :param flag:    FLAG_SYSCALL, FLAG_SIMPROCEDURE or FLAG_ALIGNMENT.
+        :param flag:    FLAG_SYSCALL, FLAG_SIMPROCEDURE, FLAG_ALIGNMENT or FLAG_PLT.
         :param v:       The new value of the flag.
         """
         self._index.set_flag(addr, flag, v)
@@ -1426,7 +1430,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func = self._function_map.get(addr, None, meta_only=True)
             if func is None:
                 return False
-            flags = function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment)
+            flags = function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt)
             self._index.set_flags(addr, flags)
         return bool(flags & flag)
 
@@ -1447,6 +1451,12 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         Whether a function is an alignment function, without loading the Function object.
         """
         return self._flag_cached(addr, FLAG_ALIGNMENT)
+
+    def is_plt_cached(self, addr: K) -> bool:
+        """
+        Whether a function is a PLT function, without loading the Function object.
+        """
+        return self._flag_cached(addr, FLAG_PLT)
 
     def get_binary_name_cached(self, addr: int) -> str | None:
         if addr_overflow(addr):
@@ -1818,7 +1828,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func.local_block_count(),
             func.from_signature,
             func.name,
-            function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
+            function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt),
         )
 
         self.set_func_tags(addr, func.tags)

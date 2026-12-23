@@ -52,7 +52,7 @@ from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
 
-from .function_index import FLAG_ALIGNMENT, FLAG_SIMPROCEDURE, FLAG_SYSCALL
+from .function_index import FLAG_ALIGNMENT, FLAG_PLT, FLAG_SIMPROCEDURE, FLAG_SYSCALL
 from .function_parser import FunctionParser
 from .transition_graph import TransitionGraph
 
@@ -463,7 +463,7 @@ class Function(FunctionCore, Serializable):
         else:
             if self._function_manager is not None:
                 # use the faster cached version
-                self._is_plt = self._function_manager.is_plt_cached(addr)
+                self._is_plt = self._function_manager.is_plt_stub_addr(addr)
             else:
                 # Whether this function is a PLT entry or not is primarily relying on the PLT detection in CLE; it may
                 # also be updated (to True) during CFG recovery.
@@ -685,6 +685,20 @@ class Function(FunctionCore, Serializable):
         self._is_alignment = v
         if self._function_manager is not None:
             self._function_manager.set_function_flag(self.addr, FLAG_ALIGNMENT, v)
+        self.mark_dirty()
+
+    @_core_property
+    def is_plt(self) -> bool: ...
+
+    @is_plt.setter
+    def is_plt(self, v: bool) -> None:
+        if self._is_plt == v:
+            return
+        if self.read_only:
+            self._check_writable()
+        self._is_plt = v
+        if self._function_manager is not None:
+            self._function_manager.set_function_flag(self.addr, FLAG_PLT, v)
         self.mark_dirty()
 
     @property
@@ -1033,8 +1047,6 @@ class Function(FunctionCore, Serializable):
         info._func = self
         if self._function_manager is not None:
             self._function_manager.index_key_func_addrs(self)
-
-    # is_plt is a FunctionCore property. Setting it to a new value marks the function dirty.
 
     #
     # Graph store access

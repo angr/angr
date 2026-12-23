@@ -5,9 +5,11 @@ from __future__ import annotations
 __package__ = __package__ or "tests.knowledge_plugins.functions"  # pylint:disable=redefined-builtin
 
 import os
+import tempfile
 import unittest
 
 import angr
+from angr.angrdb import AngrDB
 from angr.knowledge_plugins.functions.function_manager import FunctionManager, SpillingFunctionDict
 from tests.common import bin_location
 
@@ -104,6 +106,53 @@ class TestFunctionFlags(unittest.TestCase):
         assert func.is_alignment
         assert not func.dirty
         assert func.serialize() == stored
+
+    def test_plt_flag_agrees_with_functions(self):
+        proj = angr.Project(self.bin_path, auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        fm = proj.kb.functions
+        plt_addrs = {addr for addr, func in fm.items() if func.is_plt}
+        assert plt_addrs
+        assert all(fm.is_plt_cached(addr) == (addr in plt_addrs) for addr in fm)
+
+        # a function that CFG recovery marks as a PLT function is not a PLT stub of the loader
+        main = fm["main"].addr
+        fm[main].is_plt = True
+        assert fm.is_plt_cached(main)
+        assert not fm.is_plt_stub_addr(main)
+
+        fm.cache_limit = 1
+        function_map = fm._function_map
+        assert isinstance(function_map, SpillingFunctionDict)
+        function_map.evict_all_cached()
+        self._assert_no_loads(fm)
+        assert {addr for addr in fm if fm.is_plt_cached(addr)} == plt_addrs | {main}
+        assert not fm.is_plt_cached(0x12345)
+
+    def test_plt_flag_of_functions_that_cfg_recovery_marks(self):
+        bin_path = os.path.join(test_location, "x86_64", "windows", "control_flow_guard_test.exe")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        fm = proj.kb.functions
+        plt_addrs = {addr for addr, func in fm.items() if func.is_plt}
+        # the loader does not list PLT stubs for a PE file
+        assert plt_addrs
+        assert not any(fm.is_plt_stub_addr(addr) for addr in plt_addrs)
+        assert {addr for addr in fm if fm.is_plt_cached(addr)} == plt_addrs
+
+    def test_plt_flag_after_loading_angrdb(self):
+        proj = angr.Project(self.bin_path, auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True)
+        fm = proj.kb.functions
+        main = fm["main"].addr
+        fm[main].is_plt = True
+        expected = {addr for addr, func in fm.items() if func.is_plt}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "fauxware.adb")
+            AngrDB(proj).dump(db_path)
+            loaded = AngrDB().load(db_path).kb.functions
+            assert {addr for addr in loaded if loaded.is_plt_cached(addr)} == expected
 
 
 if __name__ == "__main__":

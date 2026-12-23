@@ -235,6 +235,7 @@ struct IrrationalStarts {
 /// What the function index records of a function that `take_records` stored as a record.
 struct RecordMeta {
     name: String,
+    is_plt: bool,
     returning: Option<bool>,
     block_count: usize,
     size: u64,
@@ -278,6 +279,7 @@ type TakenRecords<'py> = (Vec<PlainFunction<'py>>, Vec<TakenFunction<'py>>);
 const INDEX_FLAG_SYSCALL: u8 = 1;
 const INDEX_FLAG_SIMPROCEDURE: u8 = 2;
 const INDEX_FLAG_ALIGNMENT: u8 = 4;
+const INDEX_FLAG_PLT: u8 = 8;
 
 /// `CFGBase._to_snippet(addr=..., size=..., thumb=..., base_state=...)`
 const SNIP_CFG: u8 = 0;
@@ -1474,7 +1476,7 @@ impl FunctionsBuilder {
     /// The first call indexes the key functions of all `info` copies in `index`. `labels` is `dict(kb.labels)`,
     /// `x87_funcs` the dict of `update_node_functions`, `prenormalize` whether a function without blocks sharing an
     /// end address is stored as normalized, and `binary_name_of` and `is_plt_of` are
-    /// `FunctionManager.get_binary_name_cached` and `FunctionManager.is_plt_cached`.
+    /// `FunctionManager.get_binary_name_cached` and `FunctionManager.is_plt_stub_addr`.
     ///
     /// `register_records` must be called before the next call.
     #[expect(clippy::too_many_arguments)]
@@ -1616,6 +1618,7 @@ impl FunctionsBuilder {
                 addr,
                 record: Some(RecordMeta {
                     name,
+                    is_plt,
                     returning: r.returning,
                     block_count: graph.local_count(),
                     size: graph.local_size(),
@@ -1660,7 +1663,7 @@ impl FunctionsBuilder {
                     INDEX_FLAG_ALIGNMENT
                 } else {
                     0
-                };
+                } | if func.is_plt { INDEX_FLAG_PLT } else { 0 };
                 index.function_added(
                     p.addr,
                     func.returning,
@@ -1677,7 +1680,7 @@ impl FunctionsBuilder {
                 meta.block_count,
                 None,
                 &meta.name,
-                0,
+                if meta.is_plt { INDEX_FLAG_PLT } else { 0 },
             );
             index.set_size_info(p.addr, meta.size, meta.cyclomatic_complexity);
             index.add(p.addr);
