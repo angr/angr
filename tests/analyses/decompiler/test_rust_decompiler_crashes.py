@@ -11,6 +11,7 @@ import unittest
 import networkx
 
 import angr
+from angr.analyses import Decompiler
 from tests.common import bin_location, recover_call_tree_cfg
 
 RUST_BINARIES_BASE = os.path.join(bin_location, "tests", "x86_64", "rust")
@@ -42,6 +43,26 @@ class TestRustDecompilerCrashes(unittest.TestCase):
         # for one predecessor; RustCallingConvention used to fail with "expected an Expression"
         with self.assertNoLogs("angr.rust.analyses.rust_calling_convention.rust_calling_convention", level="ERROR"):
             _decompile_rust("hexyl", 0x464240, depth=1)
+
+    def test_extra_def_reference_kept_by_stack_vvar_rewrite(self):
+        # curve25519_dalek::edwards::EdwardsBasepointTable::basepoint_mul: FunctionPrototypeInference turns each
+        # return-buffer call into an assignment to a new stack vvar and redirects the slot's uses to it. It also
+        # redirected the memcpy destinations that redefine the slot (References tagged extra_def), so the statements'
+        # extra_defs named vvars that were no longer defined and the next SSA pass failed with "extra_def tag was
+        # dropped"
+        proj = angr.Project(
+            os.path.join(
+                bin_location, "tests", "x86_64", "1cbbf108f44c8f4babde546d26425ca5340dccf878d306b90eb0fbec2f83ab51"
+            ),
+            auto_load_libs=False,
+        )
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.RustSymbolRecovery()
+        proj.analyses.TypeDBLoader()
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[0x40F3F0], cfg=cfg.model, flavor="rust")
+        assert dec.codegen is not None and dec.codegen.text is not None
+        # the rust passes ran: the point doubling's return buffer became its return value
+        assert " = curve25519_dalek::backend::serial::curve_models::ProjectivePoint::double(&" in dec.codegen.text
 
 
 if __name__ == "__main__":
