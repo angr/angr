@@ -32,12 +32,43 @@ import archinfo
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Expression, Extract, Insert, VirtualVariable
+from angr.ailment.block_walker import AILBlockViewer
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Const,
+    Expression,
+    Extract,
+    Insert,
+    StackBaseOffset,
+    UnaryOp,
+    UnaryOpKind,
+    VirtualVariable,
+)
 from angr.ailment.statement import Assignment, Statement
 from angr.utils.ail import has_call
 from angr.utils.ssa import get_dirty_exprs, get_vvar_uselocs, has_load_expr
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
+
+
+class _StackAddressFinder(AILBlockViewer):
+    """Checks if the address of a stack variable is taken."""
+
+    def __init__(self):
+        super().__init__()
+        self.found = False
+
+    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
+        if isinstance(expr, StackBaseOffset) or (
+            isinstance(expr, UnaryOp)
+            and expr.op == UnaryOpKind.Reference
+            and isinstance(expr.operand, VirtualVariable)
+            and expr.operand.was_stack
+        ):
+            self.found = True
+            return None
+        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
 
 
 class InsertExtractReverter(OptimizationPass):
@@ -51,6 +82,8 @@ class InsertExtractReverter(OptimizationPass):
 
     def __init__(self, func, manager=None, **kwargs):
         super().__init__(func, manager, **kwargs)
+        # Whether the function takes the address of any stack variable. None if unknown.
+        self._stack_address_taken: bool | None = None
         self.analyze()
 
     def _check(self):
@@ -61,6 +94,7 @@ class InsertExtractReverter(OptimizationPass):
         if graph is None:
             return
 
+        self._stack_address_taken = None
         blocks = [node for node in graph.nodes() if isinstance(node, Block)]
         # Go's passes read the words of a multi-word value (string, slice, interface) built in a stack slot from its
         # Insert chain; a Concat would hide them
@@ -79,7 +113,8 @@ class InsertExtractReverter(OptimizationPass):
                 i = j - 1
                 if self._is_insert_assignment(new_stmts[j]):
                     # Effect-free assignments, e.g., of the next half to a register, may separate the two Inserts
-                    while i > 0 and self._is_transparent(new_stmts[i]):
+                    loads_may_alias = self._is_aliased_stack_vvar(new_stmts[j].src.base)
+                    while i > 0 and self._is_transparent(new_stmts[i], loads_may_alias):
                         i -= 1
                     if has_load_expr(new_stmts[i]) and any(self._is_stack_def(s) for s in new_stmts[i + 1 : j]):
                         # The load may read the slot of a stack variable that is assigned between the two Inserts
@@ -116,19 +151,35 @@ class InsertExtractReverter(OptimizationPass):
     def _is_insert_assignment(stmt: Statement) -> bool:
         return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and isinstance(stmt.src, Insert)
 
+    def _is_aliased_stack_vvar(self, expr: Expression) -> bool:
+        """Check if a load through a pointer may read the stack variable `expr`."""
+        if not (isinstance(expr, VirtualVariable) and expr.was_stack):
+            return False
+        if self._stack_address_taken is None:
+            finder = _StackAddressFinder()
+            for block in self._graph:
+                finder.walk(block)
+            self._stack_address_taken = finder.found
+        return self._stack_address_taken
+
     @staticmethod
     def _is_stack_def(stmt: Statement) -> bool:
         return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.was_stack
 
     @staticmethod
-    def _is_transparent(stmt: Statement) -> bool:
-        """Check if an Insert value can move past `stmt`, an assignment to a vvar without memory accesses."""
+    def _is_transparent(stmt: Statement, loads_may_alias: bool) -> bool:
+        """
+        Check if an Insert value can move past `stmt`, which is an assignment to a vvar.
+
+        :param loads_may_alias: Whether loads may read the variable that holds the Insert value.
+        """
         return (
             isinstance(stmt, Assignment)
             and isinstance(stmt.dst, VirtualVariable)
             and not isinstance(stmt.src, Insert)
             and not has_call(stmt)
             and not get_dirty_exprs(stmt)
+            and not (loads_may_alias and has_load_expr(stmt))
         )
 
     @staticmethod

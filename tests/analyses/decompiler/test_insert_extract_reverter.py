@@ -18,11 +18,13 @@ from angr.ailment.expression import (
     Extract,
     Insert,
     Load,
+    UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment, Return
+from angr.ailment.statement import Assignment, Return, Statement, Store
 from angr.analyses.decompiler.optimization_passes.insert_extract_reverter import InsertExtractReverter
 
 A = 0x1000
@@ -43,6 +45,19 @@ def _revert(stmts: list) -> InsertExtractReverter:
     return InsertExtractReverter(
         function, Manager(), graph=graph, blocks_by_addr=blocks_by_addr, blocks_by_addr_and_idx={(A, 0): block}
     )
+
+
+def _reg_vv(varid: int, bits: int = 32) -> VirtualVariable:
+    return VirtualVariable(None, varid, bits, category=VirtualVariableCategory.REGISTER, oident=16)
+
+
+def _const(value: int, bits: int = 64) -> Const:
+    return Const(None, value, bits)
+
+
+def _collapse(stmts: list[Statement]) -> list[Statement] | None:
+    reverter = _revert(stmts)
+    return None if reverter.out_graph is None else next(iter(reverter.out_graph)).statements
 
 
 class TestInsertExtractReverter(unittest.TestCase):
@@ -84,6 +99,24 @@ class TestInsertExtractReverter(unittest.TestCase):
                 Return(None, [_stack_vv(56)]),
             ]
             assert (_revert(stmts).out_graph is not None) is merged
+
+    def test_halves_separated_by_a_load(self):
+        # v = v1; v.lo = r2; r3 = *r4; v.hi = r5
+        def stmts():
+            return [
+                Assignment(None, _stack_vv(55), Insert(None, _stack_vv(54), _const(0), _reg_vv(2), "Iend_LE")),
+                Assignment(None, _reg_vv(3), Load(None, _reg_vv(4), 4, "Iend_LE")),
+                Assignment(None, _stack_vv(56), Insert(None, _stack_vv(55), _const(4), _reg_vv(5), "Iend_LE")),
+                Return(None, [_stack_vv(56), _reg_vv(3)]),
+            ]
+
+        merged = _collapse(stmts())
+        assert merged is not None and len(merged) == 3, merged
+        # r4 may point to v, and then the load reads the low half
+        escape = Store(
+            None, _const(0x5000, 32), UnaryOp(None, UnaryOpKind.Reference, _stack_vv(54), bits=32), 4, "Iend_LE"
+        )
+        assert _collapse([escape, *stmts()]) is None
 
 
 if __name__ == "__main__":
