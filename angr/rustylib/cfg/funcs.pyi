@@ -1,11 +1,11 @@
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from .cfg_graph import CfgGraph
-from .cfg_scan import LoaderSnapshot
-from .function_core import FunctionCore, FunctionIndex
-from .function_graph import FunctionGraph, NodeKind
-from .recovery_functions import CallGraph, RecoveryFunctions
+from .graph import CfgGraph
+from .scan import LoaderSnapshot
+from angr.rustylib.function_core import FunctionCore, FunctionIndex
+from angr.rustylib.function_graph import FunctionGraph, NodeKind
+from angr.rustylib.recovery_functions import CallGraph, RecoveryFunctions
 
 type BlockKey = tuple[int, int]
 type NodeSpec = tuple[NodeKind, int, int, bool]

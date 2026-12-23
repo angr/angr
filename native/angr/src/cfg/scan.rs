@@ -1,6 +1,6 @@
 //! Byte-level pre-scan half of CFGFast's scan loop.
 //!
-//! `LoaderSnapshot` (`angr.rustylib.cfg_scan.LoaderSnapshot`) is an immutable copy of what CFGFast needs from
+//! `LoaderSnapshot` (`angr.rustylib.cfg.scan.LoaderSnapshot`) is an immutable copy of what CFGFast needs from
 //! cle: objects, sections, segments, symbols, arch constants, and zero-copy references to the loader's memory
 //! backers. Queries mirror the cle methods they replace, without cle's last-hit caches.
 //!
@@ -788,7 +788,7 @@ struct ArchSpec {
 }
 
 /// An immutable snapshot of the loader, built once per CFG recovery.
-#[pyclass(module = "angr.rustylib.cfg_scan", frozen)]
+#[pyclass(module = "angr.rustylib.cfg.scan", frozen)]
 pub struct LoaderSnapshot {
     pub inner: Arc<Snapshot>,
 }
@@ -2239,7 +2239,7 @@ impl Sweep {
 }
 
 /// The linear-sweep state of one CFGFast run.
-#[pyclass(module = "angr.rustylib.cfg_scan")]
+#[pyclass(module = "angr.rustylib.cfg.scan")]
 pub struct LinearSweepState {
     pub(crate) inner: Sweep,
 }
@@ -2531,7 +2531,7 @@ fn regex_find_all(pattern: &[u8], blob: &[u8]) -> Option<Vec<usize>> {
 }
 
 #[pymodule]
-pub fn cfg_scan(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LoaderSnapshot>()?;
     m.add_class::<LinearSweepState>()?;
     m.add_function(wrap_pyfunction!(py_go_preamble_supported, m)?)?;

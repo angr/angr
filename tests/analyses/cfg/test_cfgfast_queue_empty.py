@@ -8,7 +8,7 @@ import unittest
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
-from angr.rustylib.cfg_jobs import set_union_order
+from angr.rustylib.cfg.jobs import set_union_order
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")

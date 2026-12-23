@@ -11,7 +11,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PySet, PyType};
 
-use crate::cfg_jobs::{PY_HASH_NONE, py_hash_tuple, py_hash_u64};
+use crate::cfg::jobs::{PY_HASH_NONE, py_hash_tuple, py_hash_u64};
 
 /// `XRefType.Offset`
 pub const XREF_OFFSET: i8 = 0;

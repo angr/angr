@@ -21,7 +21,7 @@ from angr.knowledge_plugins.cfg.block_id import BlockID
 from angr.knowledge_plugins.cfg.cfg_model import CFGModel
 from angr.knowledge_plugins.cfg.cfg_node import CFGENode, CFGNode
 from angr.knowledge_plugins.cfg.spilling_cfg import CFGSegmentStore, SpillingCFG, get_block_key
-from angr.rustylib.cfg_graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
+from angr.rustylib.cfg.graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")

@@ -353,7 +353,7 @@ mod tests {
     use petgraph::visit::{EdgeIndexable, EdgeRef as _, NodeIndexable};
 
     use super::*;
-    use crate::cfg_graph::NO_STMT_IDX;
+    use crate::cfg::graph::NO_STMT_IDX;
 
     type Reference = StableDiGraph<u64, EdgeRec, u32>;
 

@@ -1,6 +1,6 @@
 //! CFGFast's per-block scan in Rust.
 //!
-//! Exposed as `angr.rustylib.cfg_block`. `BlockScanner.run` pops jobs off the `ScanState` queue and processes each
+//! Exposed as `angr.rustylib.cfg.block`. `BlockScanner.run` pops jobs off the `ScanState` queue and processes each
 //! one the way `CFGFast._scan_block` does: `_generate_cfgnode` (block-size limits, lifting, nodecode handling, node
 //! record), the graph edge from the job's source, function edges and the function node, returning bookkeeping,
 //! data references, successor enumeration and `_create_jobs`/`_create_job_call`. No Python object is created for
@@ -28,16 +28,16 @@ use rustc_hash::FxHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cfb_store::CfbStore;
-use crate::cfg_graph::{
+use crate::cfg::graph::{
     BYTES_LOADER, BYTES_MANUAL, CfgGraph, FLAG_SYSCALL, FLAG_THUMB, NodeFields, uses_x87_stack_of,
 };
-use crate::cfg_jobs::{
+use crate::cfg::jobs::{
     FuncEdge, JK_BORING, JK_CALL, JK_EXCEPTION, JK_FAKERET, JK_RET, JobRec, JobType, NodeRef,
     PyIntSet, ScanState, SrcNode, cpython_set_order, jk_from_vex, jk_intern, jk_name, py_hash_u64,
 };
-use crate::cfg_mirror::{HookMirror, IntSetMirror, ThunkKind, ThunkMirror};
-use crate::cfg_returning::ReturningAnalyzer;
-use crate::cfg_scan::{
+use crate::cfg::mirror::{HookMirror, IntSetMirror, ThunkKind, ThunkMirror};
+use crate::cfg::returning::ReturningAnalyzer;
+use crate::cfg::scan::{
     BackendKind, ByteSource, LinearSweepState, LoaderSnapshot, MemReq, Snapshot, addr_in_regions,
     signed_distance,
 };
@@ -346,7 +346,7 @@ struct IjrHook {
 }
 
 /// `CFGFast._should_abort`, which the block scan reads before every job.
-#[pyclass(module = "angr.rustylib.cfg_block", frozen)]
+#[pyclass(module = "angr.rustylib.cfg.block", frozen)]
 pub struct AbortFlag(AtomicBool);
 
 #[pymethods]
@@ -392,7 +392,7 @@ enum Hot {
 
 const HOT_NAMES: [&str; 4] = ["rust", "lift:rust", "extern:known", "pending:returning"];
 
-#[pyclass(module = "angr.rustylib.cfg_block")]
+#[pyclass(module = "angr.rustylib.cfg.block")]
 pub struct BlockScanner {
     scan: Py<ScanState>,
     graph: Py<CfgGraph>,
@@ -1860,7 +1860,7 @@ impl BlockScanner {
     ) -> PyResult<()> {
         let py = ctx.cfg.py();
         let snap = self.snapshot.bind(py).get().inner.clone();
-        let readable_section = |a: u64| -> Option<&crate::cfg_scan::RegionInfo> {
+        let readable_section = |a: u64| -> Option<&crate::cfg::scan::RegionInfo> {
             let (oi, si) = snap.find_section_containing(a)?;
             Some(&snap.objects[oi].sections[si])
         };
@@ -3648,7 +3648,7 @@ impl BlockScanner {
     }
 }
 
-pub fn cfg_block(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BlockScanner>()?;
     m.add_class::<AbortFlag>()?;
     m.add("RUN_SLICE_END", RUN_SLICE_END)?;

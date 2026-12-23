@@ -9,8 +9,8 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::cfg_graph::CfgGraph;
-use crate::cfg_scan::{Snapshot, addr_in_regions};
+use crate::cfg::graph::CfgGraph;
+use crate::cfg::scan::{Snapshot, addr_in_regions};
 use crate::recovery_functions::RecoveryFunctions;
 use crate::vexir::VexIrsb;
 use crate::vexlift::{Fallback, LiftOptions, LiftSummary, VEX_MAX_INSTRUCTIONS, VexLifter};

@@ -1,9 +1,9 @@
 from collections.abc import Callable
 from typing import Any
 
-from .cfg_jobs import ScanState
-from .cfg_scan import LinearSweepState
-from .recovery_functions import RecoveryFunctions
+from .jobs import ScanState
+from .scan import LinearSweepState
+from angr.rustylib.recovery_functions import RecoveryFunctions
 
 class ReturningAnalyzer:
     """

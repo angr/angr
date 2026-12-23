@@ -7,7 +7,7 @@ prospective frame bottom) against ``g.stackguard0``, followed by a forward branc
 architecture's ``function_prologs`` describe only comes *after* that check, so a plain prologue scan
 reports function starts several instructions past the real entry.
 
-The byte patterns live in Rust (``angr.rustylib.cfg_scan``, ``native/angr/src/cfg_scan.rs``); the
+The byte patterns live in Rust (``angr.rustylib.cfg.scan``, ``native/angr/src/cfg/scan.rs``); the
 documentation of the encodings per architecture and Go release is kept there.
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from angr.rustylib import cfg_scan
+from angr.rustylib.cfg import scan as cfg_scan
 
 
 def go_preamble_supported(arch_name: str) -> bool:

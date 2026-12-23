@@ -16,7 +16,7 @@ use super::effects::{Effect, JtInfo};
 use super::si::{RESERVE_CAP, Ranges, Si, SiEval, gcd, path_ranges};
 use super::symex::{Arena, BinOp, ConvKind, Id, Node, PathState, Step, SymArch};
 use super::{Decision, Effects, IrSpec, JumpSite, Outcome, Phase, ResolveCx, Resolver};
-use crate::cfg_scan::Snapshot;
+use crate::cfg::scan::Snapshot;
 use crate::function_graph::FunctionGraph;
 use crate::shared_borrow::SharedBorrow;
 use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};

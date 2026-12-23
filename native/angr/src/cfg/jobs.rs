@@ -1,6 +1,6 @@
 //! CFGFast scan state.
 //!
-//! Exposed as `angr.rustylib.cfg_jobs`. The state of CFGFast's scan loop lives here: job records (`CFGJob` and the
+//! Exposed as `angr.rustylib.cfg.jobs`. The state of CFGFast's scan loop lives here: job records (`CFGJob` and the
 //! function-edge descriptors a job carries), the FIFO job queue, the pending return-site jobs (`PendingJobs`),
 //! per-function job accounting, the traced-address set and the `FunctionReturn` records. The per-block logic still
 //! runs in Python; it sees `CFGJob` and edge objects as views over records.
@@ -23,9 +23,9 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 use pyo3::{PyTraverseError, PyVisit, intern};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::cfg_graph::{CfgGraph, FLAG_SYSCALL, FLAG_THUMB};
-use crate::cfg_mirror::HookMirror;
-use crate::cfg_scan::{LoaderSnapshot, Snapshot};
+use crate::cfg::graph::{CfgGraph, FLAG_SYSCALL, FLAG_THUMB};
+use crate::cfg::mirror::HookMirror;
+use crate::cfg::scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
 use crate::shared_borrow::SharedBorrow;
@@ -429,7 +429,7 @@ impl<K: Copy + Eq + Hash, V> OrderedMap<K, V> {
     hash,
     frozen,
     from_py_object,
-    module = "angr.rustylib.cfg_jobs",
+    module = "angr.rustylib.cfg.jobs",
     name = "CFGJobType"
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -918,7 +918,7 @@ struct Ctx {
     errors: Py<PyTuple>,
 }
 
-#[pyclass(module = "angr.rustylib.cfg_jobs")]
+#[pyclass(module = "angr.rustylib.cfg.jobs")]
 pub struct ScanState {
     pub queue: VecDeque<JobRec>,
     /// `ForwardAnalysis._job_map` keys.
@@ -2022,7 +2022,7 @@ fn opt_src(
 }
 
 /// A CFG job: where to scan next, in which function, and the function edges to add once the block exists.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "CFGJob")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "CFGJob")]
 pub struct PyCFGJob {
     pub rec: JobRec,
     src_obj: Option<Py<PyAny>>,
@@ -2304,7 +2304,7 @@ macro_rules! edge_field {
 }
 
 /// A transition edge in a function's transition graph.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "FunctionTransitionEdge")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "FunctionTransitionEdge")]
 pub struct PyTransitionEdge(EdgeInner);
 
 #[pymethods]
@@ -2378,7 +2378,7 @@ impl PyTransitionEdge {
 }
 
 /// A call edge in a function's transition graph.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "FunctionCallEdge")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "FunctionCallEdge")]
 pub struct PyCallEdge(EdgeInner);
 
 #[pymethods]
@@ -2446,7 +2446,7 @@ impl PyCallEdge {
 }
 
 /// A FakeReturn (fall-through) edge in a function's transition graph.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "FunctionFakeRetEdge")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "FunctionFakeRetEdge")]
 pub struct PyFakeRetEdge(EdgeInner);
 
 #[pymethods]
@@ -2495,7 +2495,7 @@ impl PyFakeRetEdge {
 }
 
 /// A return edge (from a call or syscall) in a function's transition graph.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "FunctionReturnEdge")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "FunctionReturnEdge")]
 pub struct PyReturnEdge(EdgeInner);
 
 #[pymethods]
@@ -2535,7 +2535,7 @@ impl PyReturnEdge {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The `PendingJobs` interface over a ScanState.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "PendingJobs")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "PendingJobs")]
 pub struct PendingJobsView {
     scan: Py<ScanState>,
 }
@@ -2605,7 +2605,7 @@ impl PendingJobsView {
 }
 
 /// `CFGFast._traced_addresses` over a ScanState.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "TracedAddresses")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "TracedAddresses")]
 pub struct TracedAddresses {
     scan: Py<ScanState>,
 }
@@ -2647,7 +2647,7 @@ impl TracedAddresses {
 }
 
 /// `CFGBase._completed_functions` over a ScanState.
-#[pyclass(module = "angr.rustylib.cfg_jobs", name = "CompletedFunctions")]
+#[pyclass(module = "angr.rustylib.cfg.jobs", name = "CompletedFunctions")]
 pub struct CompletedFunctions {
     scan: Py<ScanState>,
 }
@@ -2773,7 +2773,7 @@ fn function_return_hash_of(fr: FunctionReturn) -> i64 {
     function_return_hash(&fr)
 }
 
-pub fn cfg_jobs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<JobType>()?;
     m.add_class::<PyCFGJob>()?;
     m.add_class::<PyTransitionEdge>()?;

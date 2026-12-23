@@ -12,10 +12,10 @@ use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cfg_graph::{
+use crate::cfg::graph::{
     BYTES_NONE, CfgGraph, EdgeRec, NodeFields, PRESENT_INS_ADDR, PRESENT_JUMPKIND,
 };
-use crate::cfg_scan::signed_distance;
+use crate::cfg::scan::signed_distance;
 use crate::ordered_map::OrderedMap;
 
 type Key = (u64, i64);
@@ -712,7 +712,7 @@ pub fn normalize_cfg_graph(
     Ok((n.no_return, n.groups, n.warnings))
 }
 
-pub fn cfg_normalize(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn import(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalize_cfg_graph, m)?)?;
     Ok(())
 }

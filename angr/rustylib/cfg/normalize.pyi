@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from .cfg_graph import CfgGraph
+from .graph import CfgGraph
 
 def normalize_cfg_graph(
     graph: CfgGraph,

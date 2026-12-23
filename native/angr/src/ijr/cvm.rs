@@ -13,7 +13,7 @@ use rustc_hash::FxHashSet;
 use super::cx::ResolveCx;
 use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fcp, table_rows};
 use super::u256::U256;
-use crate::cfg_scan::LoaderSnapshot;
+use crate::cfg::scan::LoaderSnapshot;
 use crate::function_graph::EdgeKind;
 use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::VexLifter;

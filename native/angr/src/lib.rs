@@ -1,15 +1,7 @@
 pub mod ailment;
 pub mod automaton;
 pub mod cfb_store;
-pub mod cfg_block;
-pub mod cfg_funcs;
-pub mod cfg_graph;
-pub mod cfg_jobs;
-pub mod cfg_mirror;
-pub mod cfg_normalize;
-pub mod cfg_post;
-pub mod cfg_returning;
-pub mod cfg_scan;
+pub mod cfg;
 pub mod claripy;
 pub mod fact_collector;
 pub mod function_core;
@@ -35,7 +27,7 @@ pub mod xrefs;
 
 use pyo3::prelude::*;
 
-fn import_submodule<'py>(
+pub(crate) fn import_submodule<'py>(
     py: Python<'py>,
     m: &Bound<'py, PyModule>,
     package: &str,
@@ -84,13 +76,6 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py(),
         m,
         "angr.rustylib",
-        "cfg_graph",
-        cfg_graph::cfg_graph,
-    )?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
         "fact_collector",
         fact_collector::fact_collector,
     )?;
@@ -118,15 +103,6 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     import_submodule(m.py(), m, "angr.rustylib", "vexlift", vexlift::vexlift)?;
     import_submodule(m.py(), m, "angr.rustylib", "vexir", vexir::vexir)?;
     import_submodule(m.py(), m, "angr.rustylib", "ijr", ijr::ijr)?;
-    import_submodule(m.py(), m, "angr.rustylib", "cfg_scan", cfg_scan::cfg_scan)?;
-    import_submodule(m.py(), m, "angr.rustylib", "cfg_jobs", cfg_jobs::cfg_jobs)?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "cfg_block",
-        cfg_block::cfg_block,
-    )?;
     import_submodule(
         m.py(),
         m,
@@ -141,7 +117,6 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "memory_data",
         memory_data::memory_data,
     )?;
-    import_submodule(m.py(), m, "angr.rustylib", "cfg_post", cfg_post::cfg_post)?;
     import_submodule(
         m.py(),
         m,
@@ -150,28 +125,8 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         function_record::function_record,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "xrefs", xrefs::xrefs)?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "cfg_returning",
-        cfg_returning::cfg_returning,
-    )?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "cfg_funcs",
-        cfg_funcs::cfg_funcs,
-    )?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "cfg_normalize",
-        cfg_normalize::cfg_normalize,
-    )?;
     import_submodule(m.py(), m, "angr.rustylib", "cfb", cfb_store::cfb)?;
+    import_submodule(m.py(), m, "angr.rustylib", "cfg", cfg::import)?;
     import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
 
     let py = m.py();

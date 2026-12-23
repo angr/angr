@@ -13,7 +13,7 @@ use pyo3::types::{PyBytes, PyDict, PyType};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cfg_scan::signed_distance;
+use crate::cfg::scan::signed_distance;
 use crate::shared_borrow::SharedBorrow;
 
 const FORMAT_VERSION: u8 = 2;

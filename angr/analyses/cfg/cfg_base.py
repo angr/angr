@@ -49,8 +49,8 @@ from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
-from angr.rustylib.cfg_funcs import FunctionsBuilder
-from angr.rustylib.cfg_post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
+from angr.rustylib.cfg.funcs import FunctionsBuilder
+from angr.rustylib.cfg.post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_graph import (  # pylint:disable=import-error,no-name-in-module
     EdgeKind,

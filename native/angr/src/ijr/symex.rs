@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ailment::vex_ffi::JumpKind;
 use crate::ailment::vex_ffi::{self, IEND_BE};
-use crate::cfg_scan::{RegionInfo, Snapshot};
+use crate::cfg::scan::{RegionInfo, Snapshot};
 use crate::vexir::{Expr, ExprId, IrConst, NO_EXPR, Stmt, VexIrsb, op_name};
 use crate::vexlift::{IJK_BORING, jumpkind};
 
