@@ -2495,8 +2495,9 @@ class CFGBase(Analysis):
 
         If the following conditions are met, we will remove the second function and merge it into the first function:
         - The second function is not called by other code.
-        - The first function has only one non-empty jumpout site (e.g., the first function contains more than just nops
-          and jumps), which points to the second function.
+        - The first function has only one jumpout site, which points to the second function.
+        - The jumpout site is not empty (e.g., the first function contains more than just nops and jumps), or it jumps
+          over a loop body that belongs to the second function.
 
         :param FunctionManager functions:   All functions that angr recovers.
         :return:                            A set of addresses of all removed functions.
@@ -2553,10 +2554,21 @@ class CFGBase(Analysis):
                     continue
                 if block.vex_nostmt.jumpkind not in ("Ijk_Boring", "Ijk_InvalICache"):
                     continue
-                if self._is_mips_jump_through_t9(self._lift(block_node.addr, size=block_node.size).vex):
+                irsb = self._lift(block_node.addr, size=block_node.size).vex
+                if self._is_mips_jump_through_t9(irsb):
                     # The first function ends with a tail call to the second function
                     continue
-                if all(isinstance(stmt, pyvex.stmt.IMark) for stmt in block.vex.statements):
+                # When the code right after the first function belongs to the second function, the first function is
+                # the entry of a loop and jumps over the loop body to the loop condition. For example, skip_whitespace
+                # in mips/busybox starts at 0x43a5fc with a jump to the loop condition at 0x43a608, which jumps back to
+                # the loop body at 0x43a604.
+                block_end = block_node.addr + block_node.size
+                jumps_over_loop_body = (
+                    len(func_0.block_addrs_set) == 1
+                    and block_end < addr_1
+                    and block_end in functions.get_by_addr(addr_1).block_addrs_set
+                )
+                if not jumps_over_loop_body and all(isinstance(stmt, pyvex.stmt.IMark) for stmt in irsb.statements):
                     # the first block is empty
                     continue
 

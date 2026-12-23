@@ -361,6 +361,29 @@ class TestCfgfast(unittest.TestCase):
         assert 0x545668 not in cfg.kb.functions[0x54549C].block_addrs_set
         assert cfg.kb.functions.contains_addr(0x545668)
 
+    def test_jump_over_a_loop_body_does_not_start_a_function(self):
+        # skip_whitespace starts with a jump over the loop body at 0x43a604 to the loop condition at 0x43a608
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x43A5FC, 0x43A630)], function_starts=[0x43A5FC], start_at_entry=False
+        )
+        assert set(cfg.kb.functions) == {0x43A5FC}
+        assert {0x43A5FC, 0x43A604, 0x43A608} <= cfg.kb.functions[0x43A5FC].block_addrs_set
+
+        # reflect.call only jumps to runtime.reflectcall at 0x61c98, which does not use the code in between
+        proj = angr.Project(os.path.join(test_location, "armel", "langdetect_go_go1.10.8"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x61C88, 0x61F00)],
+            function_starts=[0x61C88],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+        assert cfg.kb.functions[0x61C88].block_addrs_set == {0x61C88}
+        assert cfg.kb.functions.contains_addr(0x61C98)
+
     def test_mips_indirect_call_with_several_predecessors(self):
         # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
         proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
