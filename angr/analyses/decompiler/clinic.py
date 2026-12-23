@@ -9,7 +9,7 @@ import itertools
 import logging
 import math
 from collections import defaultdict, namedtuple
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard, cast
 
@@ -1212,10 +1212,32 @@ class Clinic(Analysis, Serializable):
             ClinicStage.COLLECT_EXTERNS: self._stage_collect_externs,
         }
 
-        for stage in sorted(stages):
-            if stage < self._start_stage or stage > self._end_stage or stage in self._skip_stages:
-                continue
-            stages[stage]()
+        def runs(stage: ClinicStage) -> bool:
+            return self._start_stage <= stage <= self._end_stage and stage not in self._skip_stages
+
+        # user renames and manual types of the function's earlier variables, re-applied once its variables are recovered
+        self._user_edits: dict[str, tuple[str | None, SimType | None]] = {}
+        # whether those manual types were set under this flavor, so that type inference may take them as ground truth
+        self._user_types_are_ground_truth = False
+        # the manual types that this run's own stages set, by variable ident
+        self._analysis_manual_types: dict[str, SimType] = {}
+        # the user edits whose ident no recovered variable has (the variable-length arrays are made after recovery)
+        self._unrestored_user_edits: dict[str, tuple[str | None, SimType | None]] = {}
+        restore_variable_manager = None
+        if runs(ClinicStage.RECOVER_VARIABLES):
+            restore_variable_manager = self._prepare_function_variable_manager()
+
+        try:
+            for stage in sorted(stages):
+                if not runs(stage):
+                    continue
+                stages[stage]()
+        except BaseException:
+            # a run that stops before its variables are recovered (cancelled, failed or out of time) leaves the
+            # function's earlier variables, and the user edits on them, as it found them
+            if restore_variable_manager is not None and not self._variables_recovered:
+                restore_variable_manager()
+            raise
 
         self.decompiled_prototype = self.function.get_prototype(self.flavor)
         if self._upgrade_hidden_ptrarg_to_retval and self._variables_recovered:
@@ -1501,6 +1523,16 @@ class Clinic(Analysis, Serializable):
         # Bind the excised variable-length arrays to named array variables before the dead-code passes run,
         # so the leftover address arithmetic and page anchors get cleaned up.
         self._bind_vla(self._ail_graph)
+        if self._unrestored_user_edits:
+            missing = self._restore_user_edits(self._unrestored_user_edits)
+            if missing:
+                l.warning(
+                    "Function %#x: %d user-edited variables have no variable of the same ident in this %s "
+                    "decompilation, so their edits were not carried over.",
+                    self.function.addr,
+                    len(missing),
+                    self.flavor,
+                )
 
         # Run simplification passes
         self._update_progress(85.0, text="Running simplifications 4")
@@ -1514,6 +1546,16 @@ class Clinic(Analysis, Serializable):
         self._update_progress(90.0, text="Making function prototype")
         self._make_function_prototype(self.arg_list)
 
+        # a later decompilation must not take the names and types that this run's own stages gave for user edits. the
+        # user's renames were restored by ident, and every other rename is a stage's (the Go closure context and g
+        # register names)
+        var_manager = self.kb.dec_variables[self.function.addr]
+        var_manager.analysis_names = {
+            var.ident: var.name
+            for var in var_manager.get_unified_variables(sort=None)
+            if var.ident and var.renamed and var.name and self._user_edits.get(var.ident, (None, None))[0] != var.name
+        }
+        var_manager.analysis_manual_types = self._analysis_manual_types
         self._variables_recovered = True
 
     def _stage_semantic_variable_naming(self) -> None:
@@ -3984,22 +4026,67 @@ class Clinic(Analysis, Serializable):
 
         return new_arg_list
 
-    def _prepare_function_variable_manager(self) -> dict[str, tuple[str | None, SimType | None]]:
+    def _prepare_function_variable_manager(self) -> Callable[[], None] | None:
         """
-        Make sure kb.dec_variables holds a manager of this decompilation's flavor for the function. A manager produced
-        by another flavor carries flavor-specific types (e.g., Rust enums under C), so it is replaced with a fresh one.
+        Make sure kb.dec_variables holds a manager of this decompilation's flavor for the function, with nothing in
+        it that an earlier variable recovery left. A manager produced by another flavor carries flavor-specific types
+        (e.g., Rust enums under C), so it is replaced with a fresh one. A manager of this flavor is cleared: its records
+        are keyed by the statements and atoms of the AIL graph it was recovered on, which another preset, option set or
+        callee prototype changes, and variable recovery would take them for this graph's. It runs before the stages
+        that write the function's variables (the Go parameter types are set before variable recovery), so the types
+        and names those stages set survive. The user renames and manual types of the old manager are kept in
+        ``self._user_edits`` to be re-applied to the new variables.
 
-        :return:    User renames and manual types of the replaced manager, to be re-applied after recovery.
+        :return:    A function that puts the old manager back, or None if it was kept as it was.
         """
         dvars = self.kb.dec_variables
         func_addr = self.function.addr
-        user_edits = {}
-        if dvars.has_function_manager(func_addr) and not dvars.has_function_manager_for_flavor(func_addr, self.flavor):
-            user_edits = snapshot_user_edits(self.kb, func_addr)
-            del dvars[func_addr]
-            self._reset_variable_names = True
+        restore: Callable[[], None] | None = None
+        if dvars.has_function_manager(func_addr):
+            old_manager = dvars[func_addr]
+            if not dvars.has_function_manager_for_flavor(func_addr, self.flavor):
+                self._user_edits = snapshot_user_edits(self.kb, func_addr)
+                del dvars[func_addr]
+                self._reset_variable_names = True
+
+                def put_manager_back():
+                    dvars.function_managers[func_addr] = old_manager
+
+                restore = put_manager_back
+
+            elif old_manager.has_recovered_variables:
+                self._user_edits = snapshot_user_edits(self.kb, func_addr)
+                self._user_types_are_ground_truth = True
+                cleared = old_manager.clear_recovered_variables()
+                self._reset_variable_names = True
+
+                def put_variables_back():
+                    old_manager.restore_recovered_variables(cleared)
+
+                restore = put_variables_back
+
         dvars[func_addr].flavor = self.flavor
-        return user_edits
+        return restore
+
+    def _restore_user_edits(
+        self, user_edits: dict[str, tuple[str | None, SimType | None]]
+    ) -> dict[str, tuple[str | None, SimType | None]]:
+        """
+        Re-apply carried user edits to the variables that have their idents now.
+
+        A carried type equal to the one a stage of this run gave the same ident is the decompiler's, not the user's.
+        Variables saved before the decompiler recorded its own types (``analysis_manual_types``) carry them as manual
+        types, and put back on the unified variable such a type would spread to every variable it unifies.
+
+        :return:    The edits whose ident no variable has.
+        """
+        user_edits = {
+            ident: (name, None if self._analysis_manual_types.get(ident) == vartype else vartype)
+            for ident, (name, vartype) in user_edits.items()
+        }
+        user_edits = {ident: edit for ident, edit in user_edits.items() if edit != (None, None)}
+        _, missing = restore_user_edits(self.kb, self.function.addr, user_edits)
+        return {ident: user_edits[ident] for ident in missing}
 
     @timethis
     def _recover_and_link_variables(
@@ -4009,7 +4096,7 @@ class Clinic(Analysis, Serializable):
         vvar2vvar: dict[int, int],
         type_hints: list[tuple[atoms.VirtualVariable | atoms.MemoryLocation, str]],
     ):
-        user_edits = self._prepare_function_variable_manager()
+        user_edits = self._user_edits
 
         # variable recovery
         # route recovery into kb.dec_variables: VariableRecoveryBase writes to the "variables" plugin of the KB
@@ -4040,6 +4127,23 @@ class Clinic(Analysis, Serializable):
         )
         # get ground-truth types
         var_manager = tmp_kb.variables[self.function.addr]
+        # so far only the stages of this run have typed variables manually (the Go parameter types, the typed stack
+        # regions); the user's types follow. Type inference never replaces a manual type
+        for variable in var_manager.variables_with_manual_types:
+            if variable.ident and (vartype := var_manager.get_variable_type(variable)) is not None:
+                self._analysis_manual_types[variable.ident] = vartype
+        # a manual type set under this flavor on an earlier variable is ground truth for the variable that has its ident
+        # now (recovery on an unchanged graph gives the same variables the same idents), unless a stage of this run
+        # already typed it. A type from another flavor is only re-applied after naming, as before
+        if self._user_types_are_ground_truth:
+            for ident, (_, vartype) in user_edits.items():
+                variable = var_manager._ident_to_variable.get(ident)
+                if (
+                    vartype is not None
+                    and variable is not None
+                    and variable not in var_manager.variables_with_manual_types
+                ):
+                    var_manager.set_variable_type(variable, vartype, mark_manual=True)
         groundtruth = {}
         for variable in var_manager.variables_with_manual_types:
             vartype = var_manager.variable_to_types.get(variable, None)
@@ -4218,14 +4322,8 @@ class Clinic(Analysis, Serializable):
             func_blocks=list(ail_graph),
         )
         if user_edits:
-            _, missing = restore_user_edits(self.kb, self.function.addr, user_edits)
-            if missing:
-                l.warning(
-                    "Function %#x: %d user-edited variables could not be carried over to flavor %s.",
-                    self.function.addr,
-                    len(missing),
-                    self.flavor,
-                )
+            # the variable-length arrays do not exist yet: _stage_recover_variables gives them theirs after _bind_vla
+            self._unrestored_user_edits = self._restore_user_edits(user_edits)
 
         # Link variables and struct member information to every statement and expression
         self._collect_stack_complex_types(var_manager)
@@ -6829,16 +6927,13 @@ class Clinic(Analysis, Serializable):
             base_varid = min(buffer_ids)
             # leave the buffer unnamed so it is auto-named like any other local (the binary carries no name
             # for a stack VLA); the ident stays ``vvar_<int>`` so the naming pass can parse it below
-            buf = SimRegisterVariable(
-                reg_base + base_varid, self.project.arch.bytes, ident=f"vvar_{reg_base + base_varid}"
-            )
+            buf_ident = f"vvar_{reg_base + base_varid}"
+            buf = SimRegisterVariable(reg_base + base_varid, self.project.arch.bytes, ident=buf_ident)
             varman.add_variable("register", reg_base + base_varid, buf)
             varman.set_unified_variable(buf, buf)
-            varman.set_variable_type(
-                buf,
-                SimTypeArray(SimTypeNum(8, signed=False), length=None).with_arch(self.project.arch),
-                mark_manual=True,
-            )
+            buf_type = SimTypeArray(SimTypeNum(8, signed=False), length=None).with_arch(self.project.arch)
+            varman.set_variable_type(buf, buf_type, mark_manual=True)
+            self._analysis_manual_types[buf_ident] = buf_type
             varman.array_length_exprs[buf] = size_load
 
             # delete the leftover buffer-pointer address arithmetic (buf = <align>; buf -= 16; ...)
