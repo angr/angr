@@ -36,6 +36,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CVariable,
     CVariableField,
     MakeTypecastsImplicit,
+    PointerArithmeticFixer,
     c_return_type,
     extract_terms,
     int_operand_signedness,
@@ -700,6 +701,17 @@ class TestConvertRendering(unittest.TestCase):
                 assert MakeTypecastsImplicit().handle(add).c_repr() == "(unsigned char *)&buf + 0x44"
             finally:
                 del cfunc.unified_local_vars[var]
+
+    def test_the_end_of_an_array_is_counted_in_elements(self):
+        arch = self.codegen.project.arch
+        array_ty = SimTypeArray(SimTypeInt(signed=False).with_arch(arch), 40).with_arch(arch)
+        buf = CVariable(SimStackVariable(-0xA8, 160, name="buf"), variable_type=array_ty, codegen=self.codegen)
+        for offset, text in (160, "&buf[40]"), (320, "&buf[80]"):
+            ref = CUnaryOp("Reference", buf, codegen=self.codegen)
+            size = CConstant(offset, SimTypeLongLong(signed=False).with_arch(arch), codegen=self.codegen)
+            add = CBinaryOp("Add", ref, size, codegen=self.codegen)
+            # `buf` is a pointer to its first element here, so `buf + 1` is not the end of the array
+            assert PointerArithmeticFixer().handle(add).c_repr() == text
 
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended

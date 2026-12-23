@@ -8030,6 +8030,19 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
             ):
                 # rewrite &a[1] to a + 1
                 const = out.operand.index
+                base = out.operand.variable
+                array = (
+                    unpack_typeref(base.operand.type)
+                    if isinstance(base, CUnaryOp) and base.op == "Reference" and base.operand.type is not None
+                    else None
+                )
+                if isinstance(array, SimTypeArray) and array.length and isinstance(const.value, int):
+                    # the address of an array is printed as the array, which steps by its elements
+                    index = CConstant(const.value * array.length, const.type, tags=const.tags, codegen=const.codegen)
+                    element = CIndexedVariable(
+                        base.operand, index, variable_type=array.elem_type, tags=out.operand.tags, codegen=out.codegen
+                    )
+                    return CUnaryOp("Reference", element, tags=out.tags, codegen=out.codegen)
                 if isinstance(const.value, int) and const.value < 0:
                     op = "Sub"
                     const = CConstant(
