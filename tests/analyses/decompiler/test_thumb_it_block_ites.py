@@ -16,6 +16,8 @@ SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
 MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
 FREERTOS = "decbench_freertos_RTOSDemo_O2_noinline_stripped.out"
 RIOT = os.path.join("decbench", "riot-os_hello-world_O2_stripped.elf")
+NUCLEO = "Nucleo_read_hyperterminal.elf"
+I2C = "i2c_master_read-nucleol152re.elf"
 
 
 def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
@@ -71,6 +73,18 @@ class TestThumbITBlockITEs(unittest.TestCase):
             re.search(r"if \((v\d+) == \*\1\)\n\s+g_2000026c\[\w+\] = 0;\n\s+else\n\s+\*\1 = [^;?]+;", text) is not None
         )
         assert "?" not in text
+
+    def test_arms_at_the_same_address_keep_the_condition(self):
+        # us_ticker_set_interrupt: cmp r0, #0; ittt le; ldrle r2, [r3, #0x14]; orrle r2, #2; strle r2, [r3, #0x14]
+        # the two arms of the 2-byte ldrle only differ in the block index
+        text = decompile(NUCLEO, 0x80020ED)
+        assert re.search(r"if \(.* <= 0\)\n\s+(\w+) = \1 \| 2;", text) is not None
+
+    def test_condition_of_store_in_two_byte_it_block(self):
+        # HAL_I2C_EnableListen_IT in STM32Cube: lsls r2, r2, #0x1f; ittt pl; ldrpl r2, [r3]; orrpl r2, r2, #1;
+        # strpl r2, [r3]
+        text = decompile(I2C, 0x8001AC1)
+        assert re.search(r"if \(!\(\*(v\d+) & 1\)\)\n\s+\*\1 = \*\1 \| 1;", text) is not None
 
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]

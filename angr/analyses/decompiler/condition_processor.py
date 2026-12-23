@@ -905,11 +905,26 @@ class ConditionProcessor:
                 last_stmt.condition, must_bool=True, ins_addr=last_stmt.tags["ins_addr"]
             )
             assert isinstance(bool_var, claripy.ast.Bool)
-            if isinstance(last_stmt.true_target, ailment.Expr.Const) and last_stmt.true_target.value == dst_block.addr:
-                return bool_var
-            return claripy.Not(bool_var)
+            return bool_var if self._is_true_target(last_stmt, dst_block) else claripy.Not(bool_var)
 
         return claripy.true()
+
+    @staticmethod
+    def _is_true_target(stmt: ailment.Stmt.ConditionalJump, node) -> bool:
+        true_target, false_target = stmt.true_target, stmt.false_target
+        if not isinstance(true_target, ailment.Expr.Const) or true_target.value != node.addr:
+            return False
+        if (
+            isinstance(false_target, ailment.Expr.Const)
+            and false_target.value == true_target.value
+            and stmt.false_target_idx != stmt.true_target_idx
+        ):
+            # The two arms of a 2-byte THUMB instruction are at the same address and differ in the block index
+            head = node
+            while isinstance(head, LoopNode) or (isinstance(head, SequenceNode) and head.nodes):
+                head = head.sequence_node if isinstance(head, LoopNode) else head.nodes[0]
+            return (getattr(head, "idx", None) or 0) != stmt.false_target_idx
+        return True
 
     #
     # Expression conversion
