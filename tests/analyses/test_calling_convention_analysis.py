@@ -1173,6 +1173,34 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         # the delay slot stores the fifth argument with sw $v0, 0x10($sp)
         assert _callsite_arg_count(("mipsel", "busybox"), 0x462564, 0x4632E8, 0x46330C, 0x1000) == 5
 
+    def test_callsite_candidates_are_the_first_callers(self):
+        # three callers at 0x400000, 0x400010 and 0x400020, and the callee at 0x400030. the second caller calls twice
+        code = (
+            bytes.fromhex("e82b000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("e81b000000e816000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("e80b000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("c3")
+        )
+        base_addr = 0x400000
+        proj = angr.load_shellcode(code, arch="amd64", load_address=base_addr)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr, base_addr + 0x10, base_addr + 0x20],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        callee = cfg.kb.functions[base_addr + 0x30]
+        cca = proj.analyses.CallingConvention(callee, cfg=cfg.model, collect_facts=True)
+        node = cfg.model.get_any_node(callee.addr)
+        assert cca._callsite_candidates_of(node, 1) == [(0x400000, [(0x400000, 0x400000)])]
+        assert cca._callsite_candidates_of(node, 2) == [
+            (0x400000, [(0x400000, 0x400000)]),
+            (0x400010, [(0x400010, 0x400010), (0x400015, 0x400015)]),
+        ]
+        assert len(cca._callsite_candidates_of(node, 5)) == 3
+
     def test_callsite_arguments_are_not_inherited_from_the_preceding_call(self):
         # abort is called after a call with four arguments
         assert (

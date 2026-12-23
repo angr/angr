@@ -76,7 +76,7 @@ from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData
 from .utils import is_sane_register_variable, merge_overlapping_register_spans, reg_arg_from_span
 
 if TYPE_CHECKING:
-    from angr.knowledge_plugins.cfg import CFGModel
+    from angr.knowledge_plugins.cfg import CFGModel, CFGNode
     from angr.knowledge_plugins.key_definitions.definition import Definition
     from angr.knowledge_plugins.key_definitions.uses import Uses
 
@@ -169,6 +169,8 @@ class CallingConventionAnalysis(Analysis):
         # x87 stack pointer at each return site and x87 arguments, computed on demand by _x87_scan
         self._x87_ret_ftops: dict[int, int | None] | None = None
         self._x87_args: tuple[int, bool] | None = None
+        # (maximum number of callers, result of _callsite_candidates_of)
+        self._callsite_candidates: tuple[int, list[tuple[int, list[tuple[int, int]]]]] | None = None
         self._extra_pop: int | None = extra_pop
         self._collect_facts = collect_facts
         self._collect_facts_arg_uses = collect_facts_arg_uses
@@ -819,42 +821,15 @@ class CallingConventionAnalysis(Analysis):
             l.warning("%r is not in the CFG. Skip calling convention analysis at call sites.", self._function)
 
         facts = []
-        in_edges = self._cfg.graph.in_edges(node, data=True)
-
-        call_sites_by_function: dict[Function, list[tuple[int, int]]] = defaultdict(list)
-
-        if len(in_edges) == 1:
-            src, _, data = next(iter(in_edges))
-            if (
-                data.get("jumpkind", "Ijk_Call") == "Ijk_Boring"
-                and self.kb.functions.contains_addr(src.function_address)
-                and self.kb.functions[src.function_address].is_plt
-            ):
-                # find callers to the PLT stub instead
-                in_edges = self._cfg.graph.in_edges(src, data=True)
-
-        for src, _, data in sorted(in_edges, key=lambda x: x[0].addr):
-            edge_type = data.get("jumpkind", "Ijk_Call")
-            if not (edge_type == "Ijk_Call" or (edge_type == "Ijk_Boring" and self._cfg.graph.out_degree[src] == 1)):
-                continue
-            if not self.kb.functions.contains_addr(src.function_address):
-                continue
-            caller = self.kb.functions[src.function_address]
-            if caller.is_simprocedure or caller.is_alignment:
-                # do not analyze SimProcedures or alignment stubs
-                continue
-            if not isinstance(src.addr, int):
-                continue
-            call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
-            if call_insn_addr is not None:
-                call_sites_by_function[caller].append((src.addr, call_insn_addr))
-
-        call_sites_by_function_list = sorted(call_sites_by_function.items(), key=lambda x: x[0].addr)[
-            :max_analyzing_callsites
-        ]
+        if self._callsite_candidates is None or self._callsite_candidates[0] != max_analyzing_callsites:
+            self._callsite_candidates = (
+                max_analyzing_callsites,
+                self._callsite_candidates_of(node, max_analyzing_callsites),
+            )
+        call_sites_by_function_list = self._callsite_candidates[1]
         ctr = 0
 
-        for caller, call_site_tuples in call_sites_by_function_list:
+        for caller_addr, call_site_tuples in call_sites_by_function_list:
             if ctr >= max_analyzing_callsites:
                 break
 
@@ -863,7 +838,7 @@ class CallingConventionAnalysis(Analysis):
             for call_site_tuple in call_site_tuples:
                 caller_block_addr, call_insn_addr = call_site_tuple
                 fact = self._analyze_callsite(
-                    caller.addr,
+                    caller_addr,
                     caller_block_addr,
                     call_insn_addr,
                     include_preds=include_callsite_preds,
@@ -877,6 +852,60 @@ class CallingConventionAnalysis(Analysis):
                     break
 
         return facts
+
+    def _callsite_candidates_of(
+        self, node: CFGNode | None, max_callers: int
+    ) -> list[tuple[int, list[tuple[int, int]]]]:
+        """
+        Find the call sites of the function in its first callers.
+
+        :param node:        The CFG node of the function.
+        :param max_callers: The maximum number of callers.
+        :return:            A list of (caller address, a list of (call site block address, call instruction address)),
+                            in the order of caller addresses.
+        """
+        assert self._cfg is not None
+        in_edges = self._cfg.graph.in_edges(node, data=True)
+
+        if len(in_edges) == 1:
+            src, _, data = next(iter(in_edges))
+            if (
+                data.get("jumpkind", "Ijk_Call") == "Ijk_Boring"
+                and self.kb.functions.contains_addr(src.function_address)
+                and self.kb.functions[src.function_address].is_plt
+            ):
+                # find callers to the PLT stub instead
+                in_edges = self._cfg.graph.in_edges(src, data=True)
+
+        edges_by_caller: defaultdict[int, list[tuple[CFGNode, dict]]] = defaultdict(list)
+        for src, _, data in sorted(in_edges, key=lambda x: x[0].addr):
+            edges_by_caller[src.function_address].append((src, data))
+
+        functions = self.kb.functions
+        candidates: list[tuple[int, list[tuple[int, int]]]] = []
+        for caller_addr in sorted(edges_by_caller):
+            if len(candidates) >= max_callers:
+                break
+            if not functions.contains_addr(caller_addr):
+                continue
+            if functions.is_simprocedure_cached(caller_addr) or functions.is_alignment_cached(caller_addr):
+                # do not analyze SimProcedures or alignment stubs
+                continue
+            call_sites: list[tuple[int, int]] = []
+            for src, data in edges_by_caller[caller_addr]:
+                edge_type = data.get("jumpkind", "Ijk_Call")
+                if not (
+                    edge_type == "Ijk_Call" or (edge_type == "Ijk_Boring" and self._cfg.graph.out_degree[src] == 1)
+                ):
+                    continue
+                if not isinstance(src.addr, int):
+                    continue
+                call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
+                if call_insn_addr is not None:
+                    call_sites.append((src.addr, call_insn_addr))
+            if call_sites:
+                candidates.append((caller_addr, call_sites))
+        return candidates
 
     def _generate_callsite_subgraph(
         self,
