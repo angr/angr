@@ -8005,7 +8005,22 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
     It means adding 24 to the address of a_ptr, without considering the size of struct A. This fixer class will make
     pointer arithmetics aware of the pointer type. In this case, the fixer class will convert the code to
     a_ptr = a_ptr + 1.
+
+    Statements with the same AIL expression share one C node. We only fix each C node once, because fixing a_ptr + 1
+    again would scale the offset again.
     """
+
+    def __init__(self):
+        # Maps the ID of each visited node to the node and its replacement. We store the node to keep its ID unique.
+        self._fixed: dict[int, tuple] = {}
+
+    def handle(self, obj):
+        if id(obj) in self._fixed:
+            return self._fixed[id(obj)][1]
+        result = super().handle(obj)
+        self._fixed[id(obj)] = obj, result
+        self._fixed[id(result)] = result, result
+        return result
 
     def handle_CAssignment(self, obj: CAssignment):
         if "type" in obj.tags and "dst" in obj.tags["type"] and "src" in obj.tags["type"]:
