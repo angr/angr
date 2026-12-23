@@ -428,7 +428,20 @@ impl<'py> Normalizer<'py> {
                 }
                 self.normalize_core(smallest, &others)?;
                 self.finish_group(key, delay_slot_nodes);
+                let late = self.smallest.get(key);
                 self.smallest.insert(key, smallest);
+                if let Some(late) = late
+                    && !Self::contains_key(&all, &self.objs, self.objs[late].key())
+                {
+                    // We made another node with the same end address before we normalized this group, and it can
+                    // overlap the smallest node
+                    self.load(late)?;
+                    if self.full(late).ins_len() > 0 {
+                        self.end_to_nodes
+                            .get_or_insert_default(key)
+                            .extend([late, smallest]);
+                    }
+                }
                 self.drop_group_fields();
                 if self.end_to_nodes.is_empty() {
                     self.corner_case();
