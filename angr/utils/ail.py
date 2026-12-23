@@ -845,7 +845,11 @@ def is_head_controlled_loop_jump(block: Block, stmt: ConditionalJump) -> bool:
     Determine if a conditional jump in the middle of a block controls a head-controlled loop, i.e., it can leave the
     block. Jumps whose concrete targets all lie inside the block (e.g., libVEX alignment-check exits emitted for
     AArch64 ldar/stlr) cannot, and the SSA rewriting engine does not record a side-exit state for them.
+    A jump that retries its own instruction cannot either, e.g., the jump that libVEX emits for an x86 `xchg` with a
+    memory operand. The false target of this jump is where the block goes after its last statement.
     """
+    if isinstance(stmt.true_target, Const) and stmt.true_target.value == stmt.tags.get("ins_addr"):
+        return False
     targets = [t.value for t in (stmt.true_target, stmt.false_target) if isinstance(t, Const)]
     if not targets:
         return False

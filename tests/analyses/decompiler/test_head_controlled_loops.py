@@ -9,6 +9,7 @@ import os
 import re
 import unittest
 
+import angr
 from angr.ailment import Block
 from angr.ailment.expression import Const, Register
 from angr.ailment.statement import Assignment, ConditionalJump, Return
@@ -113,7 +114,29 @@ class TestHeadControlledLoops(unittest.TestCase):
         assert not is_head_controlled_loop_block(block(c(0x1004), c(0x1008)))
         # a target that leaves the block (rep stosX): a head-controlled loop
         assert is_head_controlled_loop_block(block(c(0x100C), c(0x1000)))
-        assert is_head_controlled_loop_block(block(c(0x1004), c(0x2000)))
+        assert is_head_controlled_loop_block(block(c(0x2000), c(0x1004)))
+        # a jump that retries its own instruction (an atomic exchange) stays in the block
+        assert not is_head_controlled_loop_block(block(c(0x1004), c(0x2000)))
+
+    def test_writes_after_an_atomic_exchange_reach_the_next_block(self):
+        # libVEX lifts xchg with a memory operand into a mid-block jump that retries the instruction. We used to take
+        # the jump for the exit of a rep loop, and the next block did not see the register writes behind the xchg.
+        prologue = b"\x8b\x44\x24\x04\x8b\x4c\x24\x08\x8b\x54\x24\x0c\x87\x11"
+        for name, code, expected in (
+            # mov eax, 5; jmp next; nop; next: ret
+            ("full", prologue + b"\xb8\x05\x00\x00\x00\xeb\x01\x90\xc3", "return 5;"),
+            # mov al, 5; jmp next; nop; next: ret
+            ("partial", prologue + b"\xb0\x05\xeb\x01\x90\xc3", "return _INSERT(a0, 0, 5);"),
+        ):
+            with self.subTest(name):
+                proj = angr.load_shellcode(code, arch="x86", load_address=0x400000)
+                cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000])
+                proj.analyses.CompleteCallingConventions(cfg=cfg.model)
+                dec = proj.analyses.Decompiler(proj.kb.functions[0x400000], cfg=cfg.model)
+                assert dec.codegen is not None and dec.codegen.text is not None
+                assert len(list(proj.kb.functions[0x400000].blocks)) == 2
+                assert "atomic_exchange(a1, a2);" in dec.codegen.text
+                assert expected in dec.codegen.text, dec.codegen.text
 
 
 if __name__ == "__main__":

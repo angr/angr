@@ -931,7 +931,8 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
             isinstance(stmt.true_target, Const)
             and isinstance(stmt.false_target, Const)
             and self.stmt_idx != len(self.block.statements) - 1
-            and self.ins_addr in (stmt.true_target.value, stmt.false_target.value)
+            and self.ins_addr == stmt.false_target.value
+            and self.ins_addr != stmt.true_target.value
         ):
             self.hclb_side_exit_state = self.state.copy()
 
