@@ -2811,14 +2811,19 @@ class PhoenixStructurer(StructurerBase):
                 # goto statement later.
                 entry_node = None
             else:
-                entry_node = next(
-                    iter(
-                        nn
-                        for nn in node_a_successors
-                        if nn.addr == entry_addr and (not isinstance(nn, (Block, MultiNode)) or nn.idx == entry_idx)
-                    ),
-                    None,
-                )
+                entry_nodes = [
+                    nn
+                    for nn in node_a_successors
+                    if nn.addr == entry_addr and (not isinstance(nn, (Block, MultiNode)) or nn.idx == entry_idx)
+                ]
+                # A case node and the default node may share an address, and the first block of a sequence tells them
+                # apart. This block may also be a renumbered copy of the recorded block, so we fall back to a node with
+                # another index if the node is not the default node.
+                entry_node = next((nn for nn in entry_nodes if self._node_has_block_idx(nn, entry_idx)), None)
+                if entry_node is None:
+                    entry_node = next(
+                        (nn for nn in entry_nodes if nn is not node_default or node_b_idx in {..., entry_idx}), None
+                    )
             if entry_node is None:
                 # Missing entries. They are probably *after* the entire switch-case construct. Replace it with an empty
                 # Goto node.
