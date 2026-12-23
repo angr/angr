@@ -310,6 +310,37 @@ class TestCfgfast(unittest.TestCase):
 
         assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
 
+    def test_mips_delay_slot_as_a_jump_target(self):
+        # The PLT stub at 0x400970 ends with a `jr $t9`, and its delay slot is the first instruction of the next stub
+        proj = angr.Project(os.path.join(test_location, "mips", "longinit"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        extern = proj.loader.extern_object
+        for stub, name in [(0x400970, "__libc_start_main"), (0x400980, "__isoc99_scanf")]:
+            node = cfg.model.get_any_node(stub)
+            assert node is not None
+            assert [n.addr for n in node.successors] == [extern.get_pseudo_addr(name)]
+
+        # `break` does not have a delay slot, so the block at 0x4b27d4 ends before the jump target at 0x4b27d8
+        proj = angr.Project(os.path.join(test_location, "mips", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x4B2790, 0x4B27E4)], function_starts=[0x4B2790], start_at_entry=False
+        )
+        node = cfg.model.get_any_node(0x4B27D4)
+        assert node is not None
+        assert [n.addr for n in node.successors] == [0x4B27D8]
+
+    def test_mips_branch_address_of_edges(self):
+        # The exit statement of `bnez` at 0x43aef4 is in its delay slot, and the exit statement of `beql` at 0x43af00 is
+        # before its delay slot
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x43AED0, 0x43AF10)], function_starts=[0x43AED0], start_at_entry=False
+        )
+        for block_addr, branch_ins_addr in [(0x43AEE8, 0x43AEF4), (0x43AEFC, 0x43AF00)]:
+            node = cfg.model.get_any_node(block_addr)
+            assert node is not None
+            assert {d["ins_addr"] for _, _, d in cfg.graph.out_edges(node, data=True)} == {branch_ins_addr}
+
     def test_mips_elf_fast_annulled_delay_slot(self):
         # 0x5446dc: ld $t9, 0x38($v0)
         # 0x5446e0: beql $t9, $zero, 0x5446f4
@@ -1588,16 +1619,15 @@ class TestCfgfast(unittest.TestCase):
             archinfo.ArchPcode("sparc:BE:32:default"),
         )
 
-    def test_merged_branch_and_delay_slot_indirect_jump_on_mips(self):
-        # 0x0: jr $t9; nop   - libVEX 3.27.1+ lifts the branch and its delay slot as one IMark. the block is a
-        #                      single IMark long but holds two instructions, so it is a real indirect jump
+    def test_indirect_jump_with_delay_slot_on_mips(self):
+        # 0x0: jr $t9; nop   - a block with only a branch and its delay slot is a real indirect jump
         # 0x8: jr $ra; nop
         proj = self._blob_project(
             b"\x03\x20\x00\x08" + b"\x00\x00\x00\x00" + b"\x03\xe0\x00\x08" + b"\x00\x00\x00\x00",
             arch=archinfo.ArchMIPS32(endness=archinfo.Endness.BE),
         )
         block = proj.factory.block(proj.entry)
-        assert len(block.instruction_addrs) == 1 and block.size == 8
+        assert list(block.instruction_addrs) == [0, 4] and block.size == 8
 
         cfg = proj.analyses.CFGFast()
 

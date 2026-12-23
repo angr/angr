@@ -123,7 +123,7 @@ from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import is_phi_assignment
 from angr.utils.types import dereference_simtype_by_lib, unpack_typeref
-from angr.utils.vex import block_branch_ins_addr
+from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
 
 from .ail_simplifier import AILSimplifier
 from .ailgraph_walker import AILGraphWalker, RemoveNodeNotice
@@ -5148,6 +5148,16 @@ class Clinic(Analysis, Serializable):
             # the following instructions of the same IT block belong to the two arms as well
             arms_end = self._it_arms_end(ctx_addr, ite_ins_addr, arms_end, original_block_end)
 
+        if (
+            self.project.arch.branch_delay_slot
+            and arms_end == original_block_end
+            and block_ends_with_branch(self.project.factory.block(block_addr, size=original_block.original_size).vex)
+        ):
+            # The instruction is in the delay slot of a branch, and the arms would continue at the next instruction
+            # instead of the target of the branch. For example, 0x454178 in mipsel/busybox is a `movt` in the delay slot
+            # of the `b` at 0x454174.
+            return None
+
         # build the true block and the false block
         true_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end, take_true=True, all_related=in_thumb)
         false_block_ail = self._relift_range(ctx_addr, ite_ins_addr, arms_end, take_true=False, all_related=in_thumb)
@@ -5340,7 +5350,9 @@ class Clinic(Analysis, Serializable):
                         comparison_stmt.tags["ins_addr"]
                     )
                 else:
-                    cmp_rpos = min(len(intended_head_block.instruction_addrs), 2)
+                    cmp_rpos = min(
+                        len(intended_head_block.instruction_addrs), 3 if self.project.arch.branch_delay_slot else 2
+                    )
                 self._fix_abnormal_switch_case_heads_case2(
                     ail_graph,
                     candidate,
