@@ -283,6 +283,7 @@ def disassemble(args):
 
     # Summary for interactive sessions
     if show_status and total > 1:
+        err.print()
         if error_count:
             err.print(
                 f"Disassembled {success_count}/{total} functions ({error_count} error{'s' if error_count != 1 else ''})"
