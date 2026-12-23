@@ -6693,7 +6693,8 @@ class Clinic(Analysis, Serializable):
 
         # build the target block if the target block does not exist in the current function
         end_block_addr = arms_end
-        if block_addr < end_block_addr < original_block_end:
+        is_end_block_relifted = block_addr < end_block_addr < original_block_end
+        if is_end_block_relifted:
             end_block_ail = self._relift_range(ctx_addr, end_block_addr, original_block_end)
             if end_block_ail is None:
                 return None
@@ -6716,8 +6717,12 @@ class Clinic(Analysis, Serializable):
                 return None
 
         # corner-case: the last statement of original_block might have been patched by _remove_redundant_jump_blocks.
-        # we detect such case and fix it in new_head_ail
-        if not self._remove_redundant_jump_blocks_repatch_relifted_block(original_block, end_block_ail):
+        # we detect such case and fix it in the relifted end block. An existing end block has its own last statement
+        if not end_block_ail.statements:
+            return None
+        if is_end_block_relifted and not self._remove_redundant_jump_blocks_repatch_relifted_block(
+            original_block, end_block_ail
+        ):
             return None
 
         if self._insert_labels:

@@ -8,6 +8,8 @@ import os
 import re
 import unittest
 
+from angr.ailment.expression import Const
+from angr.ailment.statement import Jump
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests", "armel")
@@ -85,6 +87,27 @@ class TestThumbITBlockITEs(unittest.TestCase):
         # strpl r2, [r3]
         text = decompile(I2C, 0x8001AC1)
         assert re.search(r"if \(!\(\*(v\d+) & 1\)\)\n\s+\*\1 = \*\1 \| 1;", text) is not None
+
+    def test_block_after_an_it_block_keeps_its_jump(self):
+        # HAL_I2C_ER_IRQHandler: ittt eq; ldreq r2, [r3]; orreq r2, #0x200; streq r2, [r3] ends a block, and the next
+        # block already exists when the IT block becomes a diamond
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(test_location, I2C), 0x8002411, window=0x200, call_tree_depth=1
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[0x8002411], cfg=cfg, fail_fast=True)
+        assert dec.clinic is not None and dec.clinic.cc_graph is not None
+        graph = dec.clinic.cc_graph
+        for block in graph:
+            succs = [succ.addr for succ in graph.successors(block)]
+            jump = block.statements[-1] if block.statements else None
+            if succs and isinstance(jump, Jump) and isinstance(jump.target, Const):
+                assert succs == [jump.target.value], block
+
+    def test_block_after_an_it_block_is_not_a_loop(self):
+        # I2C_ITError in STM32Cube: the IT block falls through to 0x8001c70, which is also the target of a branch
+        text = decompile(I2C, 0x8001C41, window=0x200)
+        assert re.search(r"!= 96 && .* >= 0\)\n\s+a0->field_3d = 32;\n\s+a0->field_30 = 0;", text) is not None
+        assert "LABEL_8001c71" not in text
 
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]
