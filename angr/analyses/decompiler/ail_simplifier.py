@@ -1612,7 +1612,9 @@ class AILSimplifier(Analysis):
             return False
 
         return self._replace_exprs_in_blocks(
-            replacements_by_block_addrs_and_idx, depth_exempt=propagator.model.depth_exempt
+            replacements_by_block_addrs_and_idx,
+            depth_exempt=propagator.model.depth_exempt,
+            copied_vvar_ids=propagator.model.copied_vvar_ids,
         )
 
     def _keep_frame_reads_before_stack_defs(self, replacements):
@@ -1672,12 +1674,14 @@ class AILSimplifier(Analysis):
         self,
         replacements: dict[tuple[int, int], dict[AILCodeLocation, dict[Expression, Expression]]],
         depth_exempt: set[tuple[AILCodeLocation, int]] | None = None,
+        copied_vvar_ids: set[int] | None = None,
     ) -> bool:
         """
         Apply replacements and rebuild the blocks.
 
         The definition of a vvar stays when the depth limit or the statement size limit rejects the replacement at one
         of its uses. We do not replace such a vvar at any of its uses to avoid computing its value twice.
+        We still replace the vvars in `copied_vvar_ids` at their other uses, because their values are cheap to compute.
         """
         blocks_by_addr_and_idx = {(node.addr, node.idx): node for node in self.func_graph.nodes()}
         insn_addrs_using_stack_args = (
@@ -1726,6 +1730,8 @@ class AILSimplifier(Analysis):
 
             rejected_vvar_ids = self._vvars_with_other_replacements(rejections, replacements, blocks_by_addr_and_idx)
             rejected_vvar_ids -= skipped_vvar_ids
+            if copied_vvar_ids:
+                rejected_vvar_ids -= copied_vvar_ids
             if not rejected_vvar_ids:
                 break
             skipped_vvar_ids |= rejected_vvar_ids

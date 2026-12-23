@@ -319,6 +319,8 @@ class SPropagatorModel:
         # The `(use location, varid)` pairs of replacements that ignore the expression-depth guard. They move a
         # definition into its only use, or copy a shallow VM definition into the one statement that uses it.
         self.depth_exempt: set[tuple[AILCodeLocation, int]] = set()
+        # The vvars whose definitions the VM rules copy into every use on purpose
+        self.copied_vvar_ids: set[int] = set()
 
 
 class SPropagator:
@@ -1352,6 +1354,7 @@ class SPropagator:
                     # that the slots that the pointer addresses become statically known.
                     for vvar_used, vvar_useloc in vvar_uselocs_set:
                         self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
+                    self.model.copied_vvar_ids.add(vvar_id)
                     continue
 
                 if (
@@ -1369,6 +1372,7 @@ class SPropagator:
                     # select into every use so that the constant arithmetic around it folds back into one select.
                     for vvar_used, vvar_useloc in vvar_uselocs_set:
                         self.replace(replacements, vvar_useloc, vvar_used, stmt.src)
+                    self.model.copied_vvar_ids.add(vvar_id)
                     continue
 
                 if is_vvar_propagatable(vvar, stmt, self.stack_arg_offsets, self._propagate_stack_addresses):
