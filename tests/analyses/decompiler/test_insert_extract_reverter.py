@@ -147,6 +147,24 @@ class TestInsertExtractReverter(unittest.TestCase):
             with self.subTest(value=str(value), vm_deobfuscation=vm_deobfuscation):
                 assert (_collapse(stmts(value), vm_deobfuscation=vm_deobfuscation) is not None) == merges
 
+    def test_computed_halves_keep_other_halves_of_the_block_apart(self):
+        # w.hi = ~r5; v.hi = 5; r3 = r4; v.lo = r2; w.lo = r8
+        def stmts(w_hi):
+            return [
+                Assignment(None, _stack_vv(65), Insert(None, _stack_vv(64), _const(4), w_hi, "Iend_LE")),
+                Assignment(None, _stack_vv(55), Insert(None, _stack_vv(54), _const(4), _const(5, 32), "Iend_LE")),
+                Assignment(None, _reg_vv(3), _reg_vv(4)),
+                Assignment(None, _stack_vv(56), Insert(None, _stack_vv(55), _const(0), _reg_vv(2), "Iend_LE")),
+                Assignment(None, _stack_vv(66), Insert(None, _stack_vv(65), _const(0), _reg_vv(8), "Iend_LE")),
+                Return(None, [_stack_vv(56), _stack_vv(66), _reg_vv(3)]),
+            ]
+
+        negated = UnaryOp(None, UnaryOpKind.BitwiseNeg, _reg_vv(5), bits=32)
+        for w_hi, vm_deobfuscation, merges in ((_reg_vv(5), True, 2), (negated, True, 0), (negated, False, 2)):
+            with self.subTest(w_hi=str(w_hi), vm_deobfuscation=vm_deobfuscation):
+                merged = _collapse(stmts(w_hi), vm_deobfuscation=vm_deobfuscation)
+                assert (0 if merged is None else len(stmts(w_hi)) - len(merged)) == merges
+
 
 if __name__ == "__main__":
     unittest.main()

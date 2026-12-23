@@ -108,6 +108,7 @@ class InsertExtractReverter(OptimizationPass):
         for node in blocks:
             new_stmts = list(node.statements)
             node_changed = False
+            leaves_inserts = self._leaves_inserts(new_stmts, use_counts, concat_whole)
             j = 1
             while j < len(new_stmts):
                 i = j - 1
@@ -120,7 +121,7 @@ class InsertExtractReverter(OptimizationPass):
                         # The load may read the slot of a stack variable that is assigned between the two Inserts
                         j += 1
                         continue
-                    if i < j - 1 and not self._can_merge_apart(new_stmts[i], new_stmts[j]):
+                    if i < j - 1 and (leaves_inserts or not self._can_merge_apart(new_stmts[i], new_stmts[j])):
                         j += 1
                         continue
                 result = self._try_collapse(
@@ -167,6 +168,30 @@ class InsertExtractReverter(OptimizationPass):
             and isinstance(stmt.src.value, (Const, VirtualVariable))
             for stmt in (stmt0, stmt1)
         )
+
+    def _leaves_inserts(self, stmts: list[Statement], use_counts: dict[int, int], concat_whole: bool) -> bool:
+        """
+        Check if a block has two separated Inserts that we leave to AILSimplifier.
+
+        We do not merge any separated Inserts in such a block, because a changed block is simplified before
+        AILSimplifier runs, and the simplification may rewrite the Inserts that we leave.
+        """
+        if not self._vm_deobfuscation:
+            return False
+        inserts: dict[int, tuple[int, Statement]] = {}
+        for j, stmt in enumerate(stmts):
+            if not self._is_insert_assignment(stmt):
+                continue
+            base = stmt.src.base
+            i, first = inserts.get(base.varid, (j, stmt)) if isinstance(base, VirtualVariable) else (j, stmt)
+            if (
+                i < j - 1
+                and not self._can_merge_apart(first, stmt)
+                and self._try_collapse(first, stmt, {}, use_counts, set(), concat_whole) is not None
+            ):
+                return True
+            inserts[stmt.dst.varid] = j, stmt
+        return False
 
     def _is_aliased_stack_vvar(self, expr: Expression) -> bool:
         """Check if a load through a pointer may read the stack variable `expr`."""
