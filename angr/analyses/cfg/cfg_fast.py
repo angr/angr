@@ -3344,7 +3344,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 f = self.functions.get_by_addr(func_addr)
                 # Scan all functions, and make sure .returning for all functions are either True or False
                 if f.returning is None:
-                    f.returning = len(f.endpoints) > 0  # pylint:disable=len-as-condition
+                    # An unresolvable call is not an endpoint, but its callee may return
+                    f.returning = len(f.endpoints) > 0 or self._ends_with_unresolvable_call(f, True)
 
             # optional: find and mark functions that must be alignments
             self.mark_function_alignments()
@@ -4694,6 +4695,17 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 and real_target_addr not in self._traced_addresses
                 and is_arm_arch(self.project.arch)
                 and (target_addr in self._function_prologue_addrs or self._block_restores_lr(src_node, irsb))
+            ):
+                target_func_addr = target_addr
+            # case 5 (MIPS): a jump through t9 is a tail call. If we take the target as a part of the current function, we
+            # get a wrong gp there, and wrong targets for its calls.
+            if (
+                target_func_addr is None
+                and all_successors is not None
+                and len(all_successors) == 1
+                and real_target_addr not in self._traced_addresses
+                and irsb is not None
+                and self._is_mips_jump_through_t9(irsb)
             ):
                 target_func_addr = target_addr
             # last resort: the block probably belongs to the current function

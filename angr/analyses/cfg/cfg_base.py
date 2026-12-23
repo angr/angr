@@ -47,12 +47,12 @@ from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.procedures.procedure_dict import SIM_PROCEDURES
-from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
 from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
 
 from .indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
+from .indirect_jump_resolvers.mips_elf_fast import MipsElfFastResolver
 
 if TYPE_CHECKING:
     from angr.codenode import CodeNode
@@ -1172,12 +1172,10 @@ class CFGBase(Analysis):
 
             # determine where it jumps/returns to
             goout_site_successors = goout_site.successors()
-            # Filter out UnresolvableJumpTarget because those don't mean that we actually know where it jumps to
-            known_successors = [
-                n
-                for n in goout_site_successors
-                if not (isinstance(n, HookNode) and n.sim_procedure.__class__ == UnresolvableJumpTarget)
-            ]
+            known_successors = [n for n in goout_site_successors if n.addr != self._unresolvable_jump_target_addr]
+            if len(known_successors) != len(goout_site_successors):
+                # An unresolvable jump may lead to code that returns, so it never makes this function non-returning
+                bail_out = True
 
             if not known_successors:
                 # not sure where it jumps to. bail out
@@ -1187,7 +1185,7 @@ class CFGBase(Analysis):
             # for ret-out sites, determine what function it calls
             if type_ == "retout":
                 # see whether the function being called returns or not
-                func_successors = [succ for succ in goout_site_successors if isinstance(succ, FuncNode)]
+                func_successors = [succ for succ in known_successors if isinstance(succ, FuncNode)]
                 if func_successors and all(
                     self.functions.is_func_nonreturning(succ.addr)
                     or self.functions.is_func_returning_unknown(succ.addr)
@@ -1198,9 +1196,9 @@ class CFGBase(Analysis):
                     continue
 
             if type_ == "retout":
-                goout_target = next((succ for succ in goout_site_successors if not isinstance(succ, FuncNode)), None)
+                goout_target = next((succ for succ in known_successors if not isinstance(succ, FuncNode)), None)
             else:
-                goout_target = next((succ for succ in goout_site_successors), None)
+                goout_target = known_successors[0]
             if goout_target is None:
                 # there is no jumpout site, which is weird, but what can we do...
                 continue
@@ -1219,12 +1217,41 @@ class CFGBase(Analysis):
                 # the returning status of at least one of the target functions is not decided yet.
                 bail_out = True
 
+        if not bail_out and self._ends_with_unresolvable_call(func, all_funcs_completed):
+            # The callee may return, so the call never makes this function non-returning
+            return None
+
         if bail_out:
             # We cannot determine at this point. bail out
             return None
 
         # well this function does not return then
         return False
+
+    def _ends_with_unresolvable_call(self, func: Function, all_funcs_completed: bool) -> bool:
+        """
+        Test if a function has an unresolvable call without a return site. For example, pthread_exit in
+        armhf/libc.so.6 calls a function pointer in the block at 0x49cb31.
+
+        :param func:                The function to work on.
+        :param all_funcs_completed: Whether we treat all functions as completed functions or not.
+        :return:                    True if the function has such a call that its start point may reach. False otherwise.
+        """
+
+        graph = func.transition_graph
+        sites = [
+            src
+            for src, dst, data in graph.edges(data=True)
+            if data.get("type") == "call"
+            and dst.addr == self._unresolvable_call_target_addr
+            and all(d.get("type") != "fake_return" for _, _, d in graph.out_edges(src, data=True))
+        ]
+        if not sites:
+            return False
+        if func.startpoint is None or not all_funcs_completed:
+            return True
+        reached, undecided = self._nodes_reached_by_startpoint(func)
+        return any(site in reached or site in undecided for site in sites)
 
     def _nodes_reached_by_startpoint(self, func: Function) -> tuple[set[CodeNode], set[CodeNode]]:
         """
@@ -2435,6 +2462,22 @@ class CFGBase(Analysis):
         """
         return end
 
+    def _is_mips_jump_through_t9(self, irsb: pyvex.IRSB) -> bool:
+        """
+        Test if a block ends with a MIPS jump through t9. Such a jump is a tail call, because PIC code computes gp from
+        the address of the function in t9. For example, malloc in mips/libc.so.6 ends with a jump through t9 to the
+        function at 0x484e00.
+
+        :param irsb:    The block to test.
+        :return:        True if the block ends with a jump through t9. False otherwise.
+        """
+        arch = self.project.arch
+        return (
+            isinstance(arch, (archinfo.ArchMIPS32, archinfo.ArchMIPS64))
+            and irsb.jumpkind == "Ijk_Boring"
+            and MipsElfFastResolver.jump_target_reg(irsb) == arch.registers["t9"][0]
+        )
+
     def _process_irrational_function_starts(
         self, functions, predetermined_function_addrs, blockaddr_to_funcaddr: dict[AddressType, MethodType]
     ):
@@ -2452,8 +2495,9 @@ class CFGBase(Analysis):
 
         If the following conditions are met, we will remove the second function and merge it into the first function:
         - The second function is not called by other code.
-        - The first function has only one non-empty jumpout site (e.g., the first function contains more than just nops
-          and jumps), which points to the second function.
+        - The first function has only one jumpout site, which points to the second function.
+        - The jumpout site is not empty (e.g., the first function contains more than just nops and jumps), or it jumps
+          over a loop body that belongs to the second function.
 
         :param FunctionManager functions:   All functions that angr recovers.
         :return:                            A set of addresses of all removed functions.
@@ -2510,7 +2554,21 @@ class CFGBase(Analysis):
                     continue
                 if block.vex_nostmt.jumpkind not in ("Ijk_Boring", "Ijk_InvalICache"):
                     continue
-                if all(isinstance(stmt, pyvex.stmt.IMark) for stmt in block.vex.statements):
+                irsb = self._lift(block_node.addr, size=block_node.size).vex
+                if self._is_mips_jump_through_t9(irsb):
+                    # The first function ends with a tail call to the second function
+                    continue
+                # When the code right after the first function belongs to the second function, the first function is
+                # the entry of a loop and jumps over the loop body to the loop condition. For example, skip_whitespace
+                # in mips/busybox starts at 0x43a5fc with a jump to the loop condition at 0x43a608, which jumps back to
+                # the loop body at 0x43a604.
+                block_end = block_node.addr + block_node.size
+                jumps_over_loop_body = (
+                    len(func_0.block_addrs_set) == 1
+                    and block_end < addr_1
+                    and block_end in functions.get_by_addr(addr_1).block_addrs_set
+                )
+                if not jumps_over_loop_body and all(isinstance(stmt, pyvex.stmt.IMark) for stmt in irsb.statements):
                     # the first block is empty
                     continue
 
