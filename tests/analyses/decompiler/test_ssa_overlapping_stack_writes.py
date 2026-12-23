@@ -7,19 +7,25 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 from types import SimpleNamespace
 
+import networkx
+
 import angr
 from angr.ailment import Manager
+from angr.ailment.block import Block
 from angr.ailment.expression import (
     BinaryOp,
     BinaryOpKind,
     Const,
     Extract,
     Insert,
+    Load,
     VirtualVariable,
     VirtualVariableCategory,
 )
+from angr.ailment.statement import Assignment, Return, Store
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.engines.vm_deobfuscation.context import vm_context
+from angr.knowledge_plugins.functions import Function
 
 
 class TestSSAOverlappingStackWrites(unittest.TestCase):
@@ -107,6 +113,44 @@ class TestSSAOverlappingStackWrites(unittest.TestCase):
         # an aggregate, such as a spilled Go string header with ptr and then len, keeps its partial writes
         p, n = vvar(7), vvar(8)
         assert AILSimplifier._merge_inserts(stub, insert(vvar(2, 128), 0, p), insert(vvar(3, 128), 8, n)) is None
+
+    def test_partial_write_of_a_loaded_value(self):
+        # a = rdi; a.lo = *rsi; *0x500000 = 0; b = a; b.<offset> = ecx
+        proj = angr.load_shellcode(b"\xc3", "AMD64")
+
+        def reg(varid, name, bits=64):
+            return VirtualVariable(
+                None, varid, bits, VirtualVariableCategory.REGISTER, oident=proj.arch.registers[name][0]
+            )
+
+        def const(v):
+            return Const(None, v, 64)
+
+        # A load goes away when the second write covers it. Any other load stays before the store.
+        for offset, covered in ((0, True), (4, False)):
+            with self.subTest(offset=offset):
+                loaded = Load(None, reg(2, "rsi"), 4, "Iend_LE")
+                low = Insert(None, reg(1, "rdi"), const(0), loaded, "Iend_LE")
+                second = Insert(None, reg(3, "rax"), const(offset), reg(5, "ecx", 32), "Iend_LE")
+                stmts = [
+                    Assignment(0, reg(3, "rax"), low, ins_addr=0x401000),
+                    Store(1, const(0x500000), const(0), 8, "Iend_LE", ins_addr=0x401004),
+                    Assignment(2, reg(4, "rax"), second, ins_addr=0x401008),
+                    Store(3, const(0x500008), reg(4, "rax"), 8, "Iend_LE", ins_addr=0x40100C),
+                    Return(4, [], ins_addr=0x401010),
+                ]
+                graph = networkx.DiGraph()
+                graph.add_node(Block(0x401000, 0x14, statements=stmts, idx=0))
+                simp = proj.analyses.AILSimplifier(
+                    Function(proj.kb.functions, 0x401000), func_graph=graph, ail_manager=Manager()
+                )
+                stmts = next(iter(simp.func_graph)).statements
+                load_at = [i for i, stmt in enumerate(stmts) if "Load(" in str(stmt)]
+                store_at = [i for i, stmt in enumerate(stmts) if isinstance(stmt, Store)]
+                if covered:
+                    assert not load_at, stmts
+                else:
+                    assert len(load_at) == 1 and load_at[0] < store_at[0], stmts
 
 
 if __name__ == "__main__":

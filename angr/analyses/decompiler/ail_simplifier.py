@@ -1984,7 +1984,9 @@ class AILSimplifier(Analysis):
                     and isinstance(stmt.src, Insert)
                 ):
                     insert_stmts.append((block, idx, stmt.src))
-                    if self._is_pure_timeless_expr(stmt.src.base) and self._is_pure_timeless_expr(stmt.src.value):
+                    if self._is_pure_timeless_expr(stmt.src.base) and self._is_pure_timeless_expr(
+                        stmt.src.value, allow_loads=True
+                    ):
                         movable[stmt.dst.varid] = stmt.src
         if not insert_stmts:
             return False
@@ -2001,7 +2003,11 @@ class AILSimplifier(Analysis):
                     rda = self._compute_reaching_definitions()
                 if len(rda.all_vvar_uses[base.varid]) != 1:
                     continue
-                merged = self._merge_inserts(movable[base.varid], outer)
+                inner = movable[base.varid]
+                merged = self._merge_inserts(inner, outer)
+                if merged is not None and not isinstance(merged, Insert) and _has_load(inner.value):
+                    # We do not move a load, but we drop a loaded value that `y` overwrites
+                    continue
                 if merged is not None:
                     folded.add(base.varid)
             else:
