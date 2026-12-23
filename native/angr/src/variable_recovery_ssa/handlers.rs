@@ -559,18 +559,18 @@ impl<'py> Engine<'py> {
 
     #[expect(clippy::type_complexity)]
     fn call_info(&mut self, call: &AilExpression, target: &CFGTarget) -> PyResult<CallInfo<'py>> {
-        let target_value = match target {
+        let (target_value, symbol) = match target {
             CFGTarget::Expr(t) => match &t.inner {
                 ExprInner::Const {
                     value: ConstValue::Int(i),
-                } => Some(*i),
-                _ => None,
+                } => (Some(*i), None),
+                _ => (None, None),
             },
-            CFGTarget::Symbol(_) => None,
+            CFGTarget::Symbol(name) => (None, Some(name.as_str())),
         };
         let info = self.sup.call_method1(
             intern!(self.py, "call_info"),
-            (call.header.idx, target_value),
+            (call.header.idx, target_value, symbol),
         )?;
         let (prototype, libname, func_name, refinable_addr, n_args): (
             Option<Bound<'py, PyAny>>,

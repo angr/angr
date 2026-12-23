@@ -450,8 +450,9 @@ class SimEngineVRAIL(
                         )
 
         # add format-string-based type constraints for variadic arguments
-        if func is not None:
-            self._apply_format_string_type_constraints(func.name, prototype, args, expr.args)
+        func_name = func.name if func is not None else target if isinstance(target, str) else None
+        if func_name is not None:
+            self._apply_format_string_type_constraints(func_name, prototype, args, expr.args)
 
         if ret_ty is None:
             ret_ty = self.tv_manager.new_tv()
@@ -528,8 +529,9 @@ class SimEngineVRAIL(
                 self.state.add_type_constraint(type_constraint)
 
         # add format-string-based type constraints for variadic arguments
-        if func is not None:
-            self._apply_format_string_type_constraints(func.name, prototype, args, stmt.expr.args)
+        func_name = func.name if func is not None else target if isinstance(target, str) else None
+        if func_name is not None:
+            self._apply_format_string_type_constraints(func_name, prototype, args, stmt.expr.args)
 
         if ret_ty is None:
             ret_ty = self.tv_manager.new_tv()

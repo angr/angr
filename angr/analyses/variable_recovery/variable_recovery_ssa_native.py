@@ -283,8 +283,9 @@ class VariableRecoverySSANativeSupport:
     def lift(self, ty):
         return self._lifter.lift(ty)
 
-    def call_info(self, expr_idx: int, target: int | None):
+    def call_info(self, expr_idx: int, target: int | None, symbol: str | None = None):
         """
+        :param symbol: The name of the callee if the target of the call is a name. None otherwise.
         :return:    The prototype of a call, the library of the prototype, the name of the callee, the address of the
                     callee if its prototype is refinable, and the number of parameters.
         """
@@ -298,7 +299,7 @@ class VariableRecoverySSANativeSupport:
                 prototype = func.get_prototype(self._flavor)
             libname = func.prototype_libname
         if func is None:
-            return prototype, libname, None, None, len(prototype.args) if prototype is not None else 0
+            return prototype, libname, symbol, None, len(prototype.args) if prototype is not None else 0
         refinable = func.addr if func.is_prototype_refinable_for(self._flavor) else None
         return prototype, libname, func.name, refinable, len(prototype.args) if prototype is not None else 0
 
