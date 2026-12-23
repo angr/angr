@@ -155,7 +155,8 @@ def refine_locs_with_struct_type(
     treat_bot_as_int=True,
     treat_unsupported_as_int=True,
 ):
-    # CONTRACT FOR USING THIS METHOD: locs must be a list of locs which are all wordsize
+    # CONTRACT FOR USING THIS METHOD: locs must be a list of locs which are all wordsize, in address order: the
+    # first one holds the bytes of arg_type that start at offset 0
     # ADDITIONAL NUANCE: this will not respect the need for big-endian integers to be stored at the end of words.
     # that's why this is named with_struct_type, because it will blindly trust the offsets given to it.
     try:
@@ -163,7 +164,20 @@ def refine_locs_with_struct_type(
     except _LayoutOverflow:
         # the fields of arg_type (a struct whose declared size disagrees with its field layout, or a type wider
         # than the words the convention reserved) run past locs; the unrefined locations are still right
-        return locs[0] if len(locs) == 1 else SimComboArg(list(locs))
+        if len(locs) == 1:
+            return locs[0]
+        return SimComboArg(_least_significant_first(arch, list(locs)))
+
+
+def _least_significant_first(arch: archinfo.Arch, pieces: list) -> list:
+    """Order the pieces of one value, given in address order, the way SimComboArg takes them.
+
+    SimComboArg takes its locations least-significant first. On a big-endian target the most significant
+    bytes are at the lowest address, which is where the first piece is, so the order is reversed. A
+    floating-point value is no different: a double that big-endian MIPS or ARM passes in two integer
+    registers has its high word in the lower-numbered one, as a long long does.
+    """
+    return pieces[::-1] if arch.memory_endness == archinfo.Endness.BE else pieces
 
 
 def _refine_locs_with_struct_type(
@@ -205,7 +219,8 @@ def _refine_locs_with_struct_type(
             # consecutive words of one register, such as an SSEUP eightbyte after its SSE eightbyte, are one location
             piece = SimRegArg(pieces[0].reg_name, seen_bytes, pieces[0].reg_offset)
         else:
-            piece = SimComboArg(pieces)
+            # pieces are in address order
+            piece = SimComboArg(_least_significant_first(arch, pieces))
         if isinstance(arg_type, SimTypeFloat):
             piece.is_fp = True
         return piece
@@ -929,7 +944,8 @@ class SimCC:
         ty_size = ty.size if ty.size is not None else self.RETURN_VAL.size * self.arch.byte_width
         if ty_size > self.RETURN_VAL.size * self.arch.byte_width:
             assert self.OVERFLOW_RETURN_VAL is not None
-            return SimComboArg([self.RETURN_VAL, self.OVERFLOW_RETURN_VAL])
+            # the two registers hold the value's words in address order, as an argument's do
+            return SimComboArg(_least_significant_first(self.arch, [self.RETURN_VAL, self.OVERFLOW_RETURN_VAL]))
         return self.RETURN_VAL.refine(size=ty_size // self.arch.byte_width, arch=self.arch, is_fp=False)
 
     @property
@@ -3236,8 +3252,13 @@ class SimCCO32(SimCC):
             can_use_fp = True
             for idx, cls in enumerate(classification):
                 if cls == "DOUBLEP":
-                    mapped_classes.append(next(session.fp_iter))
-                    mapped_classes.append(next(session.fp_iter))
+                    # A double in 32-bit FPRs is an even/odd pair whose even register holds the low word on either
+                    # byte order. refine_locs_with_struct_type takes locations in address order, and on big-endian
+                    # the high word comes first in memory, so the odd register is listed first there.
+                    pair = [next(session.fp_iter), next(session.fp_iter)]
+                    if self.arch.memory_endness == archinfo.Endness.BE:
+                        pair.reverse()
+                    mapped_classes.extend(pair)
                     if isinstance(arg_type, SimStruct) and idx < 2 and can_use_fp:
                         next(session.fp_iter)  # consume next two fp regs since it's double precision
                         next(session.fp_iter)

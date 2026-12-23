@@ -631,6 +631,156 @@ class TestCallingConvention(TestCase):
                     cc.return_val(unrepresentable)
                 assert cc.return_in_implicit_outparam(unrepresentable) is False
 
+    def test_mips_o32_big_endian_puts_the_high_word_first(self):
+        # A value wider than a word is laid out over its words in address order, and SimComboArg takes
+        # locations least-significant first. On big-endian the high word is at the lower address and so in
+        # the lower-numbered register: clang 21 passes f(0x7777777788888888LL) as $4 = 0x77777777,
+        # $5 = 0x88888888 on mips-linux-gnu, and a struct holding that long long the same way.
+        wide = SimTypeLongLong()
+        boxed = SimStruct({"x": SimTypeLongLong()}, name="L")
+        value = 0x7777777788888888
+
+        for port in ("mips", "mipsel"):
+            proj = Project(os.path.join(test_location, port, "fauxware"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCO32(proj.arch)
+            entry = proj.loader.find_symbol("main")
+            assert entry is not None
+
+            def call(arg, val, _proj=proj, _cc=cc, _addr=entry.rebased_addr):
+                proto = SimTypeFunction([arg], SimTypeInt()).with_arch(_proj.arch)
+                state = _proj.factory.call_state(_addr, val, cc=_cc, prototype=proto)
+                return state, _cc.get_args(state, proto)[0]
+
+            def word(state, name, _arch=proj.arch):
+                return state.solver.eval(
+                    state.registers.load(_arch.registers[name][0], 4, endness=_arch.register_endness)
+                )
+
+            words = [0x77777777, 0x88888888] if big_endian else [0x88888888, 0x77777777]
+            state, back = call(wide, value)
+            assert [word(state, "a0"), word(state, "a1")] == words
+            assert state.solver.eval(back) == value
+
+            state, back = call(boxed, {"x": value})
+            assert [word(state, "a0"), word(state, "a1")] == words
+            assert state.solver.eval(back["x"]) == value
+
+            # A double in $f12/$f13 is a register pair, not memory: its even register holds the low word on
+            # either byte order (VEX lifts mthc1 $f12 as a write to f13), so it is placed as it was.
+            state, back = call(SimTypeDouble(), 1.0)
+            assert [word(state, "f13"), word(state, "f12")] == [0x3FF00000, 0]
+            assert state.solver.eval(back) == 1.0
+
+    def test_big_endian_arm_puts_the_high_word_in_the_lower_register(self):
+        # clang 21 on armeb-linux-gnueabi passes f(0x7777777788888888LL) as r0 = 0x77777777 and
+        # r1 = 0x88888888, and f(1.0) as r0 = 0x3ff00000 and r1 = 0: a double in core registers is ordered
+        # like a long long, and so is a struct holding either. SimComboArg takes the low word first.
+        # angr/binaries has no big-endian ARM object, so this checks the placement alone.
+        cases = {
+            "long long": SimTypeLongLong(),
+            "double": SimTypeDouble(),
+            "struct": SimStruct({"x": SimTypeLongLong()}, name="L"),
+        }
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.ArchARM(endness)
+            cc = SimCCARM(arch)
+            low_first = [SimRegArg("r0", 4), SimRegArg("r1", 4)]
+            expected = low_first[::-1] if endness == archinfo.Endness.BE else low_first
+            for name, ty in cases.items():
+                loc = cc.arg_locs(SimTypeFunction([ty], SimTypeInt()).with_arch(arch))[0]
+                if isinstance(loc, SimStructArg):
+                    loc = loc.locs["x"]
+                assert isinstance(loc, SimComboArg), name
+                assert loc.locations == expected, (endness, name, loc.locations)
+
+    def test_s390x_passes_a_wide_value_by_reference_in_memory_order(self):
+        # zSeries passes an __int128 by reference, and the copy the pointer names is ordinary big-endian
+        # memory: clang 21 stores the high doubleword at offset 0 and the low one at 8 (s390x-linux-gnu).
+        proj = Project(os.path.join(test_location, "s390x", "fauxware"), auto_load_libs=False)
+        cc = SimCCS390X(proj.arch)
+        entry = proj.loader.find_symbol("main")
+        assert entry is not None
+        proto = SimTypeFunction([types.SimTypeInt128()], SimTypeInt()).with_arch(proj.arch)
+        state = proj.factory.call_state(
+            entry.rebased_addr, (0x1111111122222222 << 64) | 0x3333333344444444, cc=cc, prototype=proto
+        )
+        copy = [state.memory.load(state.regs.r2 + offset, 8, endness=archinfo.Endness.BE) for offset in (0, 8)]
+        assert [state.solver.eval(half) for half in copy] == [0x1111111122222222, 0x3333333344444444]
+
+        # A class whose declared size is smaller than its members cannot be laid out member by member, and
+        # its unrefined words are kept in the same order.
+        short = SimCppClass(
+            unique_name="K",
+            name="K",
+            members={"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()},
+            size=128,
+        )
+        loc = cc.arg_locs(SimTypeFunction([short], SimTypeInt()).with_arch(proj.arch))[0]
+        assert isinstance(loc, SimReferenceArgument)
+        assert isinstance(loc.main_loc, SimComboArg)
+        assert loc.main_loc.locations == [SimStackArg(8, 8), SimStackArg(0, 8)]
+
+    def test_mips_o32_big_endian_returns_the_high_word_in_v0(self):
+        # A long long comes back in v0/v1 with its words in address order, as it goes in through a0/a1: clang 21
+        # returns 0x1111111122222222LL as $2 = 0x11111111 and $3 = 0x22222222 on mips-linux-gnu. llabs and
+        # __divdi3 in each libc take long longs and return one, so the result is right only when the
+        # arguments and the return value are both read in the right order.
+        cases = [
+            ("llabs", (-5,), 5),
+            ("llabs", (-0x123456789,), 0x123456789),
+            ("__divdi3", (100, -7), -14),
+            ("__divdi3", (-0x100000000, 3), -0x55555555),
+        ]
+        for port in ("mips", "mipsel"):
+            proj = Project(os.path.join(test_location, port, "libc.so.6"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCO32(proj.arch)
+            for name, args, expected in cases:
+                symbol = proj.loader.find_symbol(name)
+                assert symbol is not None
+                proto = SimTypeFunction([SimTypeLongLong()] * len(args), SimTypeLongLong()).with_arch(proj.arch)
+                func = proj.factory.callable(symbol.rebased_addr, prototype=proto, cc=cc, concrete_only=True)
+                result = func(*args)
+                assert isinstance(result, claripy.ast.BV)
+                assert func.result_state is not None
+                assert func.result_state.solver.eval(result) == expected & 0xFFFF_FFFF_FFFF_FFFF, (port, name, args)
+
+            state = proj.factory.blank_state()
+            cc.set_return_val(state, 0x1111111122222222, SimTypeLongLong().with_arch(proj.arch))
+            words = [
+                state.solver.eval(state.registers.load(name, 4, endness=proj.arch.register_endness))
+                for name in ("v0", "v1")
+            ]
+            assert words == ([0x11111111, 0x22222222] if big_endian else [0x22222222, 0x11111111])
+
+    def test_big_endian_arm_and_powerpc_return_the_high_word_in_the_lower_register(self):
+        # clang 21 returns 0x1111111122222222LL as r0 = 0x11111111 and r1 = 0x22222222 on armeb-linux-gnueabi,
+        # and as r3 = 0x11111111 and r4 = 0x22222222 on powerpc-linux-gnu. SimComboArg takes the low word first.
+        # angr/binaries has no big-endian ARM object; tests/ppc/fauxware is big-endian PowerPC.
+        for cc_cls, arch_cls, regs in (
+            (SimCCARM, archinfo.ArchARM, ("r0", "r1")),
+            (calling_conventions.SimCCPowerPC, archinfo.ArchPPC32, ("r3", "r4")),
+        ):
+            for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+                arch = arch_cls(endness)
+                low_first = [SimRegArg(regs[0], 4), SimRegArg(regs[1], 4)]
+                expected = low_first[::-1] if endness == archinfo.Endness.BE else low_first
+                loc = cc_cls(arch).return_val(SimTypeLongLong().with_arch(arch))
+                assert isinstance(loc, SimComboArg)
+                assert loc.locations == expected, (cc_cls, endness, loc.locations)
+
+        proj = Project(os.path.join(test_location, "ppc", "fauxware"), auto_load_libs=False)
+        assert proj.arch.memory_endness == archinfo.Endness.BE
+        cc = calling_conventions.SimCCPowerPC(proj.arch)
+        ty = SimTypeLongLong().with_arch(proj.arch)
+        state = proj.factory.blank_state()
+        cc.set_return_val(state, 0x1111111122222222, ty)
+        assert [state.solver.eval(state.regs.r3), state.solver.eval(state.regs.r4)] == [0x11111111, 0x22222222]
+        ret = cc.return_val(ty)
+        assert ret is not None
+        assert state.solver.eval(ret.get_value(state)) == 0x1111111122222222
+
     def test_microsoft_fastcall_aggregate_return(self):
         # Regression test: __fastcall changes how arguments are passed, not how values are returned.
         # Without a return_val override the base class refuses every aggregate return type, and a
