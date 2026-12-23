@@ -7,13 +7,37 @@ import os.path
 import unittest
 
 import angr
+from angr import ailment
+from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
 
 
 class TestBlockSimplifier(unittest.TestCase):
-    """How many simplification passes a block is allowed before the loop gives up on it."""
+    """Block-local AIL simplifications."""
+
+    def test_dead_exclusive_result_keeps_input_definitions(self):
+        proj = angr.Project(os.path.join(test_location, "armel", "nuttx_cortexm_stripped"), auto_load_libs=False)
+        # LDREX and STREX in inode_addref. Stop before the result is copied to its register to make it dead.
+        for addr, helper in ((0x800C2FD, "__load_exclusive"), (0x800C303, "__store_exclusive")):
+            with self.subTest(helper=helper):
+                manager = ailment.Manager()
+                block = ailment.IRSBConverter.convert(proj.factory.block(addr, num_inst=1).vex, manager)
+                index = next(
+                    i
+                    for i, stmt in enumerate(block.statements)
+                    if isinstance(stmt, ailment.Stmt.Assignment)
+                    and isinstance(stmt.src, ailment.Expr.DirtyExpression)
+                    and stmt.src.callee == helper
+                )
+                prefix = block.copy(statements=block.statements[: index + 1])
+                simplifier = BlockSimplifier(proj, None, manager)
+                result, changed = simplifier._eliminate_dead_assignments(prefix)
+                self.assertTrue(changed)
+                self.assertIsInstance(result.statements[-1], ailment.Stmt.DirtyStatement)
+                self.assertEqual(result.statements[-1].dirty, prefix.statements[-1].src)
+                self.assertEqual(result.statements[:-1], prefix.statements[:-1])
 
     def test_a_long_stack_pointer_chain_reaches_a_fixed_point(self):
         proj = angr.Project(os.path.join(test_location, "i386", "deep_sp_chain"), auto_load_libs=False)
