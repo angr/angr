@@ -402,29 +402,32 @@ impl<'py> Normalizer<'py> {
                 all.sort_by(|&a, &b| self.objs[b].addr.cmp(&self.objs[a].addr));
                 let smallest = all[0];
                 let mut others: Vec<usize> = all[1..].to_vec();
+                // We do not break these nodes between a branch and its delay slot
+                let mut delay_slot_nodes = Vec::new();
                 if self.full(smallest).ins_len() > 0 {
                     let mut kept = Vec::with_capacity(others.len());
                     for n in others {
                         let Some(last) = self.full(n).ins_last_decoded() else {
                             continue;
                         };
-                        // We do not break a node between a branch and its delay slot
-                        if self.full(smallest).ins_contains(last)
-                            && !(last == self.objs[smallest].addr
-                                && self.ends_with_delay_slot(n)?)
-                        {
+                        if !self.full(smallest).ins_contains(last) {
+                            continue;
+                        }
+                        if last == self.objs[smallest].addr && self.ends_with_delay_slot(n)? {
+                            delay_slot_nodes.push(n);
+                        } else {
                             kept.push(n);
                         }
                     }
                     others = kept;
                 }
                 if others.is_empty() {
-                    self.end_to_nodes.shift_remove(&key);
+                    self.finish_group(key, delay_slot_nodes);
                     self.drop_group_fields();
                     continue;
                 }
                 self.normalize_core(smallest, &others)?;
-                self.end_to_nodes.shift_remove(&key);
+                self.finish_group(key, delay_slot_nodes);
                 self.smallest.insert(key, smallest);
                 self.drop_group_fields();
                 if self.end_to_nodes.is_empty() {
@@ -436,6 +439,15 @@ impl<'py> Normalizer<'py> {
             }
         }
         self.graph.sync_jumpkinds(self.py)
+    }
+
+    /// Remove a group, or continue with the nodes that end with a delay slot, which can still overlap each other.
+    fn finish_group(&mut self, key: u64, delay_slot_nodes: Vec<usize>) {
+        if delay_slot_nodes.len() > 1 {
+            *self.end_to_nodes.get_or_insert_default(key) = delay_slot_nodes;
+        } else {
+            self.end_to_nodes.shift_remove(&key);
+        }
     }
 
     fn normalize_core(&mut self, smallest: usize, others: &[usize]) -> PyResult<()> {
