@@ -87,6 +87,9 @@ class ARMCCallRewriter(CCallRewriterBase):
     def _rewrite(self, ccall: Expr.VEXCCallExpression) -> Expr.Expression | None:
         if len(ccall.operands) != 4 or ccall.bits != 32 or any(o.bits != 32 for o in ccall.operands):
             return None
+        ite = self._cc_op_ite(ccall.operands[0])
+        if ite is not None:
+            return self._rewrite_conditional_flags(ccall, ite.cond)
         callee = self._original_callee(ccall)
         if callee == "armg_calculate_condition":
             return self._rewrite_condition(ccall)
@@ -97,6 +100,54 @@ class ARMCCallRewriter(CCallRewriterBase):
             r = self._flag(ccall, _FLAG_CALLEES[callee], cc_op.value_int, *ccall.operands[1:])
             return None if r is None else self._wrap(ccall, r)
         return None
+
+    # ---- flags of a conditional instruction ----
+
+    @staticmethod
+    def _cc_op_ite(cc_op: Expr.Expression) -> Expr.ITE | None:
+        # `armg_calculate_condition` combines the cc_op with a condition code
+        if (
+            isinstance(cc_op, Expr.BinaryOp)
+            and cc_op.op == BinaryOpKind.Or
+            and isinstance(cc_op.operands[1], Expr.Const)
+        ):
+            cc_op = cc_op.operands[0]
+        return cc_op if isinstance(cc_op, Expr.ITE) else None
+
+    def _rewrite_conditional_flags(
+        self, ccall: Expr.VEXCCallExpression, cond: Expr.Expression
+    ) -> Expr.Expression | None:
+        """
+        Rewrite a flag helper whose operands are ITEs on the condition of a conditional instruction. We rewrite the flag
+        helper for both values of the condition.
+        """
+        results = []
+        for value in (True, False):
+            arm = Expr.VEXCCallExpression(
+                self.ail_manager.next_atom(),
+                ccall.callee,
+                tuple(self._select(operand, cond, value) for operand in ccall.operands),
+                ccall.bits,
+                **ccall.tags,
+            )
+            result = self._rewrite(arm)
+            if result is None:
+                return None
+            results.append(result)
+        return Expr.ITE(ccall.idx, cond, results[0], results[1], **ccall.tags)
+
+    def _select(self, expr: Expr.Expression, cond: Expr.Expression, value: bool) -> Expr.Expression:
+        if isinstance(expr, Expr.ITE) and expr.cond.likes(cond):
+            return expr.iftrue if value else expr.iffalse
+        if self._cc_op_ite(expr) is not None and isinstance(expr, Expr.BinaryOp):
+            cc_op = self._select(expr.operands[0], cond, value)
+            cond_code = expr.operands[1]
+            if isinstance(cc_op, Expr.Const) and isinstance(cond_code, Expr.Const):
+                return Expr.Const(expr.idx, cc_op.value_int | cond_code.value_int, expr.bits, **expr.tags)
+            return Expr.BinaryOp(
+                expr.idx, BinaryOpKind.Or, (cc_op, cond_code), expr.signed, bits=expr.bits, **expr.tags
+            )
+        return expr
 
     # ---- armg_calculate_condition ----
 

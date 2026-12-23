@@ -609,6 +609,42 @@ class TestARMCCallRewriterFlagHelpers(unittest.TestCase):
         assert isinstance(result, Expr.BinaryOp) and result.op == BinaryOpKind.CmpEQ
 
 
+class TestARMCCallRewriterConditionalFlags(unittest.TestCase):
+    """Tests for flag helpers on the flags of conditional instructions."""
+
+    def setUp(self):
+        self.cond = Expr.BinaryOp(10, BinaryOpKind.CmpEQ, (Expr.Register(11, 8, 32), Expr.Const(12, 0, 32)), False)
+
+    def _ite(self, iftrue, iffalse):
+        return Expr.ITE(13, self.cond, iftrue, iffalse)
+
+    def test_condition_on_conditional_flags(self):
+        r0, r1 = Expr.Register(1, 0, 32), Expr.Register(2, 4, 32)
+        op = self._ite(Expr.Const(14, ARMG_CC_OP_LOGIC, 32), Expr.Const(15, ARMG_CC_OP_SUB, 32))
+        cond_n_op = Expr.BinaryOp(16, BinaryOpKind.Or, (op, Expr.Const(17, ARMCondNE << 4, 32)), False)
+        zero = Expr.Const(18, 0, 32)
+        ccall = Expr.VEXCCallExpression(
+            0, "armg_calculate_condition", (cond_n_op, self._ite(r1, r0), self._ite(zero, r1), zero), bits=32
+        )
+        result = _rewrite(ccall)
+        assert isinstance(result, Expr.ITE) and result.cond.likes(self.cond)
+        iftrue, iffalse = _unwrap_convert(result.iftrue), _unwrap_convert(result.iffalse)
+        # r1 != 0 for the flags of the conditional instruction, and r0 != r1 for the flags before it
+        assert iftrue.op == iffalse.op == BinaryOpKind.CmpNE
+        assert iftrue.operands[0].likes(r1) and iftrue.operands[1].likes(zero)
+        assert iffalse.operands[0].likes(r0) and iffalse.operands[1].likes(r1)
+
+    def test_unsupported_arm_keeps_the_helper(self):
+        op = self._ite(Expr.Const(14, ARMG_CC_OP_SUB, 32), Expr.Register(15, 12, 32))
+        ccall = Expr.VEXCCallExpression(
+            0,
+            "armg_calculate_condition",
+            (op, Expr.Register(1, 0, 32), Expr.Register(2, 4, 32), Expr.Const(3, 0, 32)),
+            bits=32,
+        )
+        assert _rewrite(ccall) is None
+
+
 class TestARMCCallRewriterRenamedCCall(unittest.TestCase):
     """Tests for _ccall (renamed) expression rewriting."""
 
@@ -700,6 +736,14 @@ class TestARMCCallRewritingOnBinaries(unittest.TestCase):
         text = self._decompile("armel/decompiler/cf2.elf", 0x8038D7D, window=0x200, expand_call_tree=False)
         assert "fpscr" not in text and "isnan" not in text
         assert re.search(r"if \(.* <= 1\.0f\)", text) is not None
+
+    def test_carry_of_conditional_shift(self):
+        # __muldf3: cmp.w lr, #0x80000000; it eq; lsrseq.w lr, r0, #1; adcs r0, r0, #0
+        text = self._decompile(
+            "armel/i2c_master_read-nucleol152re.elf", 0x800D8D5, window=0x400, expand_call_tree=False
+        )
+        assert "_ccall(" not in text
+        assert re.search(r"return (v\d+) \+ \(lr == 0x80000000 \? \1 & 1 : .*lr >= 0x80000000\);", text) is not None
 
     def test_thumb_itstate_guard_folds_away(self):
         # call_gmon_start starts with a guard ITE(itstate != 0, armg_calculate_condition(...), 1) whose condition
