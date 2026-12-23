@@ -24,7 +24,7 @@ class TestRotatedLoopSimplifier(unittest.TestCase):
     def test_guarded_dowhile(self):
         # a string comparison of crontab (-O2): c = *a; if (c) { do { ..; c = *++a; } while (c); }
         text = _decompile("decbench_crontab_O2_noinline_stripped", 0x4081D0)
-        assert "for (v1 = *a0; (char)v1; i += 1)" in text
+        assert "for (v1 = *a0; (unsigned char)v1; i += 1)" in text
         assert "} while (" not in text
 
     def test_stale_bottom_test_is_kept(self):
