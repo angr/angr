@@ -46,6 +46,7 @@ from angr.analyses.decompiler.optimization_passes import (
     ReturnDuplicatorLow,
 )
 from angr.analyses.decompiler.optimization_passes.expr_op_swapper import OpDescriptor
+from angr.analyses.decompiler.pattern_match.dedup import graph_problems
 from angr.analyses.decompiler.structuring import STRUCTURER_CLASSES, PhoenixStructurer, SAILRStructurer
 from angr.analyses.decompiler.structuring.phoenix import MultiStmtExprMode
 from angr.calling_conventions import default_cc
@@ -6030,6 +6031,80 @@ class TestDecompiler(unittest.TestCase):
         d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
         print_decompilation_result(d)
         assert d.codegen.text.count("switch") == 8
+
+    def test_decompiling_switch_heads_that_mask_their_own_index(self, decompiler_options=None):
+        # sub_456330 dispatches on a state word from three blocks that each mask the index themselves (`and eax, 3`) and
+        # share one jump table: after a failed compare-exchange on either of two paths, and after reloading the state.
+        bin_path = os.path.join(test_location, "x86_64", "bbbq")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        f = proj.kb.functions[0x456330]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+
+        # Both paths through the function must survive structuring.
+        assert text.count("atomic_compare_exchange(") == 4
+        assert text.count("syscall(") == 3
+
+        # both failed compare-exchanges reach the dispatch, each with the value it returned
+        def assigned(pattern):
+            return {m.group(1) for m in re.finditer(r"(v\d+) = " + pattern, text)}
+
+        case_1 = assigned(r"\(1 == (v\d+) \? 1 : \2\)")
+        case_3 = assigned(r"\((?:\(unsigned int\))?(v\d+) == (v\d+) \? \2 : \3\)")
+        loaded = assigned(r"\*a0;")
+        assert any(f"switch ({v} & 3)" in text for v in (case_1 & case_3) - loaded)
+        # the dispatch after reloading the state keeps the state the cases read
+        assert re.search(r"(v\d+) = \*a0;\n\s*v\d+ = \1 & 4;\n\s*switch \(\1 & 3\)", text) is not None
+        # the goto nodes for the shared cases leave the graph well formed
+        assert d.ail_graph is not None and graph_problems(d.ail_graph, f.addr) == []
+
+    def test_decompiling_switch_heads_that_share_cases_and_mask_their_own_index(self, decompiler_options=None):
+        # sub_4512f0 has two jump-table heads, 0x45146b and 0x4514c8, that mask the index themselves and share all four
+        # case blocks. The case blocks read the index too, so each head keeps it in a variable.
+        bin_path = os.path.join(test_location, "x86_64", "bbbq")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        f = proj.kb.functions[0x4512F0]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+
+        # both heads become complete switches, and no code is lost: every goto has its label
+        assert text.count("switch (") == 2 and "/* incomplete */" not in text
+        labels = set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
+        assert set(re.findall(r"goto (LABEL_\w+);", text)) <= labels
+        # a shared case block reads the index, so both switches dispatch on the variable it reads
+        index = re.search(r"\(unsigned int\)(v\d+) [!=]= 1\)", text)
+        assert index is not None
+        assert text.count(f"switch ({index.group(1)})") == 2
+
+    def test_decompiling_switch_heads_that_mask_their_own_index_and_keep_the_target_in_a_variable(
+        self, decompiler_options=None
+    ):
+        # miniz_oxide::inflate::core::transfer: the dispatch blocks 0x4192d2 and 0x41940f mask their index themselves and
+        # share their cases. With the callees' calling conventions recovered, each keeps its jump target in a variable
+        # instead of computing it inline in the jump.
+        bin_path = os.path.join(test_location, "x86_64", "rust", "fmt_arguments", "fmtdemo-1.93.1")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        proj.analyses[CompleteCallingConventionsAnalysis].prep()(recover_variables=True, cfg=cfg.model)
+        f = proj.kb.functions[0x419261]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+
+        # both heads become complete switches, and no code is lost: every goto has its label
+        assert text.count("switch (") == 2 and "/* incomplete */" not in text
+        labels = set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
+        assert set(re.findall(r"goto (LABEL_\w+);", text)) <= labels
 
     def test_decompiling_abnormal_switch_case_within_a_loop_case_1(self, decompiler_options=None):
         bin_path = os.path.join(

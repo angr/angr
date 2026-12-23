@@ -43,6 +43,7 @@ from angr.analyses.decompiler.utils import (
     switch_extract_cmp_bounds,
     switch_extract_cmp_bounds_from_condition,
     switch_extract_switch_expr_from_jump_target,
+    vvar_definitions,
 )
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
@@ -2460,8 +2461,10 @@ class PhoenixStructurer(StructurerBase):
         if jump_table.type != IndirectJumpType.Jumptable_AddressLoadedFromMemory:
             return False
 
-        # extract the index expression, lower-, and upper-bounds from the last statement
-        index = switch_extract_bitwiseand_jumptable_info(last_stmt)
+        # extract the index expression, lower-, and upper-bounds from the last statement. the node may assign the
+        # index to a variable instead of computing it inline in the jump target, e.g. when case blocks that another
+        # jump table shares with this one read the index too
+        index = switch_extract_bitwiseand_jumptable_info(last_stmt, vvar_defs=vvar_definitions(node))
         if not index:
             return False
         index_expr, cmp_lb, cmp_ub = index  # pylint:disable=unused-variable

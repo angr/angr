@@ -571,20 +571,30 @@ class StructurerBase(Analysis):
             elif isinstance(stmt, ailment.Stmt.ConditionalJump):
                 cond = None
                 other_target = None
+                other_target_idx = None
                 if isinstance(stmt.true_target, ailment.Expr.Const) and stmt.true_target.value == continue_node_addr:
                     cond = self.cond_proc.claripy_ast_from_ail_condition(stmt.condition, must_bool=True)
                     other_target = stmt.false_target
+                    other_target_idx = stmt.false_target_idx
                 elif (
                     isinstance(stmt.false_target, ailment.Expr.Const) and stmt.false_target.value == continue_node_addr
                 ):
                     cond = claripy.Not(self.cond_proc.claripy_ast_from_ail_condition(stmt.condition, must_bool=True))
                     other_target = stmt.true_target
+                    other_target_idx = stmt.true_target_idx
                 if cond is not None:
                     skip_continue_condition = False
                     if other_target is not None:
-                        # we need to create a conditional jump if the other_target does not belong to the current node
+                        # we need to create a conditional jump if the other_target does not belong to the current node.
+                        # keep the index of the target block: it may be a copy (e.g. of a duplicated return block), and
+                        # a goto naming another index has no label to go to
                         other_cond = claripy.Not(cond)
-                        jumpout_stmt = ailment.Stmt.Jump(stmt.idx, other_target, **stmt.tags)
+                        jumpout_stmt = ailment.Stmt.Jump(
+                            stmt.idx,
+                            other_target,
+                            target_idx=other_target_idx if other_target_idx is not None else 0,
+                            **stmt.tags,
+                        )
                         jumpout_block = ailment.Block(stmt.tags["ins_addr"], 0, statements=[jumpout_stmt])
                         jumpout_node = ConditionNode(stmt.tags["ins_addr"], None, other_cond, jumpout_block)
                         insert_node(parent, "after", jumpout_node, index, label=label)

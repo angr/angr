@@ -49,6 +49,9 @@ if TYPE_CHECKING:
 
 l = logging.getLogger(name=__name__)
 
+# each mask is 2**k - 1: ANDing a jump table index with one keeps it within the first 2**k entries of the table
+JUMPTABLE_INDEX_MASKS = frozenset({1, 3, 7, 15, 31, 63, 127, 255})
+
 
 def has_niche_decoded_index(irsb: pyvex.IRSB) -> bool:
     """
@@ -114,6 +117,54 @@ def has_niche_decoded_index(irsb: pyvex.IRSB) -> bool:
             and any(same_tmp(x, arg) for arg in iftrue.args)
         ):
             return True
+    return False
+
+
+def jump_table_index_mask(irsb: pyvex.IRSB, load_stmt_idx: int) -> int | None:
+    """
+    Return the low-bit mask used in the address of the table load, if any.
+    """
+    stmt = irsb.statements[load_stmt_idx]
+    if not isinstance(stmt, pyvex.IRStmt.WrTmp) or not isinstance(stmt.data, pyvex.IRExpr.Load):
+        return None
+    defs = {s.tmp: s.data for s in irsb.statements if isinstance(s, pyvex.IRStmt.WrTmp)}
+    exprs = [stmt.data.addr]
+    while exprs:
+        expr = exprs.pop()
+        if isinstance(expr, pyvex.IRExpr.RdTmp) and expr.tmp in defs:
+            exprs.append(defs.pop(expr.tmp))
+        elif isinstance(expr, pyvex.IRExpr.Binop):
+            if (
+                expr.op.startswith("Iop_And")
+                and isinstance(expr.args[1], pyvex.IRExpr.Const)
+                and expr.args[1].con.value in JUMPTABLE_INDEX_MASKS
+            ):
+                return expr.args[1].con.value
+            exprs.extend(expr.args)
+        elif isinstance(expr, pyvex.IRExpr.Unop):
+            exprs.extend(expr.args)
+    return None
+
+
+def has_masked_jump_target_index(irsb: pyvex.IRSB) -> bool:
+    """
+    Check if the block's jump target is loaded from a jump table at an index the block masks itself (see
+    ``jump_table_index_mask``).
+    """
+    defs = {s.tmp: (idx, s) for idx, s in enumerate(irsb.statements) if isinstance(s, pyvex.IRStmt.WrTmp)}
+    exprs = [irsb.next]
+    while exprs:
+        expr = exprs.pop()
+        if isinstance(expr, pyvex.IRExpr.RdTmp) and expr.tmp in defs:
+            stmt_idx, stmt = defs.pop(expr.tmp)
+            data = stmt.data
+            if isinstance(data, pyvex.IRExpr.Load):
+                if jump_table_index_mask(irsb, stmt_idx) is not None:
+                    return True
+            else:
+                exprs.append(data)
+        elif isinstance(expr, (pyvex.IRExpr.Binop, pyvex.IRExpr.Unop)):
+            exprs.extend(expr.args)
     return False
 
 
@@ -500,7 +551,7 @@ class JumpTableProcessor(
         # ):
         if isinstance(expr.args[1], pyvex.IRExpr.Const):
             mask_value = expr.args[1].con.value
-            if mask_value in {1, 3, 7, 15, 31, 63, 127, 255}:
+            if mask_value in JUMPTABLE_INDEX_MASKS:
                 # 1cbbf108f44c8f4babde546d26425ca5340dccf878d306b90eb0fbec2f83ab51:0x40bd1b
                 self.state.is_jumptable = True
                 return arg0 & mask_value
@@ -1253,8 +1304,8 @@ class JumpTableResolver(IndirectJumpResolver):
             self.deferred = True
             return False, None
         # Without the expected predecessor if-else shape, the indirect jump must bound the index (e.g.,
-        # `setb al; jmp [eax*4+table]`). We check it with a block-local slice and only accept indirect
-        # jumps with two targets.
+        # `setb al; jmp [eax*4+table]`). A block-local slice may also select more than two targets
+        # when it masks the index itself.
         needs_block_local_bound = False
         needs_two_targets = False
         if func_graph_complete and not is_arm and not potential_call_table and pred_endaddrs and not niche_index:
@@ -1471,8 +1522,17 @@ class JumpTableResolver(IndirectJumpResolver):
                 assert ret is not None
 
                 if needs_block_local_bound and len(set(all_targets)) > 2:
-                    l.debug("Jump table at %#x is not bounded to two targets by its own block. Skip.", addr)
-                    continue
+                    if load_stmt_loc is None or load_stmt_loc[0] != addr:
+                        continue
+                    mask = jump_table_index_mask(cast(pyvex.IRSB, b.get_block(addr).vex), load_stmt_loc[1])
+                    # A mask bounds the index, but an array of labels can be shorter than the mask allows.
+                    if (
+                        mask is None
+                        or len(all_targets) != mask + 1
+                        or not all(self._is_target_valid(cfg, target) for target in all_targets)
+                    ):
+                        l.debug("Jump table at %#x has no matching block-local index bound. Skip.", addr)
+                        continue
                 if needs_two_targets and len(set(all_targets)) != 2:
                     l.debug("Jump table at %#x does not select between two targets in its own block. Skip.", addr)
                     continue
