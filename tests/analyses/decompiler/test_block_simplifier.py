@@ -35,8 +35,11 @@ class TestBlockSimplifier(unittest.TestCase):
                 simplifier = BlockSimplifier(proj, None, manager)
                 result, changed = simplifier._eliminate_dead_assignments(prefix)
                 self.assertTrue(changed)
-                self.assertIsInstance(result.statements[-1], ailment.Stmt.DirtyStatement)
-                self.assertEqual(result.statements[-1].dirty, prefix.statements[-1].src)
+                original = prefix.statements[-1]
+                retained = result.statements[-1]
+                assert isinstance(original, ailment.Stmt.Assignment)
+                assert isinstance(retained, ailment.Stmt.DirtyStatement)
+                self.assertEqual(retained.dirty, original.src)
                 self.assertEqual(result.statements[:-1], prefix.statements[:-1])
 
     def test_a_long_stack_pointer_chain_reaches_a_fixed_point(self):
