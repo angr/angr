@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 
 use super::blade::{BladeParams, DEFAULT_STATEMENT, SliceGraph, SliceLoc, blade};
 use super::cx::IrSpec;
-use super::fcp::{CodeLoc, FcpRequest, FcpTable, InsAddr, LoadPolicy, Var, run_fcp, table_rows};
+use super::fcp::{CodeLoc, FcpRequest, FcpTable, LoadPolicy, Var, run_fcp, table_rows};
 use super::memload::{const_word_load, is_boring_or_call};
 use super::u256::U256;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
@@ -136,12 +136,13 @@ fn table_from_py(replacements: &Bound<'_, PyAny>) -> PyResult<Option<TableRows>>
         let (loc, vars): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
         let block_addr: u64 = loc.getattr(intern!(py, "block_addr"))?.extract()?;
         let stmt_idx: i32 = loc.getattr(intern!(py, "stmt_idx"))?.extract()?;
-        let ins_addr = loc.getattr(intern!(py, "ins_addr"))?;
-        if ins_addr.is_none() {
-            // a block-only location
+        // a block-only location has no ins_addr
+        let Some(ins_addr) = loc
+            .getattr(intern!(py, "ins_addr"))?
+            .extract::<Option<u64>>()?
+        else {
             return Ok(None);
-        }
-        let ins_addr: InsAddr = ins_addr.extract()?;
+        };
         let mut row = Vec::new();
         for kv in vars.call_method0(intern!(py, "items"))?.try_iter()? {
             let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = kv?.extract()?;
@@ -159,7 +160,7 @@ fn table_from_py(replacements: &Bound<'_, PyAny>) -> PyResult<Option<TableRows>>
             };
             row.push((var, value));
         }
-        out.push((CodeLoc::new(block_addr, stmt_idx, ins_addr), row));
+        out.push((CodeLoc::new(block_addr, stmt_idx, Some(ins_addr)), row));
     }
     Ok(Some(out))
 }
@@ -457,8 +458,7 @@ impl Resolver for ConstantResolver {
             && let Ok(rec) = store.bind(py).shared()?.rec(j.func_addr)
             && rec.graph.bind(py).shared()?.local_count() == e.function_block_count
         {
-            let block_loc =
-                CodeLoc::new(block.addr, tmp_stmt_idx as i32, InsAddr::new(tmp_ins_addr));
+            let block_loc = CodeLoc::new(block.addr, tmp_stmt_idx as i32, Some(tmp_ins_addr));
             let target = e
                 .table
                 .get(&block_loc, &Var::Tmp(next_tmp))
@@ -488,7 +488,7 @@ impl Resolver for ConstantResolver {
             Err(d) => return Ok(Decision::Python(d)),
         }
 
-        let block_loc = CodeLoc::new(block.addr, tmp_stmt_idx as i32, InsAddr::new(tmp_ins_addr));
+        let block_loc = CodeLoc::new(block.addr, tmp_stmt_idx as i32, Some(tmp_ins_addr));
         let var = Var::Tmp(next_tmp);
         let block_count = {
             let st = store.bind(py).shared()?;
