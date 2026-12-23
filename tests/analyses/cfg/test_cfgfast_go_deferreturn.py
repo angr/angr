@@ -8,6 +8,7 @@ import os
 import unittest
 
 import angr
+from angr.sim_type import SimTypeBottom
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -48,6 +49,29 @@ class TestCFGFastGoDeferreturn(unittest.TestCase):
 
     def test_linux_amd64(self):
         self._check("x86_64", "go", "go1.27.1", "basics")
+
+    def test_recovery_exit_leaves_results_alone(self):
+        # Go declares runtime.deferreturn without parameters or results. Neither function below returns anything, and
+        # each returns right after calling runtime.deferreturn only on the exit a recovered panic resumes at
+        proj = angr.Project(os.path.join(test_location, "x86_64", "go", "go1.27.1", "basics"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model)
+        deferreturn = cfg.kb.functions["runtime.deferreturn"]
+        assert deferreturn.prototype is not None and not deferreturn.is_prototype_guessed
+        assert not deferreturn.prototype.args, deferreturn.prototype
+        assert isinstance(deferreturn.prototype.returnty, SimTypeBottom), deferreturn.prototype
+        for name in ("runtime.gcAssistAlloc", "internal/runtime/exithook.Run"):
+            func = cfg.kb.functions[name]
+            returnty = func.prototype.returnty if func.prototype is not None else None
+            size = returnty.with_arch(proj.arch).size if returnty is not None else None
+            assert size is None or size <= proj.arch.bits, f"{name}: {func.prototype}"
+
+    def test_go116_deferreturn_keeps_its_guessed_prototype(self):
+        # go1.16 and older declare func deferreturn(arg0 uintptr)
+        proj = angr.Project(os.path.join(test_location, "x86_64", "go", "go1.16.15", "basics"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model)
+        assert cfg.kb.functions["runtime.deferreturn"].is_prototype_guessed
 
 
 if __name__ == "__main__":

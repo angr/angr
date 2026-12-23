@@ -67,7 +67,7 @@ from angr.sim_type import (
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils.constants import DEFAULT_STATEMENT
-from angr.utils.go_runtime import is_go_stack_growth_function
+from angr.utils.go_runtime import is_go_argless_deferreturn_function, is_go_stack_growth_function
 from angr.utils.ssa import get_reg_offset_base, get_reg_offset_base_and_size
 from angr.utils.vex import block_branch_ins_addr
 from angr.utils.x87 import X87StackModel
@@ -250,9 +250,13 @@ class CallingConventionAnalysis(Analysis):
                     self.proto_from_symbol = True
                     return
 
-        if is_go_stack_growth_function(self.project, self._function):
-            # A stack-check preamble passes at most a closure context in a fixed register to a stack-growth stub, so
-            # we use a prototype without arguments
+        if is_go_stack_growth_function(self.project, self._function) or is_go_argless_deferreturn_function(
+            self.project, self._function
+        ):
+            # A stack-check preamble passes at most a closure context in a fixed register to a stack-growth stub, and
+            # Go declares runtime.deferreturn without parameters or results, so we use a prototype without arguments.
+            # Guessed from its body, deferreturn would return the two words that (*_panic).nextDefer returns before its
+            # exit, and every caller that returns right after calling deferreturn would inherit them
             cc_cls = self._forced_cc_cls() or default_cc_for_project(self.project)
             assert cc_cls is not None
             self.cc = cc_cls(self.project.arch)
