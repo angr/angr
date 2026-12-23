@@ -683,6 +683,14 @@ def _has_load(expr) -> bool:
     return walker.has_blacklisted_exprs
 
 
+def _may_write_memory(stmt) -> bool:
+    if isinstance(stmt, (Store, SideEffectStatement, DirtyStatement)):
+        return True
+    walker = AILBlacklistExprTypeWalker((Call, DirtyExpression))
+    walker.walk_statement(stmt)
+    return walker.has_blacklisted_exprs
+
+
 def _is_stack_def(stmt) -> bool:
     return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.was_stack
 
@@ -1834,7 +1842,8 @@ class AILSimplifier(Analysis):
         Serve truncating reads of Insert definitions directly from the inserted value: with
         ``vvar = Insert(base, 0, value)``, the use ``Convert(vvar.bits->value.bits, vvar)`` equals ``value``.
         vvars are in SSA form here, so the substitution is sound even when vvar has other (full-width) uses that
-        keep the Insert definition alive.
+        keep the Insert definition alive. A value that reads memory only moves to the only use of vvar, and only when
+        nothing writes to memory in between.
         """
 
         # vvar_insert_values[varid] = value  ==>  the low bits of vvar varid always equal value
@@ -1849,7 +1858,7 @@ class AILSimplifier(Analysis):
                     and isinstance(stmt.src.offset, Const)
                     and stmt.src.offset.value == 0  # note: assumes little-endian byte order, like elsewhere
                     and stmt.src.value.bits < stmt.dst.bits
-                    and self._is_pure_timeless_expr(stmt.src.value)
+                    and self._is_pure_timeless_expr(stmt.src.value, allow_loads=True)
                 ):
                     vvar_insert_values[stmt.dst.varid] = stmt.src.value
 
@@ -1868,6 +1877,9 @@ class AILSimplifier(Analysis):
                 # we do not duplicate a large value, because chains of partial register writes grow exponentially in
                 # devirtualized VM bodies
                 continue
+            has_load = _has_load(value_expr)
+            if has_load and len(use_locs) != 1:
+                continue
             rewriter = InsertLowBitsReadRewriter(vvarid, value_expr)
             if not isinstance(value_expr, (VirtualVariable, Const)):
                 # an Extract read only gets a computed value when it is the only read of the vvar
@@ -1884,6 +1896,10 @@ class AILSimplifier(Analysis):
                 new_stmt = rewriter.walk_statement(stmt, block)
 
                 if new_stmt is not None and new_stmt is not stmt:
+                    if has_load and not self._loads_read_the_same_at(
+                        vvarid, value_expr, use_loc, addr_and_idx_to_block
+                    ):
+                        continue
                     statements = block.statements[::]
                     statements[use_loc.stmt_idx] = new_stmt
                     new_block = block.copy(statements=statements)
@@ -1892,6 +1908,22 @@ class AILSimplifier(Analysis):
                     changed = True
 
         return changed
+
+    def _loads_read_the_same_at(
+        self, vvarid: int, value: Expression, use_loc: AILCodeLocation, blocks: dict[tuple[int, int], Block]
+    ) -> bool:
+        """
+        Check if the loads of `value`, which defines a vvar, read the same bytes at a use of the vvar.
+        """
+        rda = self._compute_reaching_definitions()
+        vvar, def_loc = rda.get_vvar(vvarid), rda.get_vvar_def_loc(vvarid)
+        if (
+            vvar is None
+            or def_loc is None
+            or check_in_between_stmts(self.func_graph, blocks, def_loc, use_loc, _may_write_memory)
+        ):
+            return False
+        return bool(self._keep_frame_reads_before_stack_defs({use_loc: {vvar: value}})[use_loc])
 
     def _merge_inserts(self, inner: Insert, outer: Insert) -> Expression | None:
         """
@@ -2074,21 +2106,25 @@ class AILSimplifier(Analysis):
         return changed
 
     @staticmethod
-    def _is_pure_timeless_expr(expr: Expression) -> bool:
+    def _is_pure_timeless_expr(expr: Expression, allow_loads: bool = False) -> bool:
         """
         Check if an expression can be safely re-evaluated at a later program point: no side effects and no
         dependencies on mutable state (memory).
+
+        :param allow_loads: Accept loads. The caller checks that nothing writes to memory in between.
         """
         if isinstance(expr, (VirtualVariable, Const)):
             return True
         if isinstance(expr, Convert):
-            return AILSimplifier._is_pure_timeless_expr(expr.operand)
+            return AILSimplifier._is_pure_timeless_expr(expr.operand, allow_loads)
         if isinstance(expr, Extract):
-            return AILSimplifier._is_pure_timeless_expr(expr.base) and isinstance(expr.offset, Const)
+            return AILSimplifier._is_pure_timeless_expr(expr.base, allow_loads) and isinstance(expr.offset, Const)
         if isinstance(expr, UnaryOp):
-            return AILSimplifier._is_pure_timeless_expr(expr.operand)
+            return AILSimplifier._is_pure_timeless_expr(expr.operand, allow_loads)
         if isinstance(expr, BinaryOp):
-            return all(AILSimplifier._is_pure_timeless_expr(op) for op in expr.operands)
+            return all(AILSimplifier._is_pure_timeless_expr(op, allow_loads) for op in expr.operands)
+        if isinstance(expr, Load):
+            return allow_loads and AILSimplifier._is_pure_timeless_expr(expr.addr, allow_loads)
         return False
 
     #
