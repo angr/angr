@@ -2,8 +2,10 @@
 # pylint:disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from angr.knowledge_plugins.rtdb.rtdb import RuntimeDb
 
@@ -12,6 +14,7 @@ class FakeKB:
     pass
 
 
+@unittest.skipIf(sys.platform == "win32", "RuntimeDb does not release mapped pages on Windows")
 class TestRuntimeDbReleaseMappedPages(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()  # pylint:disable=consider-using-with
@@ -70,6 +73,16 @@ class TestRuntimeDbReleaseMappedPages(unittest.TestCase):
         assert self.rtdb.release_mapped_pages()
         with self.rtdb.begin_txn(self.db) as txn:
             assert txn.get(b"k") is None
+
+
+class TestRuntimeDbReleaseMappedPagesOnWindows(unittest.TestCase):
+    def test_no_release_on_windows(self):
+        with tempfile.TemporaryDirectory() as lmdb_path:
+            rtdb = RuntimeDb(FakeKB(), lmdb_path=lmdb_path)  # type: ignore[arg-type]
+            rtdb.open_db("testdb")
+            with mock.patch.object(sys, "platform", "win32"):
+                assert not rtdb.release_mapped_pages()
+            rtdb.cleanup()
 
 
 if __name__ == "__main__":

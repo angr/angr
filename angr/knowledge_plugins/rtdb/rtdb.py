@@ -597,8 +597,12 @@ class RuntimeDb(KnowledgeBasePlugin):
         memory of this process. We only map the file again when no transaction of begin_txn() is open, because an
         open transaction reads through the old map.
 
+        This method does nothing on Windows, because mapping the file again is slow there.
+
         :return: True if the LMDB file was mapped again. False otherwise.
         """
+        if sys.platform == "win32":
+            return False
         with self._txn_gate:
             if self._lmdb_env is None or self._open_txns_by_thread or self._resizing:
                 return False
