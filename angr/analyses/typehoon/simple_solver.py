@@ -2406,6 +2406,10 @@ class SimpleSolver:
                 new_base = replacements.get(old_tv.type_var, old_tv.type_var)
                 if not isinstance(new_base, TypeVariable):
                     continue
+                if isinstance(new_tv, TypeConstant):
+                    new_tv = SimpleSolver._type_constant_of_field(old_tv, new_tv)
+                    if new_tv is None:
+                        continue
                 dtv = (
                     old_tv if new_base is old_tv.type_var else DerivedTypeVariable(new_base, None, labels=old_tv.labels)
                 )
@@ -2421,6 +2425,24 @@ class SimpleSolver:
         # pprint.pprint(constraints)
 
         return constraints, replacements
+
+    @staticmethod
+    def _type_constant_of_field(dtv: DerivedTypeVariable, tc: TypeConstant) -> TypeConstant | None:
+        """
+        Return `tc` if it is as wide as the field that a derived type variable accesses. For an integer of another width,
+        return an integer that is as wide as the field. The widths differ when a constant is compared with values of
+        different widths.
+        """
+        label = dtv.labels[-1]
+        if (
+            not isinstance(label, HasField)
+            or label.bits == MAX_POINTSTO_BITS
+            or isinstance(tc, (TopType, BottomType))
+            or not tc.SIZE
+            or label.bits == tc.SIZE * 8
+        ):
+            return tc
+        return int_type(label.bits) if isinstance(tc, Int) else None
 
     @staticmethod
     def _rewrite_typeconstant_with_replacements(
