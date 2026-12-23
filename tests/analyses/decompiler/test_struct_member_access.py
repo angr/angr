@@ -150,13 +150,18 @@ class TestStructMemberAccess(unittest.TestCase):
         assert re.search(rf"^\s+{var} = ", text, re.MULTILINE) is None, text
 
     def test_read_stack_array_of_the_same_size(self):
-        # the function returns the 8 bytes of a stack array of two 4-byte elements
+        # the function reads the 8 bytes of a stack array of two 4-byte elements, overwrites the array with its argument,
+        # and returns the bytes that it read
         text = self._decompile("read_whole_stack_array", "init_int_pair")
         m = re.search(r"^\s+unsigned int (v\d+)\[2\];", text, re.MULTILINE)
         assert m is not None, text
         var = m.group(1)
-        # the 8 bytes in the array are returned, not its address
-        assert re.search(rf"return \*\(\w+ \*\){var};", text) is not None, text
+        # the 8 bytes in the array are read, not its address
+        m = re.search(rf"^\s+(v\d+) = \*\(\w+ \*\){var};", text, re.MULTILINE)
+        assert m is not None, text
+        # the read stays before the array is overwritten
+        assert re.search(rf"^\s+\*\(\w+ \*\){var} = \(\w+\)a0;", text[m.end() :], re.MULTILINE) is not None, text
+        assert f"return {m.group(1)};" in text, text
 
     def test_write_stack_array_of_the_same_size(self):
         # the function stores an 8-byte zero to a stack array of two 4-byte elements
@@ -274,21 +279,27 @@ class TestStructMemberAccess(unittest.TestCase):
         assert m is not None, text
         var = m.group(1)
         # the low 4 of the leading 8 bytes are read without taking the address of a dereference
-        assert re.search(rf"\(\*\(unsigned int \*\)&?{var}\.padding_0(\[0\])?\)", text) is not None, text
+        m = re.search(rf"^\s+(v\d+) = \*\(unsigned int \*\)&?{var}\.padding_0(\[0\])?;", text, re.MULTILINE)
+        assert m is not None, text
         assert "&*" not in text, text
+        assert f"add_one({m.group(1)})" in text, text
+        # the second call to `init_record_tail()` may write the struct, so both reads stay before the call
+        assert text.count(f"init_record_tail(&{var});") == 2, text
+        assert "padding_0" not in text[text.rindex("init_record_tail(") :], text
 
     def test_extract_beyond_leading_array_member(self):
         # the function reads the leading 4 bytes of a stack struct with 2 bytes of padding and returns the third byte
         _, dec = self._decompile_dec("read_byte_past_stack_struct_padding", "init_padded_record")
         text = dec.codegen.text
         assert re.search(r"^\s+char padding_0\[2\];", text, re.MULTILINE) is not None, text
-        ret = next(
+        # the second call to `init_padded_record()` writes the third byte, so the read stays before the call
+        read = next(
             stmt
             for block in dec.clinic.graph.nodes
             for stmt in block.statements
-            if isinstance(stmt, ailment.Stmt.Return)
+            if isinstance(stmt, ailment.Stmt.Assignment)
         )
-        vvar = ret.ret_exprs[0].operands[0].operands[0]
+        vvar = read.src.operands[0].operands[0]
         assert isinstance(vvar, ailment.Expr.VirtualVariable) and vvar.was_stack and vvar.bits == 32
 
         def byte_at(offset: int) -> str:
