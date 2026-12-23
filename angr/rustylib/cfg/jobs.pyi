@@ -1,9 +1,10 @@
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from angr.rustylib.recovery_functions import RecoveryFunctions
+
 from .graph import CfgGraph
 from .scan import LoaderSnapshot
-from angr.rustylib.recovery_functions import RecoveryFunctions
 
 type FunctionReturnTuple = tuple[int | None, int, int, int | None]
 

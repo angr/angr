@@ -1,9 +1,10 @@
 from collections.abc import Callable
 from typing import Any
 
+from angr.rustylib.function_graph import FunctionGraph
+
 from .graph import CfgGraph
 from .scan import LoaderSnapshot
-from angr.rustylib.function_graph import FunctionGraph
 
 type BlockKey = tuple[int, int]
 

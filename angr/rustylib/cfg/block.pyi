@@ -1,12 +1,13 @@
 from collections.abc import Callable
 from typing import Any
 
+from angr.rustylib.recovery_functions import RecoveryFunctions
+from angr.rustylib.vexlift import VexLifter
+
 from .graph import CfgGraph
 from .jobs import ScanState
 from .returning import ReturningAnalyzer
 from .scan import LinearSweepState, LoaderSnapshot
-from angr.rustylib.recovery_functions import RecoveryFunctions
-from angr.rustylib.vexlift import VexLifter
 
 RUN_SLICE_END: int
 RUN_FRONT_JOB: int
