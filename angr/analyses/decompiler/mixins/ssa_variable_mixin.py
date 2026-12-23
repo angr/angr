@@ -111,6 +111,9 @@ class _StackVVarRewriter(AILBlockRewriter):
         self.manager = manager
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement | None, block: Block | None):
+        if expr.op == UnaryOpKind.Reference and expr.tags.get("extra_def", False):
+            # an extra_def Reference defines its operand (the statement's extra_defs names it): there is no use here
+            return expr
         if stmt is not None and block is not None and expr.op == UnaryOpKind.Reference:
             operand = expr.operand
             if (
