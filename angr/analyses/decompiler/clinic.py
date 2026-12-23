@@ -4633,10 +4633,11 @@ class Clinic(Analysis, Serializable):
             assert isinstance(cond_stmt, ailment.Stmt.ConditionalJump)
             assert block.original_size is not None
             ins_addr = cond_stmt.tags["ins_addr"]
-            # libVEX lifts the branch and its delay slot as one 8-byte instruction. it must end the block, and only its
-            # delay slot may follow the jump. a delay slot that transfers control or makes a call is left alone
-            if block.addr + block.original_size != ins_addr + 8 or not all(
-                stmt.tags["ins_addr"] == ins_addr
+            tail_addr = ins_addr + 4
+            # The branch and its delay slot must end the block, and only the delay slot may follow the jump. We do not
+            # split a delay slot that transfers control or makes a call
+            if block.addr + block.original_size != tail_addr + 4 or not all(
+                stmt.tags["ins_addr"] == tail_addr
                 and not isinstance(
                     stmt,
                     (
@@ -4663,7 +4664,6 @@ class Clinic(Analysis, Serializable):
             if not any((succ.addr, succ.idx) == branch_target for succ in ail_graph.succ[block]):
                 # the branch leaves the function
                 continue
-            tail_addr = ins_addr + 4
             if tail_addr in block_addrs:
                 l.warning("Cannot split the branch-likely block at %#x: %#x is taken.", block.addr, tail_addr)
                 continue
