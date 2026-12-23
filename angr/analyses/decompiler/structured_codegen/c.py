@@ -6000,10 +6000,11 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     return proposed_ty
                 return old_ty
 
-            # we do not allow returning a struct for a primitive type
+            # we do not allow returning a struct or an array with multiple elements for a primitive type
             if (
                 old_ty.size == proposed_ty.size
                 and not isinstance(proposed_ty, SimStruct)
+                and not (isinstance(proposed_ty, SimTypeArray) and proposed_ty.length != 1)
                 and not isinstance(old_ty, SimStruct)
             ):
                 return proposed_ty

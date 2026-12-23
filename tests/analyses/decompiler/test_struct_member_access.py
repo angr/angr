@@ -6,6 +6,7 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import os.path
 import re
 import unittest
+from collections import OrderedDict
 
 import archinfo
 import networkx
@@ -34,6 +35,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     FieldReferenceCleanup,
 )
 from angr.analyses.decompiler.variable_map import VariableMap
+from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
     PointerDisposition,
     SimCppClass,
@@ -62,6 +64,22 @@ class TestStructMemberAccess(unittest.TestCase):
     def test_struct_member_write_in_pointer(self):
         # the callee is known to read the struct: the members are merged into one stack variable during SSA
         self._check_struct_member_write(PointerDisposition.IN)
+
+    def test_load_of_an_array_member_reads_its_bytes(self):
+        # mov eax, dword ptr [rdi + 8]; ret
+        # the load is as wide as the array member, but an array is not a value
+        proj = angr.load_shellcode(b"\x8b\x47\x08\xc3", "amd64")
+        proj.analyses.CFGFast(normalize=True, function_starts=[0])
+        func = proj.kb.functions[0]
+        members = OrderedDict(
+            [("a", SimTypeInt()), ("b", SimTypeInt()), ("pad", SimTypeArray(SimTypeChar(), 4)), ("c", SimTypeInt())]
+        )
+        func.calling_convention = angr.calling_conventions.SimCCSystemVAMD64(proj.arch)
+        proto = SimTypeFunction([SimTypePointer(SimStruct(members, name="padded"))], SimTypeInt(), arg_names=["p"])
+        func.set_prototype(None, proto.with_arch(proj.arch), PrototypeSource.USER)
+        dec = proj.analyses.Decompiler(func, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert re.search(r"return \*\((unsigned )?int \*\)&?\w+->pad;", dec.codegen.text) is not None
 
     def _check_struct_member_write(self, disposition: PointerDisposition | None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "struct_member_access")
