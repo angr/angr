@@ -8,6 +8,7 @@ import os
 import re
 import unittest
 
+import angr
 from angr.ailment.expression import Const
 from angr.ailment.statement import Jump
 from tests.common import bin_location, load_project_with_scoped_cfg
@@ -108,6 +109,20 @@ class TestThumbITBlockITEs(unittest.TestCase):
         text = decompile(I2C, 0x8001C41, window=0x200)
         assert re.search(r"!= 96 && .* >= 0\)\n\s+a0->field_3d = 32;\n\s+a0->field_30 = 0;", text) is not None
         assert "LABEL_8001c71" not in text
+
+    def test_tail_call_after_conditional_vfp_load(self):
+        # cmp r0, #0; it gt; vldrgt s0, [r1]; adds r0, #1; b.w 0x1041
+        # LibVEX lifts vldrgt with a conditional exit that skips the load
+        code = bytes.fromhex("0028c8bf91ed000a013000f019b8").ljust(0x40, b"\0")
+        # 0x1041: str r0, [r1]; bx lr
+        code += bytes.fromhex("08607047").ljust(0x20, b"\0")
+        # 0x1061: push {r3, lr}; bl 0x1041; pop {r3, pc}
+        code += bytes.fromhex("08b5fff7edff08bd")
+        proj = angr.load_shellcode(code, "ARMCortexM", load_address=0x1000)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x1001, 0x1041, 0x1061], force_smart_scan=False)
+        dec = proj.analyses.Decompiler(cfg.functions[0x1001], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert re.search(r"\bsub_1041\(a0 \+ 1\b", dec.codegen.text) is not None
 
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]

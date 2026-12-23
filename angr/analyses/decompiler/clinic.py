@@ -6376,7 +6376,9 @@ class Clinic(Analysis, Serializable):
                         )
                         s = Assignment(s.idx, s.dst, ite, **s.tags)
                     new_stmts.append(s)
-                block.statements = block.statements[: idx - 1] + new_stmts + block.statements[end:]
+                stmts = block.statements[: idx - 1] + new_stmts + block.statements[end:]
+                _append_block_exit(stmts, stmt)
+                block.statements = stmts
                 idx -= 1
 
     def _rewrite_ite_expressions(self, ail_graph):
