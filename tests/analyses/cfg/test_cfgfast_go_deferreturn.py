@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# pylint:disable=missing-class-docstring,no-self-use
+from __future__ import annotations
+
+__package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
+
+import os
+import unittest
+
+import angr
+from tests.common import bin_location
+
+test_location = os.path.join(bin_location, "tests")
+
+
+class TestCFGFastGoDeferreturn(unittest.TestCase):
+    def _check(self, *path):
+        proj = angr.Project(os.path.join(test_location, *path), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        tab = proj.loader.main_object.gopclntab
+        assert tab is not None
+        sites = {f.name: (f.addr, f.addr + f.deferreturn) for f in tab.functions if f.deferreturn}
+        assert sites
+
+        split = sorted(name for name, (_, site) in sites.items() if site in cfg.kb.functions)
+        assert not split, f"deferreturn call sites made into functions: {split}"
+
+        recovery_only = 0
+        for name, (entry, site) in sites.items():
+            func = cfg.kb.functions.get_by_addr(entry)
+            covering = [b for b in func.blocks if b.addr <= site < b.addr + b.size]
+            assert covering, f"{name}: no block of {func.name} covers {site:#x}"
+            node = func.get_node(site)
+            if node is None:
+                # reached by ordinary flow inside a block that starts before it
+                continue
+            preds = list(func.graph.in_edges(node, data=True))
+            assert preds, name
+            if all(data.get("type") == "exception" for _, _, data in preds):
+                recovery_only += 1
+                for src, _, _ in preds:
+                    assert src.addr != site and src.addr in func.get_call_sites(), f"{name}: source {src.addr:#x}"
+                assert site not in {n.addr for n in func.graph_ex(exception_edges=False)}, name
+        assert recovery_only, "no deferreturn call site is reached only through panic recovery"
+
+    def test_windows_386(self):
+        self._check("i386", "windows", "langdetect_go.exe")
+
+    def test_linux_amd64(self):
+        self._check("x86_64", "go", "go1.27.1", "basics")
+
+
+if __name__ == "__main__":
+    unittest.main()
