@@ -1615,11 +1615,15 @@ class AILSimplifier(Analysis):
                         # found the copied definition (either a stack variable or a register variable)
 
                         # Make sure there is no other write to this stack location if the copy is a stack variable
-                        if isinstance(arg_copy_def.atom, atoms.VirtualVariable) and arg_copy_def.atom.was_stack:
+                        if (
+                            isinstance(arg_copy_def.atom, atoms.VirtualVariable)
+                            and arg_copy_def.atom.was_stack
+                            and arg_copy_def.atom.stack_offset is not None
+                        ):
                             if stack_defs_by_offset is None:
                                 stack_defs_by_offset = defaultdict(list)
                                 for def_ in rd.all_definitions:
-                                    if def_.atom.was_stack:
+                                    if def_.atom.was_stack and def_.atom.stack_offset is not None:
                                         stack_defs_by_offset[def_.atom.stack_offset].append(def_)
                             if any(
                                 def_ != arg_copy_def
