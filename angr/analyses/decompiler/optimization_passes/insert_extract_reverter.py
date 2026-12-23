@@ -120,6 +120,9 @@ class InsertExtractReverter(OptimizationPass):
                         # The load may read the slot of a stack variable that is assigned between the two Inserts
                         j += 1
                         continue
+                    if i < j - 1 and not self._can_merge_apart(new_stmts[i], new_stmts[j]):
+                        j += 1
+                        continue
                 result = self._try_collapse(
                     new_stmts[i], new_stmts[j], vvar_defs, use_counts, orphan_candidates, concat_whole
                 )
@@ -150,6 +153,20 @@ class InsertExtractReverter(OptimizationPass):
     @staticmethod
     def _is_insert_assignment(stmt: Statement) -> bool:
         return isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and isinstance(stmt.src, Insert)
+
+    def _can_merge_apart(self, stmt0: Statement, stmt1: Statement) -> bool:
+        """
+        Check if we may merge two Inserts that other statements separate.
+
+        In a devirtualized VM body, we only merge the Inserts of variables and constants. We leave the Inserts of
+        computed values to AILSimplifier, because AILSimplifier folds the operands of these values first.
+        """
+        return not self._vm_deobfuscation or all(
+            isinstance(stmt, Assignment)
+            and isinstance(stmt.src, Insert)
+            and isinstance(stmt.src.value, (Const, VirtualVariable))
+            for stmt in (stmt0, stmt1)
+        )
 
     def _is_aliased_stack_vvar(self, expr: Expression) -> bool:
         """Check if a load through a pointer may read the stack variable `expr`."""

@@ -34,7 +34,7 @@ def _stack_vv(varid: int) -> VirtualVariable:
     return VirtualVariable(None, varid, 64, category=VirtualVariableCategory.STACK, oident=-20)
 
 
-def _revert(stmts: list) -> InsertExtractReverter:
+def _revert(stmts: list, **kwargs) -> InsertExtractReverter:
     project = angr.load_shellcode(b"\x90", arch="x86", load_address=A)
     function = project.kb.functions.function(addr=A, create=True)
     block = Block(A, 0x10, statements=stmts, idx=0)
@@ -43,7 +43,12 @@ def _revert(stmts: list) -> InsertExtractReverter:
     blocks_by_addr = defaultdict(set)
     blocks_by_addr[A].add(block)
     return InsertExtractReverter(
-        function, Manager(), graph=graph, blocks_by_addr=blocks_by_addr, blocks_by_addr_and_idx={(A, 0): block}
+        function,
+        Manager(),
+        graph=graph,
+        blocks_by_addr=blocks_by_addr,
+        blocks_by_addr_and_idx={(A, 0): block},
+        **kwargs,
     )
 
 
@@ -55,8 +60,8 @@ def _const(value: int, bits: int = 64) -> Const:
     return Const(None, value, bits)
 
 
-def _collapse(stmts: list[Statement]) -> list[Statement] | None:
-    reverter = _revert(stmts)
+def _collapse(stmts: list[Statement], **kwargs) -> list[Statement] | None:
+    reverter = _revert(stmts, **kwargs)
     return None if reverter.out_graph is None else next(iter(reverter.out_graph)).statements
 
 
@@ -117,6 +122,30 @@ class TestInsertExtractReverter(unittest.TestCase):
             None, _const(0x5000, 32), UnaryOp(None, UnaryOpKind.Reference, _stack_vv(54), bits=32), 4, "Iend_LE"
         )
         assert _collapse([escape, *stmts()]) is None
+
+    def test_separated_halves_in_vm_bodies(self):
+        # v.hi = 0; r3 = r4; v.lo = value
+        def stmts(value):
+            return [
+                Assignment(None, _stack_vv(55), Insert(None, _stack_vv(54), _const(4), _const(0, 32), "Iend_LE")),
+                Assignment(None, _reg_vv(3), _reg_vv(4)),
+                Assignment(None, _stack_vv(56), Insert(None, _stack_vv(55), _const(0), value, "Iend_LE")),
+                Return(None, [_stack_vv(56), _reg_vv(3)]),
+            ]
+
+        nor = UnaryOp(
+            None,
+            UnaryOpKind.BitwiseNeg,
+            BinaryOp(None, BinaryOpKind.Or, [_reg_vv(2), _reg_vv(5)], False, bits=32),
+            bits=32,
+        )
+        for value, vm_deobfuscation, merges in (
+            (_reg_vv(2), True, True),
+            (nor, True, False),
+            (nor, False, True),
+        ):
+            with self.subTest(value=str(value), vm_deobfuscation=vm_deobfuscation):
+                assert (_collapse(stmts(value), vm_deobfuscation=vm_deobfuscation) is not None) == merges
 
 
 if __name__ == "__main__":
