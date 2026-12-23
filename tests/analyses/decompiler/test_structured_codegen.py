@@ -702,6 +702,23 @@ class TestConvertRendering(unittest.TestCase):
             finally:
                 del cfunc.unified_local_vars[var]
 
+    def test_an_index_from_the_address_of_an_array_counts_its_elements(self):
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        uint_ty, char_ty = SimTypeInt(signed=False).with_arch(arch), SimTypeChar(signed=False).with_arch(arch)
+        for elem, accessed, cast in ((char_ty, char_ty, False), (uint_ty, uint_ty, False), (uint_ty, char_ty, True)):
+            array_ty = SimTypeArray(elem, 40).with_arch(arch)
+            var = SimStackVariable(-0xA8, array_ty.size // 8, name="buf")
+            buf = CVariable(var, unified_variable=var, variable_type=array_ty, codegen=self.codegen)
+            cfunc.unified_local_vars[var] = [(buf, array_ty)]
+            try:
+                index = CConstant(5, uint_ty, codegen=self.codegen)
+                ref = CUnaryOp("Reference", buf, codegen=self.codegen)
+                access = CIndexedVariable(ref, index, variable_type=accessed, codegen=self.codegen)
+                assert ("(unsigned char *)buf" in MakeTypecastsImplicit().handle(access).c_repr()) is cast
+            finally:
+                del cfunc.unified_local_vars[var]
+
     def test_the_end_of_an_array_is_counted_in_elements(self):
         arch = self.codegen.project.arch
         array_ty = SimTypeArray(SimTypeInt(signed=False).with_arch(arch), 40).with_arch(arch)

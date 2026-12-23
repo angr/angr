@@ -7525,11 +7525,19 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if acc is None or declared is None:
             return expr
         declared_ty = unpack_typeref(declared)
-        if isinstance(declared_ty, (SimTypeArray, SimStruct)):
+        # The address of an array is printed as the array, which steps by its elements
+        by_element = isinstance(declared_ty, SimTypeArray) and isinstance(
+            unpack_typeref(expr.operand.type), SimTypeArray
+        )
+        if by_element:
+            declared_ty = unpack_typeref(declared_ty.elem_type)
+        dec = int_width_and_signedness(declared_ty)
+        if dec is not None:
+            width = dec[0]
+        elif by_element or isinstance(declared_ty, (SimTypeArray, SimStruct)):
             width = declared_ty.size
         else:
-            dec = int_width_and_signedness(declared_ty)
-            width = acc[0] if dec is None else dec[0]
+            return expr
         if acc[0] == width:
             return expr
         arch = expr.codegen.project.arch
