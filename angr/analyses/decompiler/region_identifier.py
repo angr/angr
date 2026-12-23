@@ -88,8 +88,11 @@ class RegionIdentifier(Analysis):
         self.overlay_manager: TManager | None = None
         self._start_node = None
         self._loop_headers: list | None = None
-        # all irreducible strongly connected components keyed by the head of each SCC
+        # the loop bodies chosen inside irreducible strongly connected components, keyed by the head of each loop
         self._irreducible_loop_bodies: dict[TNode, set[TNode]] = {}
+        # set once a loop body has no end node (see _make_cyclic_region): from then on, _find_loop_headers chooses the
+        # head of every loop nested inside each irreducible strongly connected component
+        self._nest_irreducible_loops = False
         # The back edges and the immediate dominators that the last `_find_loop_headers` call computed.
         # Set it to None after each use, because making a cyclic region updates the graph and invalidates this entry.
         self._loop_backedges_and_idoms: tuple[list[tuple[TNode, TNode]], dict[TNode, TNode]] | None = None
@@ -111,14 +114,25 @@ class RegionIdentifier(Analysis):
         # preprocess: make it a super graph
         self._make_supergraph(shared_graph)
 
-        # the complete graph stays intact from here on (except for in-place block-statement rewrites); regions are
-        # overlays on it. region identification collapses a separate working graph.
-        self.overlay_manager = OverlayManager(shared_graph, expose_loop_head_backedges=self._expose_loop_head_backedges)
-        graph = cast(TGraph, networkx.DiGraph(shared_graph))
+        entry_node_addr = self.entry_node_addr
+        self._nest_irreducible_loops = False
+        while True:
+            # the complete graph stays intact from here on (except for in-place block-statement rewrites); regions are
+            # overlays on it. region identification collapses a separate working graph.
+            self.overlay_manager = OverlayManager(
+                shared_graph, expose_loop_head_backedges=self._expose_loop_head_backedges
+            )
+            graph = cast(TGraph, networkx.DiGraph(shared_graph))
 
-        self._start_node = self._get_start_node(graph)
-        self._node_order = self._compute_node_order(graph)
-        self.region = self._make_regions(graph)
+            self._start_node = self._get_start_node(graph)
+            self._node_order = self._compute_node_order(graph)
+            region = self._make_regions(graph)
+            if region is not None:
+                break
+            # a loop body had no end node (see _make_cyclic_region). identify the regions again, from the complete
+            # graph, and nest the loops of every irreducible strongly connected component this time
+            self.entry_node_addr = entry_node_addr
+        self.region = region
 
         # make regions into block address lists
         self.regions_by_block_addrs = self._make_regions_by_block_addrs()
@@ -328,6 +342,13 @@ class RegionIdentifier(Analysis):
         for scc in networkx.strongly_connected_components(graph.subgraph(reachable)):
             if len(scc) < 2 or not scc & pseudo_heads:
                 continue
+            if self._nest_irreducible_loops:
+                # the heads chosen below left a loop body without an end node (see _make_cyclic_region). choose the
+                # head of this component and of every loop nested in it, and use each component as the loop body of
+                # its head: these bodies nest, so every cycle gets a loop region of its own.
+                heads -= scc
+                self._choose_irreducible_loop_heads(graph, scc, heads)
+                continue
             entries = {n for n in scc if any(pred not in scc for pred in graph.predecessors(n))}
             if len(entries) < 2 or any(self._can_head_loop(graph, scc, n) for n in entries):
                 continue
@@ -341,6 +362,51 @@ class RegionIdentifier(Analysis):
             self._irreducible_loop_bodies[head] = set(scc)
 
         return self._sort_nodes(heads)
+
+    def _choose_irreducible_loop_heads(self, graph: TGraph, scc: set[TNode], heads: set[TNode]) -> None:
+        """
+        Choose a head for the strongly connected component scc and record scc as its loop body, then do the same for
+        each strongly connected component left in scc once that head is removed. A single node with a self loop is a
+        loop of its own.
+        """
+        queue = [scc]
+        while queue:
+            comp = queue.pop()
+            head = self._choose_loop_head(graph, comp)
+            heads.add(head)
+            self._irreducible_loop_bodies[head] = set(comp)
+            for inner in networkx.strongly_connected_components(graph.subgraph(comp - {head})):
+                if len(inner) >= 2:
+                    queue.append(inner)
+                    continue
+                (node,) = inner
+                if graph.has_edge(node, node):
+                    heads.add(node)
+
+    def _choose_loop_head(self, graph: TGraph, scc: set[TNode]) -> TNode:
+        """
+        Choose the head of the strongly connected component scc among its entries, because every edge that enters scc
+        anywhere but at the head becomes a goto. Prefer an entry that can head the loop, so that every loop nested in
+        the rest of scc has a single entry.
+        """
+        entries = {
+            n for n in scc if n is self._start_node or any(pred not in scc for pred in graph.predecessors(n))
+        } or scc
+
+        def key(n):
+            # the most edges entering scc, then the fewest loops left nested in the rest of scc
+            outside_preds = sum(1 for pred in graph.predecessors(n) if pred not in scc)
+            return -outside_preds, self._nested_loop_count(graph, scc, n), self._node_order[n]
+
+        headable_entries = [n for n in entries if self._can_head_loop(graph, scc, n)]
+        return min(headable_entries or entries, key=key)
+
+    @staticmethod
+    def _has_end_node(graph: TGraph, head: TNode, loop_nodes: set[TNode]) -> bool:
+        """
+        Whether a loop body has an end node: a node with no successor in the body other than the loop head.
+        """
+        return any(all(succ == head or succ not in loop_nodes for succ in graph.successors(n)) for n in loop_nodes)
 
     @staticmethod
     def _nested_loop_count(graph: TGraph, scc: set[TNode], head: TNode) -> int:
@@ -570,7 +636,7 @@ class RegionIdentifier(Analysis):
 
         return refined_loop_nodes, refined_exit_nodes
 
-    def _make_regions(self, graph: TGraph) -> TOverlay:
+    def _make_regions(self, graph: TGraph) -> TOverlay | None:
         assert self.overlay_manager is not None
         root = self.overlay_manager.root
         structured_loop_headers = set()
@@ -602,7 +668,11 @@ class RegionIdentifier(Analysis):
                         continue
                     if node not in graph:
                         continue
+                    nest_irreducible_loops = self._nest_irreducible_loops
                     region = self._make_cyclic_region(node, graph)
+                    if region is None and self._nest_irreducible_loops != nest_irreducible_loops:
+                        # the loop heads must be chosen again, from the start. see _make_cyclic_region
+                        return None
                     if region is None:
                         # failed to struct the loop region - remove the header node from loop headers
                         l.debug(
@@ -687,6 +757,30 @@ class RegionIdentifier(Analysis):
         refined_loop_nodes, refined_exit_nodes = self._refine_loop(graph, head, initial_loop_nodes, initial_exit_nodes)
         l.debug("Refined loop nodes %s", self._dbg_block_list(refined_loop_nodes))
         l.debug("Refined exit nodes %s", self._dbg_block_list(refined_exit_nodes))
+
+        if (
+            self._nest_irreducible_loops
+            and head in self._irreducible_loop_bodies
+            and refined_loop_nodes != initial_loop_nodes
+            and not networkx.is_directed_acyclic_graph(graph.subgraph(refined_loop_nodes - {head}))
+        ):
+            # the loop body is a strongly connected component nested in a larger one, and the refinement took in nodes
+            # of the larger component that lead back into the body without passing through the head
+            l.debug("Refining the loop at %#x adds a cycle without the head. Keep the initial loop body.", head.addr)
+            refined_loop_nodes, refined_exit_nodes = initial_loop_nodes, initial_exit_nodes
+
+        # acyclic region identification structures a loop body from its head to an end node (see _has_end_node), and a
+        # body without one has a cycle that does not pass through the head and cannot be structured at all. this
+        # happens when the loop heads chosen for an irreducible component leave a nested cycle without a head of its
+        # own. have _analyze identify the regions again, choosing the loop heads of every irreducible component anew.
+        if (
+            self._force_single_loop_entry
+            and not self._nest_irreducible_loops
+            and not self._has_end_node(graph, head, refined_loop_nodes)
+        ):
+            l.debug("The loop body of %#x has no end node. Nest irreducible loops.", head.addr)
+            self._nest_irreducible_loops = True
+            return None
 
         # make sure there is a jump statement to the outside at the end of each node going to exit nodes.
         # this jump statement will be rewritten to a break statement during structuring.
