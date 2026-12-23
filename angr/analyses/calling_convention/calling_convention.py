@@ -843,6 +843,8 @@ class CallingConventionAnalysis(Analysis):
             if caller.is_simprocedure or caller.is_alignment:
                 # do not analyze SimProcedures or alignment stubs
                 continue
+            if not isinstance(src.addr, int):
+                continue
             call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
             if call_insn_addr is not None:
                 call_sites_by_function[caller].append((src.addr, call_insn_addr))
@@ -2091,6 +2093,7 @@ class CallingConventionAnalysis(Analysis):
             for src, _, data in self._cfg.graph.in_edges(target, data=True):
                 if (
                     data.get("jumpkind") == "Ijk_Call"
+                    and isinstance(src.addr, int)
                     and (
                         call_insn_addr := block_branch_ins_addr(
                             src.instruction_addrs, src.addr, src.size, self.project.arch

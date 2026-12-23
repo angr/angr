@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from pyvex import IRSB
 from pyvex.stmt import WrTmp
@@ -9,6 +9,10 @@ if TYPE_CHECKING:
     from typing import Any, Protocol
 
     import archinfo
+    from pyvex.stmt import Exit
+
+    from angr.engines.pcode.lifter import IRSB as PcodeIRSB
+    from angr.engines.pcode.lifter import ExitStatement
 
     class InsAddrSeq(Protocol):
         """
@@ -85,6 +89,23 @@ def exit_branch_ins_addr(
         if branch_ins_addr is not None:
             return branch_ins_addr
     return exit_ins_addr
+
+
+def block_ends_with_branch(irsb: IRSB | PcodeIRSB) -> bool:
+    """
+    Test if a block ends with a branch.
+
+    :param irsb:    The block.
+    :return:        True if the block ends with a jump, a call, a return, or a conditional branch. False if the block
+                    continues at the next instruction or ends with a trap or a system call.
+    """
+    return (
+        irsb.jumpkind in {"Ijk_Call", "Ijk_Ret"}
+        or (irsb.jumpkind == "Ijk_Boring" and irsb.default_exit_target != irsb.addr + irsb.size)
+        or any(
+            cast("Exit | ExitStatement", exit_stmt).jumpkind == "Ijk_Boring" for _, _, exit_stmt in irsb.exit_statements
+        )
+    )
 
 
 def block_is_single_instruction(ins_addrs: InsAddrSeq, block_addr: int, block_size: int, arch: archinfo.Arch) -> bool:

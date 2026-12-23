@@ -304,6 +304,25 @@ class TestCfgfast(unittest.TestCase):
 
         assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
 
+    def test_mips_delay_slot_as_a_jump_target(self):
+        # The PLT stub at 0x400970 ends with a `jr $t9`, and its delay slot is the first instruction of the next stub
+        proj = angr.Project(os.path.join(test_location, "mips", "longinit"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        extern = proj.loader.extern_object
+        for stub, name in [(0x400970, "__libc_start_main"), (0x400980, "__isoc99_scanf")]:
+            node = cfg.model.get_any_node(stub)
+            assert node is not None
+            assert [n.addr for n in node.successors] == [extern.get_pseudo_addr(name)]
+
+        # `break` does not have a delay slot, so the block at 0x4b27d4 ends before the jump target at 0x4b27d8
+        proj = angr.Project(os.path.join(test_location, "mips", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x4B2790, 0x4B27E4)], function_starts=[0x4B2790], start_at_entry=False
+        )
+        node = cfg.model.get_any_node(0x4B27D4)
+        assert node is not None
+        assert [n.addr for n in node.successors] == [0x4B27D8]
+
     def test_mips_branch_address_of_edges(self):
         # The exit statement of `bnez` at 0x43aef4 is in its delay slot, and the exit statement of `beql` at 0x43af00 is
         # before its delay slot

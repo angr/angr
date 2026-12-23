@@ -50,7 +50,7 @@ from angr.procedures.procedure_dict import SIM_PROCEDURES
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.orderedset import OrderedSet
-from angr.utils.vex import block_branch_ins_addr, block_is_single_instruction
+from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch, block_is_single_instruction
 
 from .indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
 
@@ -1410,11 +1410,18 @@ class CFGBase(Analysis):
                 # address does not exist in the smallest_node's instruction_addrs list.
                 # example: 1817a5bf9c01035bcf8a975c9f1d94b0ce7f6a200339485d8f93859f8f6d730c, 0x21514B6908 and
                 # 0x21514B690C (the source of this jump is at 0x21514B3A67)
+                # A delay slot can also be a jump target. We do not break a node between a branch and its delay slot. For
+                # example, the node at 0x400970 in mips/longinit ends with a `jr $t9` at 0x40097c, and its delay slot at
+                # 0x400980 is the first instruction of the next PLT stub.
                 if smallest_node.instruction_addrs:
                     other_nodes = [
                         n
                         for n in other_nodes
-                        if n.instruction_addrs and n.instruction_addrs[-1] in smallest_node.instruction_addrs
+                        if n.instruction_addrs
+                        and n.instruction_addrs[-1] in smallest_node.instruction_addrs
+                        and not (
+                            n.instruction_addrs[-1] == smallest_node.addr and self._ends_with_delay_slot(n.addr, n.size)
+                        )
                     ]
                 if not other_nodes:
                     del end_addr_to_nodes[key_to_find]
@@ -1474,6 +1481,16 @@ class CFGBase(Analysis):
                                 smallest_nodes.pop(nodekey_b, None)
 
         self.normalized = True
+
+    def _ends_with_delay_slot(self, addr: int, size: int) -> bool:
+        """
+        Test if the last instruction of a block is the delay slot of a branch.
+
+        :param addr:    Address of the block.
+        :param size:    Size of the block in bytes.
+        :return:        True if the block ends with a branch and its delay slot. False otherwise.
+        """
+        return self.project.arch.branch_delay_slot and block_ends_with_branch(self._lift(addr, size=size).vex)
 
     def _normalize_core(
         self,
