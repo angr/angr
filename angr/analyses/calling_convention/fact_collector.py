@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 import archinfo
@@ -13,6 +14,7 @@ from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.calling_conventions import SimCC, SimRegArg, SimStackArg, default_cc_for_project, is_x87_stack_arg
 from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
+from angr.errors import SimEngineError, SimMemoryError
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
@@ -151,6 +153,21 @@ def _callee_proto_deref(func: Function, flavor: str | None) -> SimTypeFunction |
         # a non-default flavor's own prototype is not from a C library
         return proto
     return dereference_simtype_by_lib(proto, func.prototype_libname)
+
+
+class FPReturnHints(NamedTuple):
+    """
+    The facts that tell if a function may return a floating-point value.
+
+    :ivar writer_blocks:    Addresses of the blocks that write the floating-point return register or the x87 register
+                            stack.
+    :ivar ret_callees:      Callee addresses of the calls that directly precede return sites.
+    :ivar narrows_float:    True if a block converts a 64-bit float to a 32-bit float. False otherwise.
+    """
+
+    writer_blocks: set[int]
+    ret_callees: list[int]
+    narrows_float: bool
 
 
 class FactCollectorCallbacks:
@@ -358,6 +375,24 @@ class FactCollector(Analysis):
         self._determine_retval_arg()
         self._determine_retval_overflow_at_all_rets()
         self.extra_pop = self._analyze_endpoints_for_extrapop()
+
+    def fp_return_hints(self, reg_range: tuple[int, int] | None) -> FPReturnHints | None:
+        """
+        Find the blocks that may tell a floating-point return value of the function.
+
+        :param reg_range:   The offset range of the floating-point return register, or None if the register does not
+                            have an offset.
+        :return:            None if we cannot tell.
+        """
+        reg_lo, reg_hi = reg_range if reg_range is not None else (0, 0)
+        try:
+            hints = self._core.fp_return_hints(reg_lo, reg_hi)
+        except (SimEngineError, SimMemoryError):
+            return None
+        if hints is None:
+            return None
+        writers, callees, narrows = hints
+        return FPReturnHints(set(writers), callees, narrows)
 
     MAX_CONTINUATION_DEPTH = 3
 

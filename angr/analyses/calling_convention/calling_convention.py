@@ -72,7 +72,7 @@ from angr.utils.ssa import get_reg_offset_base, get_reg_offset_base_and_size
 from angr.utils.vex import block_branch_ins_addr
 from angr.utils.x87 import X87StackModel
 
-from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData
+from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData, FPReturnHints
 from .utils import is_sane_register_variable, merge_overlapping_register_spans, reg_arg_from_span
 
 if TYPE_CHECKING:
@@ -166,6 +166,8 @@ class CallingConventionAnalysis(Analysis):
         self._retval_size = retval_size
         self._retval_incidental: bool | None = None
         self._facts: FactCollector | None = None
+        # (offset range of the floating-point return register, result of FactCollector.fp_return_hints)
+        self._fp_hints: tuple[tuple[int, int] | None, FPReturnHints | None] | None = None
         # x87 stack pointer at each return site and x87 arguments, computed on demand by _x87_scan
         self._x87_ret_ftops: dict[int, int | None] | None = None
         self._x87_args: tuple[int, bool] | None = None
@@ -2157,7 +2159,8 @@ class CallingConventionAnalysis(Analysis):
             if isinstance(cc.FP_RETURN_VAL, SimRegArg) and cc.FP_RETURN_VAL.reg_name in self.project.arch.registers:
                 _fp_ret_off, _fp_ret_sz = self.project.arch.registers[cc.FP_RETURN_VAL.reg_name]
                 fp_ret_range = (_fp_ret_off, _fp_ret_off + _fp_ret_sz)
-            for ret_block in self._function.ret_sites:
+            ret_sites = self._function.ret_sites if self._may_return_fp(fp_ret_range) else []
+            for ret_block in ret_sites:
                 fpretval_updated, retval_updated, fpreg_puti = False, False, False
                 fp_reg_size = 0
                 try:
@@ -2406,6 +2409,29 @@ class CallingConventionAnalysis(Analysis):
 
         return SimTypeBottom(label="void")
 
+    def _fp_return_hints(self, fp_ret_range: tuple[int, int] | None) -> FPReturnHints | None:
+        if self._facts is None:
+            return None
+        if self._fp_hints is None or self._fp_hints[0] != fp_ret_range:
+            self._fp_hints = fp_ret_range, self._facts.fp_return_hints(fp_ret_range)
+        return self._fp_hints[1]
+
+    def _may_return_fp(self, fp_ret_range: tuple[int, int] | None) -> bool:
+        """
+        :return: False if no block of the function tells a floating-point return value. True otherwise.
+        """
+        hints = self._fp_return_hints(fp_ret_range)
+        if hints is None or hints.writer_blocks:
+            return True
+        for callee_addr in hints.ret_callees:
+            callee_func = self.project.kb.functions.function(addr=callee_addr)
+            if callee_func is None:
+                continue
+            callee_proto = callee_func.get_prototype(self._flavor)
+            if callee_proto is not None and isinstance(callee_proto.returnty, (SimTypeFloat, SimTypeDouble)):
+                return True
+        return False
+
     def _int_retval_feeds_fp_write(self, irsb, data, retval_put_idx: int) -> int | None:
         """Whether the value written to the FP return register derives from the integer return register as written
         by the Put at ``retval_put_idx`` (its tmp or constant, or a later read of the register). Returns the byte
@@ -2498,7 +2524,11 @@ class CallingConventionAnalysis(Analysis):
         has_double_op = False
 
         assert self._function is not None
+        hints = self._fp_return_hints(fp_ret_range)
+        writers = None if hints is None else hints.writer_blocks
         for block_node in self._function.graph.nodes():
+            if writers is not None and block_node.addr not in writers:
+                continue
             try:
                 irsb = self.project.factory.block(block_node.addr, size=block_node.size).vex
             except Exception:
@@ -2544,6 +2574,8 @@ class CallingConventionAnalysis(Analysis):
         import pyvex
 
         assert self._function is not None
+        if self._fp_hints is not None and self._fp_hints[1] is not None:
+            return self._fp_hints[1].narrows_float
         for block_node in self._function.graph.nodes():
             try:
                 irsb = self.project.factory.block(block_node.addr, size=block_node.size).vex

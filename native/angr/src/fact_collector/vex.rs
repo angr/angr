@@ -55,6 +55,8 @@ pub struct OpInfo {
     pub exact: ExactOp,
     /// Lane width in bits of a scalar-in-vector operation such as `Iop_Add32F0x4`. 0 for other operations.
     pub lane_bits: u16,
+    /// Whether the operation converts a 64-bit float to a 32-bit float.
+    pub f64_to_f32: bool,
 }
 
 fn classify_op(name: &str, result_ty: u32) -> OpInfo {
@@ -89,6 +91,7 @@ fn classify_op(name: &str, result_ty: u32) -> OpInfo {
         prefix,
         exact,
         lane_bits,
+        f64_to_f32: name.contains("F64toF32"),
     }
 }
 
@@ -212,7 +215,10 @@ pub enum Stmt {
         guard: Option<ExprId>,
         tmp: Option<u32>,
     },
-    /// PutI, LoadG, StoreG, CAS, LLSC and MBE. `exprs` are the expressions that the statement evaluates.
+    PutI {
+        exprs: Vec<ExprId>,
+    },
+    /// LoadG, StoreG, CAS, LLSC and MBE. `exprs` are the expressions that the statement evaluates.
     Other {
         exprs: Vec<ExprId>,
     },
@@ -224,6 +230,8 @@ pub struct VexBlock {
     pub stmts: Vec<Stmt>,
     pub tyenv: Vec<u32>,
     pub jumpkind: JumpKind,
+    /// The target of the block if it is a constant.
+    pub next_const: Option<u64>,
     pub size: u32,
 }
 
@@ -289,7 +297,7 @@ impl VexBlock {
                 out.extend_from_slice(args);
                 out.extend(guard.iter());
             }
-            Stmt::Other { exprs } => out.extend_from_slice(exprs),
+            Stmt::PutI { exprs } | Stmt::Other { exprs } => out.extend_from_slice(exprs),
         }
     }
 
@@ -460,7 +468,7 @@ impl CBuilder {
                 }
                 IST_PUTI => {
                     let d = &*ist.puti.details;
-                    Stmt::Other {
+                    Stmt::PutI {
                         exprs: vec![self.expr(d.ix), self.expr(d.data)],
                     }
                 }
@@ -547,11 +555,26 @@ pub unsafe fn block_from_c(irsb: *mut IRSB, size: u32) -> VexBlock {
         let env = &*(*irsb).tyenv;
         std::slice::from_raw_parts(env.types, env.types_used.max(0) as usize).to_vec()
     };
+    let next_const = unsafe {
+        let next = (*irsb).next;
+        if !next.is_null() && (*next).tag == vex_ffi::IEX_CONST {
+            match const_expr((*next).iex.con.con) {
+                Expr::Const {
+                    val: ConstVal::Int(v),
+                    ..
+                } => u64::try_from(v).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    };
     VexBlock {
         exprs: builder.exprs,
         stmts,
         tyenv,
         jumpkind: JumpKind::from_repr(unsafe { (*irsb).jumpkind }).unwrap_or_default(),
+        next_const,
         size,
     }
 }
@@ -757,7 +780,7 @@ impl<'py> PyBuilder<'py> {
                     tmp: (tmp != -1 && tmp != IRTEMP_INVALID as i64).then_some(tmp as u32),
                 }
             }
-            "Ist_PutI" => Stmt::Other {
+            "Ist_PutI" => Stmt::PutI {
                 exprs: self.opt_attrs(s, &["ix", "data"])?,
             },
             "Ist_LoadG" => Stmt::Other {
@@ -804,11 +827,18 @@ pub fn block_from_py(irsb: &Bound<'_, PyAny>) -> PyResult<VexBlock> {
         }
     }
     let jumpkind: String = irsb.getattr("jumpkind")?.extract()?;
+    let next = irsb.getattr("next")?;
+    let next_const = if !next.is_none() && next.hasattr("con")? {
+        next.getattr("con")?.getattr("value")?.extract::<u64>().ok()
+    } else {
+        None
+    };
     Ok(VexBlock {
         exprs: builder.exprs,
         stmts,
         tyenv: types,
         jumpkind: jumpkind.parse().unwrap_or_default(),
+        next_const,
         size: irsb.getattr("size")?.extract()?,
     })
 }
