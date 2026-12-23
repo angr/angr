@@ -256,6 +256,7 @@ def build_chain(cfg: CFGFast) -> ResolverChain | None:
     """
     if not _usable(cfg):
         return None
+    assert cfg._rust_lifter is not None
     kinds = frozenset(kind for kind in cfg._rust_ijr_kinds if _run_supports(cfg, kind))
     timeless = [(rust_kind(r, kinds), r) for r in cfg.timeless_indirect_jump_resolvers]
     deferred = [(rust_kind(r, kinds), r) for r in cfg.indirect_jump_resolvers]
@@ -271,4 +272,5 @@ def build_fcp_service(cfg: CFGFast) -> FcpService | None:
     """
     if not _usable(cfg) or CVM not in cfg._rust_ijr_kinds or not _run_supports(cfg, CVM):
         return None
+    assert cfg._rust_lifter is not None
     return FcpService(cfg._rust_lifter, cfg._loader_snapshot, _ctx(cfg))

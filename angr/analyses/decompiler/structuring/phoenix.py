@@ -3250,6 +3250,7 @@ class PhoenixStructurer(StructurerBase):
             # remove the last statement in node_a
             remove_last_statements(node_a)
 
+        assert self._region.head is not None
         if switch_end_addr is None or switch_end_addr == self._region.head.addr:
             # no successor to go by, or only the back edge to the enclosing loop's head: jumps there are continues
             # whatever the end is, so the virtualized loop exits in the cases decide the end by vote

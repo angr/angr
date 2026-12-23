@@ -333,7 +333,9 @@ class FastConstantPropagation(Analysis):
         # networkx view
         start = graph.startpoint
         if start is None:
-            sorted_nodes = [func._find_node(n) for n in networkx.dfs_postorder_nodes(func.graph, None)]
+            sorted_nodes = [
+                idx for n in networkx.dfs_postorder_nodes(func.graph, None) if (idx := func._find_node(n)) is not None
+            ]
         else:
             if not graph.in_local_view(start):
                 raise networkx.NetworkXError(f"The node {func.startpoint} is not in the digraph.")

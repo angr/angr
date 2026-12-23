@@ -1163,6 +1163,8 @@ class BinDiff(Analysis):
             if len(xrefs_main) == len(xrefs_secondary) == 1:
                 xref_main = next(iter(xrefs_main))
                 xref_secondary = next(iter(xrefs_secondary))
+                if xref_main.block_addr is None or xref_secondary.block_addr is None:
+                    continue
                 cfgnode_main = self.cfg_a.get_any_node(xref_main.block_addr)
                 cfgnode_secondary = self.cfg_b.get_any_node(xref_secondary.block_addr)
                 if cfgnode_main is not None and cfgnode_secondary is not None:

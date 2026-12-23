@@ -13,7 +13,7 @@ import uuid
 import weakref
 from collections import defaultdict
 from collections.abc import Generator, Iterator
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Literal, TypeGuard, overload
 
 import lmdb
 import networkx
@@ -104,7 +104,7 @@ class _IntKeys:
         """Insert (or overwrite) the record of a node and attach the node to it; returns its id."""
         g = self._g
         if node._store is g:
-            return node._id  # type:ignore[return-value]
+            return node._id
         if type(node) is not CFGNode:
             # views are recreated as plain CFGNodes
             raise TypeError(f"an integer-keyed graph only holds CFGNode instances, not {type(node).__name__}")
@@ -114,7 +114,7 @@ class _IntKeys:
         block_id = node.block_id
         if block_id is not None and block_id != addr:
             raise TypeError(f"block key {get_block_key(node)!r} does not start with the node address {addr!r}")
-        fields = node._record_fields()
+        fields = node._record_fields(addr)
         existing = g.find_node(addr, node.size)
         if existing is not None:
             # snapshot the current view before its record is overwritten
@@ -172,7 +172,7 @@ class _IntKeys:
     def ids_at(self, addr: int | SootAddressDescriptor) -> list[int]:
         if not is_native_addr(addr):
             return []
-        return self._g.nodes_at_addr(addr)  # type:ignore[arg-type]
+        return self._g.nodes_at_addr(addr)
 
     def keys_at(self, addr: int | SootAddressDescriptor) -> list[K]:
         g = self._g
@@ -181,13 +181,13 @@ class _IntKeys:
     def first_key_at(self, addr: int | SootAddressDescriptor) -> K | None:
         if not is_native_addr(addr):
             return None
-        idx = self._g.first_node_at_addr(addr)  # type:ignore[arg-type]
+        idx = self._g.first_node_at_addr(addr)
         return None if idx is None else self._g.node_key(idx)
 
     def has_addr(self, addr: int | SootAddressDescriptor) -> bool:
         if not is_native_addr(addr):
             return False
-        return self._g.has_addr(addr)  # type:ignore[arg-type]
+        return self._g.has_addr(addr)
 
     def addrs(self) -> list[int | SootAddressDescriptor]:
         return self._g.addrs()  # type:ignore[return-value]
@@ -202,7 +202,7 @@ class _ObjKeys:
     __slots__ = ("_g", "_id_to_key", "_key_to_id", "_keys_by_addr", "_next", "_objs")
 
     def __init__(self, graph: CfgGraph):
-        self._g = graph
+        self._g: CfgGraph = graph
         self._key_to_id: dict[K, int] = {}
         self._id_to_key: dict[int, K] = {}
         self._keys_by_addr: dict[int | SootAddressDescriptor, set[K]] = defaultdict(set)
@@ -945,7 +945,7 @@ class SpillingCFG:
     def has_node(self, node: CFGNode) -> bool:
         return self._id_of_node(node) is not None
 
-    def nodes_by_addr(self, addr: int) -> Iterator[CFGNode]:
+    def nodes_by_addr(self, addr: int | SootAddressDescriptor) -> Iterator[CFGNode]:
         node_of_id = self._node_of_id
         for idx in self._keys.ids_at(addr):
             yield node_of_id(idx)
@@ -954,13 +954,13 @@ class SpillingCFG:
         """The block key of the first node at the given address, or None."""
         return self._keys.first_key_at(addr)
 
-    def has_node_addr(self, addr: int) -> bool:
+    def has_node_addr(self, addr: int | SootAddressDescriptor) -> bool:
         return self._keys.has_addr(addr)
 
     # The owner of a block ID is the node that CFGModel.get_node(block_id) returns. An integer-keyed graph keeps it
     # in the node records, for the block IDs that are node addresses.
 
-    def owns_block_id(self, block_id: object) -> bool:
+    def owns_block_id(self, block_id: object) -> TypeGuard[int]:
         """
         Whether this graph keeps the owner of the given block ID.
         """

@@ -182,10 +182,10 @@ class CFGModel(Serializable):
             assert self._node_addrs is not None
         return self._node_addrs
 
-    def nodes_by_addr(self, addr: int) -> Iterator[CFGNode]:
+    def nodes_by_addr(self, addr: int | SootAddressDescriptor) -> Iterator[CFGNode]:
         yield from self.graph.nodes_by_addr(addr)
 
-    def has_node_addr(self, addr: int) -> bool:
+    def has_node_addr(self, addr: int | SootAddressDescriptor) -> bool:
         return self.graph.has_node_addr(addr)
 
     def mark_node_addr_has_return(self, node_addr: int | SootAddressDescriptor, has_return: bool = True) -> None:
@@ -359,7 +359,7 @@ class CFGModel(Serializable):
     # Node insertion and removal
     #
 
-    def add_node(self, block_id: int, node: CFGNode) -> None:
+    def add_node(self, block_id: int | SootAddressDescriptor, node: CFGNode) -> None:
         graph = self.graph
         if graph.owns_block_id(block_id):
             # the graph marks the node as the owner; the dict is only for a block ID that is not the node's address
@@ -376,7 +376,7 @@ class CFGModel(Serializable):
         if self._node_addrs is not None and isinstance(node.addr, int) and node.addr not in self._node_addrs:
             self._node_addrs.add(node.addr)
 
-    def remove_node(self, block_id: int, node: CFGNode) -> None:
+    def remove_node(self, block_id: int | SootAddressDescriptor, node: CFGNode) -> None:
         """
         Remove the given CFGNode instance. Note that this method *does not* remove the node from the graph.
 
@@ -421,7 +421,11 @@ class CFGModel(Serializable):
         return None
 
     def get_any_node(
-        self, addr: int, is_syscall: bool | None = None, anyaddr: bool = False, force_fastpath: bool = False
+        self,
+        addr: int | SootAddressDescriptor,
+        is_syscall: bool | None = None,
+        anyaddr: bool = False,
+        force_fastpath: bool = False,
     ) -> CFGNode | None:
         """
         Get an arbitrary CFGNode (without considering their contexts) from our graph.

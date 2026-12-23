@@ -62,11 +62,11 @@ class CallGraph:
 
     __slots__ = ("_native", "_nx")
 
-    def __init__(self, graph: NativeCallGraph | networkx.MultiDiGraph | None = None):
+    def __init__(self, graph: NativeCallGraph | networkx.MultiDiGraph[int] | None = None):
         # the Rust graph; None once the callgraph has become a MultiDiGraph
         self._native: NativeCallGraph | None
         # the cached MultiDiGraph, or the callgraph itself when _native is None
-        self._nx: networkx.MultiDiGraph | None = None
+        self._nx: networkx.MultiDiGraph[int] | None = None
         if graph is None:
             self._native = NativeCallGraph()
         elif isinstance(graph, NativeCallGraph):
@@ -97,7 +97,7 @@ class CallGraph:
         """
         return self._nx is not None
 
-    def to_networkx(self) -> networkx.MultiDiGraph:
+    def to_networkx(self) -> networkx.MultiDiGraph[int]:
         """
         The callgraph as a MultiDiGraph. It is cached until the callgraph changes and must not be changed.
         """
@@ -109,7 +109,7 @@ class CallGraph:
             self._nx = g
         return g
 
-    def _become_networkx(self) -> networkx.MultiDiGraph:
+    def _become_networkx(self) -> networkx.MultiDiGraph[int]:
         g = self.to_networkx()
         self._native = None
         return g
@@ -127,7 +127,7 @@ class CallGraph:
     def __repr__(self) -> str:
         return f"<CallGraph with {self.number_of_nodes()} nodes and {self.number_of_edges()} edges>"
 
-    def copy(self, as_view: bool = False) -> networkx.MultiDiGraph:
+    def copy(self, as_view: bool = False) -> networkx.MultiDiGraph[int]:
         """
         A new MultiDiGraph with the nodes and edges of the callgraph.
         """
@@ -135,7 +135,7 @@ class CallGraph:
         if native is None:
             assert self._nx is not None
             return self._nx.copy(as_view=as_view)
-        g: networkx.MultiDiGraph = networkx.MultiDiGraph()
+        g: networkx.MultiDiGraph[int] = networkx.MultiDiGraph()
         native.fill_networkx(g)
         return g
 
@@ -239,7 +239,7 @@ class CallGraph:
         if native is None:
             assert self._nx is not None
             g = self._nx if nodes is None else self._nx.subgraph(nodes)
-            return {u: list(nbrs) for u, nbrs in g._succ.items()}
+            return {u: list(nbrs) for u, nbrs in g.succ.items()}
         if nodes is None:
             return dict(native.successor_lists())
         # networkx iterates over the smaller of the node set and the adjacency

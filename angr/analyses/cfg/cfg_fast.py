@@ -47,7 +47,7 @@ from angr.knowledge_plugins.cfg import (
     MemoryData,
     MemoryDataSort,
 )
-from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
+from angr.knowledge_plugins.cfg.spilling_cfg import _IntKeys, block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.functions.recovery import NodeSpec, RecoveryFunctionManager, node_spec
 from angr.knowledge_plugins.xrefs import XRef, XRefType
@@ -120,6 +120,8 @@ if TYPE_CHECKING:
     from angr.engines.pcode.lifter import IRSB as PcodeIRSB
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
     from angr.knowledge_plugins.cfg.types import CFGNODE_K
+    from angr.rustylib.cfg_jobs import PendingJobs, TracedAddresses
+    from angr.rustylib.cfg_scan import LoaderSnapshot
 
 
 VEX_IRSB_MAX_SIZE = 400
@@ -215,7 +217,7 @@ class CFGResumeState:
         self.indirect_jumps: list[IndirectJump] = indirect_jumps if indirect_jumps is not None else []
 
 
-class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase):  # pylint: disable=abstract-method
+class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase):  # pylint: disable=abstract-method
     """
     We find functions inside the given binary, and build a control-flow graph in very fast manners: instead of
     simulating program executions, keeping track of states, and performing expensive data-flow analysis, CFGFast will
@@ -608,12 +610,14 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._seg_list = SegmentList()
 
         # loader snapshot and the linear-sweep state (Rust)
-        self._loader_snapshot = build_loader_snapshot(self.project.loader, self.project.arch, [self._binary])
+        self._loader_snapshot: LoaderSnapshot = build_loader_snapshot(
+            self.project.loader, self.project.arch, [self._binary]
+        )
         self._binary_object_idx = object_index(self.project.loader, self._binary, [self._binary])
         check_xfg = self.project.arch.name in {"X86", "AMD64"} and not (
             self.project.simos is not None and self.project.simos.name == "Linux"
         )
-        self._sweep_state = LinearSweepState(
+        self._sweep_state: LinearSweepState = LinearSweepState(
             self._loader_snapshot,
             list(self._regions.items()),
             list(self._exec_mem_regions),
@@ -680,11 +684,11 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._scanned_memory_data_addrs: list[int] = []
         self._block_scan_stats: dict[str, int] = {}
         self._ijr_stats: dict[str, int] = {}
-        self._pending_jobs = None  # type: ignore
-        self._traced_addresses = None  # type: ignore
+        self._pending_jobs: PendingJobs = None  # type: ignore
+        self._traced_addresses: TracedAddresses = None  # type: ignore
         # The known call targets of each indirect call block whose call target depends on its predecessors
         self._predecessor_dependent_calls: dict[int, set[int]] = {}
-        self._function_returns = None  # type: ignore
+        self._function_returns: ScanState = None  # type: ignore
         self._function_exits = None  # type: ignore
         self._gp_value: int | None = None
         self._ro_region_cdata_cache: list | None = None
@@ -709,8 +713,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             raise
         finally:
             # the snapshot pins the loader's backer buffers; it is analysis-time only
-            self._loader_snapshot = None
-            self._sweep_state: LinearSweepState | None = None
+            self._loader_snapshot = None  # type: ignore
+            self._sweep_state = None  # type: ignore
 
     def __getstate__(self):
         self._drain_new_memory_data_addrs()
@@ -1104,6 +1108,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         if self._scan_state is None or self._rust_lifter is None or self._sweep_state is None:
             return
         syscall = self._syscall_check_spec()
+        functions = self.kb.functions
+        assert isinstance(functions, RecoveryFunctionManager)
         graph = self.model.graph
         node_of_id = graph._keys.node_of_id
         model = self.model
@@ -1111,7 +1117,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             self,
             self._scan_state,
             graph._graph,
-            self.kb.functions.store,
+            functions.store,
             self._rust_lifter,
             self._loader_snapshot,
             self._sweep_state,
@@ -1533,7 +1539,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         self._release_scan_tables()
         self._scan_state = None
         self._pending_jobs = None  # type: ignore
-        self._function_returns = None
+        self._function_returns = None  # type: ignore
 
     # Job queue and job accounting live in the ScanState
 
@@ -1631,6 +1637,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                     continue
 
             job = scan.peek()
+            assert job is not None
             try:
                 self._pre_job_handling(job)
             except AngrDelayJobNotice:
@@ -1642,7 +1649,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             scan.pop_front(job.addr)
 
             successors = self._get_successors(job)
-            all_new_jobs = []
+            all_new_jobs: list[CFGJob] = []
             for successor in successors:
                 new_jobs = self._handle_successor(job, successor, successors)
                 if new_jobs:
@@ -3249,7 +3256,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
                 # the matchers need a cookie reference at the function's first instruction (_security_check_cookie
                 # and the win8 _security_init_cookie) or, in a function built from a normalized CFG, at the last
                 # instruction of one of its blocks (_security_init_cookie); other functions are not loaded
-                ref_ins_addrs = {xref.ins_addr for xref in xrefs}
+                ref_ins_addrs = {xref.ins_addr for xref in xrefs if xref.ins_addr is not None}
                 last_ins_ref_funcs: set[int] | None = None
                 if self.normalized:
                     last_ins_ref_funcs = self.graph.funcs_with_last_ins_at(sorted(ref_ins_addrs), VEX_IRSB_MAX_SIZE)
@@ -3690,7 +3697,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
 
         return entries
 
-    def _call_target_depends_on_predecessors(self, irsb: pyvex.IRSB) -> bool:
+    def _call_target_depends_on_predecessors(self, irsb: LiftSummary | pyvex.IRSB) -> bool:
         """
         Test if the call target of a block is derived from the value that a register has at the start of the block.
         We do not follow sp or the MIPS gp register.
@@ -3792,7 +3799,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         target: Any,
         jumpkind: str,
         current_function_addr: int,
-        irsb: pyvex.IRSB | None,
+        irsb: LiftSummary | pyvex.IRSB | None,
         addr: int,
         cfg_node: CFGNode,
         ins_addr: int | None,
@@ -4087,7 +4094,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
     def _create_job_call(
         self,
         addr: int,
-        irsb: pyvex.IRSB | None,
+        irsb: LiftSummary | pyvex.IRSB | None,
         cfg_node: CFGNode,
         stmt_idx: int,
         ins_addr: int,
@@ -4235,7 +4242,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         current_function_addr: int,
         jumpkind: str,
         all_successors: list | None,
-        irsb: pyvex.IRSB | None = None,
+        irsb: LiftSummary | pyvex.IRSB | None = None,
     ) -> tuple[bool, int]:
         """
         Determine if a branch is branching to a different function (i.e., branching to outside the current function).
@@ -5725,6 +5732,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
             return False
 
         keys = graph._keys
+        assert isinstance(keys, _IntKeys)
 
         def _detach(idx: int) -> None:
             node = keys._drop(idx)
@@ -7337,7 +7345,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, object], CFGBase): 
         regs: dict[int, int | None] = {gp_offset: 0xFFFF_FFFF, t9_offset: func_addr}
         tmps: dict[int, int | None] = {}
 
-        def ev(e: pyvex.IRExpr) -> int | None:
+        def ev(e: pyvex.expr.IRExpr) -> int | None:
             if isinstance(e, pyvex.IRExpr.Const):
                 return e.con.value
             if isinstance(e, pyvex.IRExpr.RdTmp):

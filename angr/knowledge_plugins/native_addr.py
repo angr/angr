@@ -4,11 +4,13 @@ Range checks for the addresses that the native stores of knowledge base plugins 
 
 from __future__ import annotations
 
+from typing import TypeGuard
+
 # The native stores use u64 addresses as keys
 MAX_ADDR = (1 << 64) - 1
 
 
-def is_native_addr(addr: object) -> bool:
+def is_native_addr(addr: object) -> TypeGuard[int]:
     """
     Check whether an address is an int in the u64 range of the native stores.
     """

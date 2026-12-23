@@ -1497,6 +1497,7 @@ class JumpTableResolver(IndirectJumpResolver):
                         # Try the next state
                         continue
                     jumptable_addr = None
+                    sort = None
                     jump_table, jumptable_size, entry_size = ret
                     all_targets = jump_table
                     ij_type = IndirectJumpType.Jumptable_AddressComputed

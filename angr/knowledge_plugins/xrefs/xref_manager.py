@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from angr.knowledge_plugins.native_addr import MAX_ADDR, clamp_irange, is_native_addr
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
@@ -35,6 +35,10 @@ class XRefsView:
         # a missing key gives an empty set like XrefDict did, but we do not insert it
         return self.get(key, set())
 
+    @overload
+    def get(self, key: int, default: None = None) -> set[XRef] | None: ...
+    @overload
+    def get[T](self, key: int, default: T) -> set[XRef] | T: ...
     def get(self, key: int, default=None):
         if not is_native_addr(key) or not self._manager._store.contains(self._by_dst, key):
             return default

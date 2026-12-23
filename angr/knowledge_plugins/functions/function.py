@@ -14,7 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
 from functools import wraps
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import networkx
 import pydemumble
@@ -168,6 +168,17 @@ def dirty_func(func):
             self.mark_dirty()
 
     return wrapper
+
+
+if TYPE_CHECKING:
+    _core_property = property
+else:
+
+    def _core_property(getter):
+        """
+        Create a property that uses the getter of the FunctionCore field with the same name.
+        """
+        return property(vars(FunctionCore)[getter.__name__].__get__)
 
 
 class PrototypeSource(int, Enum):
@@ -487,9 +498,7 @@ class Function(FunctionCore, Serializable):
             self.returning = self._get_initial_returning()
 
     @classmethod
-    def _bulk_create(
-        cls, function_manager: FunctionManager | None, records: Iterable[FunctionRecord]
-    ) -> list[Function]:
+    def _bulk_create(cls, function_manager: FunctionManager | None, records: Iterable[FunctionRecord]) -> list[Self]:
         """
         Create many functions at once. Each is what ``cls(function_manager, addr, ...)`` with the record's fields
         would give, with the record's graph and info. The functions are not added to the function manager.
@@ -603,7 +612,11 @@ class Function(FunctionCore, Serializable):
         self._sp_delta = v
         self.mark_dirty()
 
-    def _set_name(self, v: str) -> None:
+    @_core_property
+    def name(self) -> str: ...
+
+    @name.setter
+    def name(self, v: str) -> None:
         old = self._name
         if v == old:
             return
@@ -616,10 +629,11 @@ class Function(FunctionCore, Serializable):
         self._name = v
         self.mark_dirty()
 
-    # the getters are FunctionCore's; the setters notify the function manager
-    name = property(FunctionCore.name.__get__, _set_name)
+    @_core_property
+    def from_signature(self) -> str | None: ...
 
-    def _set_from_signature(self, v: str | None) -> None:
+    @from_signature.setter
+    def from_signature(self, v: str | None) -> None:
         if self._from_signature == v:
             return
         if self.read_only:
@@ -631,9 +645,11 @@ class Function(FunctionCore, Serializable):
             self._function_manager.set_from_signature(self.addr, v)
         self.mark_dirty()
 
-    from_signature = property(FunctionCore.from_signature.__get__, _set_from_signature)
+    @_core_property
+    def is_syscall(self) -> bool: ...
 
-    def _set_is_syscall(self, v: bool) -> None:
+    @is_syscall.setter
+    def is_syscall(self, v: bool) -> None:
         if self._is_syscall == v:
             return
         if self.read_only:
@@ -643,9 +659,11 @@ class Function(FunctionCore, Serializable):
             self._function_manager.set_function_flag(self.addr, FLAG_SYSCALL, v)
         self.mark_dirty()
 
-    is_syscall = property(FunctionCore.is_syscall.__get__, _set_is_syscall)
+    @_core_property
+    def is_simprocedure(self) -> bool: ...
 
-    def _set_is_simprocedure(self, v: bool) -> None:
+    @is_simprocedure.setter
+    def is_simprocedure(self, v: bool) -> None:
         if self._is_simprocedure == v:
             return
         if self.read_only:
@@ -655,9 +673,11 @@ class Function(FunctionCore, Serializable):
             self._function_manager.set_function_flag(self.addr, FLAG_SIMPROCEDURE, v)
         self.mark_dirty()
 
-    is_simprocedure = property(FunctionCore.is_simprocedure.__get__, _set_is_simprocedure)
+    @_core_property
+    def is_alignment(self) -> bool: ...
 
-    def _set_is_alignment(self, v: bool) -> None:
+    @is_alignment.setter
+    def is_alignment(self, v: bool) -> None:
         if self._is_alignment == v:
             return
         if self.read_only:
@@ -666,8 +686,6 @@ class Function(FunctionCore, Serializable):
         if self._function_manager is not None:
             self._function_manager.set_function_flag(self.addr, FLAG_ALIGNMENT, v)
         self.mark_dirty()
-
-    is_alignment = property(FunctionCore.is_alignment.__get__, _set_is_alignment)
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -695,7 +713,11 @@ class Function(FunctionCore, Serializable):
             self._project = self._function_manager.kb.project
         return self._project
 
-    def _set_returning(self, v: bool | None) -> None:
+    @_core_property
+    def returning(self) -> bool | None: ...
+
+    @returning.setter
+    def returning(self, v: bool | None) -> None:
         if self._returning == v:
             return
         if self.read_only:
@@ -706,8 +728,6 @@ class Function(FunctionCore, Serializable):
         if self._function_manager is not None:
             self._function_manager.set_function_returning(self.addr, self._returning)
         self.mark_dirty()
-
-    returning = property(FunctionCore.returning.__get__, _set_returning)
 
     @property
     def calling_convention(self) -> SimCC | None:
@@ -901,7 +921,11 @@ class Function(FunctionCore, Serializable):
                 self._prototypes_resolved = set()
             self._prototypes_resolved.add(key)
 
-    def _set_prototype_libname(self, libname: str | None) -> None:
+    @_core_property
+    def prototype_libname(self) -> str | None: ...
+
+    @prototype_libname.setter
+    def prototype_libname(self, libname: str | None) -> None:
         if self._prototype_libname == libname:
             return
         if self.read_only:
@@ -910,8 +934,6 @@ class Function(FunctionCore, Serializable):
         self._prototypes_resolved = None
         self._prototype_ref_warned = None
         self.mark_dirty()
-
-    prototype_libname = property(FunctionCore.prototype_libname.__get__, _set_prototype_libname)
 
     @property
     def is_prototype_guessed(self) -> bool:

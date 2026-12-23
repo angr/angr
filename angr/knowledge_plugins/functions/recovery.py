@@ -67,16 +67,29 @@ class RecoveryFunctionInfo(FunctionInfo):
         self._func = func
 
     @property
+    def _func(self) -> RecoveryFunction:
+        func = None if self._func_ref is None else self._func_ref()
+        assert isinstance(func, RecoveryFunction)
+        return func
+
+    @_func.setter
+    def _func(self, func: Function) -> None:
+        self._func_ref = weakref.ref(func)
+
+    @property
     def data(self) -> dict:  # type: ignore[override]
-        return self._func._store.info_dict(self._func.addr)
+        func = self._func
+        return func._store.info_dict(func.addr)
 
     @data.setter
     def data(self, d: dict) -> None:
-        self._func._store.info_replace(self._func.addr, dict(d))
+        func = self._func
+        func._store.info_replace(func.addr, dict(d))
 
     def __getitem__(self, key):
-        v = self._func._store.info_get(self._func.addr, key)
-        if v is None and not self._func._store.info_contains(self._func.addr, key):
+        func = self._func
+        v = func._store.info_get(func.addr, key)
+        if v is None and not func._store.info_contains(func.addr, key):
             raise KeyError(key)
         return v
 
@@ -87,20 +100,27 @@ class RecoveryFunctionInfo(FunctionInfo):
             )
         if not isinstance(key, str):
             raise TypeError("FunctionInfo only supports str keys.")
-        self._func._store.info_set(self._func.addr, key, value)
+        func = self._func
+        func._store.info_set(func.addr, key, value)
 
     def __delitem__(self, key):
-        if not self._func._store.info_del(self._func.addr, key):
+        func = self._func
+        if not func._store.info_del(func.addr, key):
             raise KeyError(key)
 
     def __contains__(self, key):
-        return isinstance(key, str) and self._func._store.info_contains(self._func.addr, key)
+        if not isinstance(key, str):
+            return False
+        func = self._func
+        return func._store.info_contains(func.addr, key)
 
     def __iter__(self):
-        return iter(self._func._store.info_keys(self._func.addr))
+        func = self._func
+        return iter(func._store.info_keys(func.addr))
 
     def __len__(self):
-        return self._func._store.info_len(self._func.addr)
+        func = self._func
+        return func._store.info_len(func.addr)
 
     def get(self, key, default=None):
         if key in self:
@@ -235,7 +255,7 @@ class RecoveryFunction(Function):
         return self._store.previous_names(self.addr)
 
     @previous_names.setter
-    def previous_names(self, v: list[str]) -> None:
+    def previous_names(self, v: Iterable[str]) -> None:
         self._store.set_previous_names(self.addr, list(v))
 
     @property
@@ -639,7 +659,7 @@ class RecoveryFunctionManager(FunctionManager[int]):
         self._store.set_factory(functools.partial(_call_store_factory, weakref.ref(self)))
         # views of the functions that Python code created or asked for
         self._views: dict[int, RecoveryFunction] = {}
-        self._function_map = RecoveryFunctionMap(self._self_proxy)  # type: ignore[assignment]
+        self._function_map: RecoveryFunctionMap = RecoveryFunctionMap(self._self_proxy)  # type: ignore[assignment]
         self._callgraph = RecoveryCallGraph(self._store)
         self._arg_registers = kb._project.arch.argument_registers
         self._init_caches()

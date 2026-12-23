@@ -136,14 +136,14 @@ class RuntimeDbTransaction:
 
     __slots__ = ("_rtdb", "_tid", "_txn", "_write")
 
-    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction, tid: int, write: bool):
+    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction[bytes], tid: int, write: bool):
         self._rtdb = rtdb
         self._txn = txn
         # The id of the thread that began the transaction
         self._tid = tid
         self._write = write
 
-    def __enter__(self) -> lmdb.Transaction:
+    def __enter__(self) -> lmdb.Transaction[bytes]:
         return self._txn.__enter__()
 
     def __exit__(self, exc_type, exc_value, traceback):

@@ -366,7 +366,7 @@ def decompile(args):
             reachable = set(func_starts)
             for addr in func_starts:
                 if addr in callgraph:
-                    reachable |= networkx.descendants(callgraph, addr)
+                    reachable |= networkx.descendants(callgraph.to_networkx(), addr)
             ccc_kwargs = {"prioritize_func_addrs": sorted(reachable), "skip_other_funcs": True}
         with _stderr_progress(err, "Recovering calling conventions", show=show_status) as progress_cb:
             proj.analyses.CompleteCallingConventions(

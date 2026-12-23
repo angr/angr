@@ -8,7 +8,8 @@ BYTES_NONE: int
 BYTES_LOADER: int
 BYTES_MANUAL: int
 
-# (func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name)
+# (func, ins_base, ins_sizes, thumb, is_syscall, no_ret, bytes_mode, manual_bytes, name, simprocedure_name,
+# uses_x87_stack)
 type NodeFieldsTuple = tuple[
     int | None, int, bytes, bool, bool, bool | None, int, bytes | None, str | None, str | None, bool | None
 ]

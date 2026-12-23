@@ -18,6 +18,7 @@ from .block_id import BlockID
 
 if TYPE_CHECKING:
     from angr.block import Block, SootBlock
+    from angr.rustylib.cfg_graph import NodeFieldsTuple
 
     from .cfg_model import CFGModel
 
@@ -120,9 +121,9 @@ class CFGNode(Serializable):
         size,
         cfg,
         simprocedure_name=None,
-        no_ret=False,
+        no_ret: bool | None = False,
         function_address=None,
-        block_id: BlockID | int | None = None,
+        block_id: BlockID | int | SootAddressDescriptor | None = None,
         irsb=None,
         soot_block=None,
         instruction_addrs=None,
@@ -147,12 +148,13 @@ class CFGNode(Serializable):
         self._no_ret = no_ret
         self._cfg_model: CFGModel | None = cfg
         self._function_address = function_address
-        self._block_id: BlockID | int | None = block_id
+        self._block_id: BlockID | int | SootAddressDescriptor | None = block_id
         self._thumb = thumb
         self._byte_string: bytes | None = byte_string
         self._uses_x87_stack = uses_x87_stack
         self._store: CfgGraph | None = None
-        self._id: int | None = None
+        # The ID of the record in `_store`. -1 for detached nodes.
+        self._id: int = -1
 
         self._name = None
         if name is not None:
@@ -162,7 +164,7 @@ class CFGNode(Serializable):
         else:
             self._name = simprocedure_name
         if isinstance(instruction_addrs, InsAddrList):
-            self._instruction_addrs = instruction_addrs
+            self._instruction_addrs: InsAddrList | None = instruction_addrs
         elif instruction_addrs is not None:
             self._instruction_addrs = InsAddrList.from_addr_list(list(instruction_addrs))
         else:
@@ -217,14 +219,14 @@ class CFGNode(Serializable):
         node._name = None
         return node
 
-    def _record_fields(self) -> tuple:
+    def _record_fields(self, addr: int) -> NodeFieldsTuple:
         """The record fields of this node, as `CfgGraph.add_node_rec` takes them after (addr, size)."""
         store = self._store
         if store is not None:
             return store.node_fields(self._id)
         ins = self._instruction_addrs
         assert ins is not None
-        mode, manual = bytes_mode_of(self._cfg_model, self._addr, self._size, self._thumb, self._byte_string)
+        mode, manual = bytes_mode_of(self._cfg_model, addr, self._size, self._thumb, self._byte_string)
         return (
             self._function_address,
             ins.base_addr,
@@ -252,12 +254,11 @@ class CFGNode(Serializable):
         store = self._store
         if store is None:
             return
-        assert self._id is not None
         func, ins_base, ins_sizes, thumb, is_syscall, no_ret, mode, manual, name, _, uses_x87_stack = store.node_fields(
             self._id
         )
         self._store = None
-        self._id = None
+        self._id = -1
         self._function_address = func
         self._instruction_addrs = InsAddrList(ins_base, ins_sizes)
         self._thumb = thumb
@@ -273,6 +274,7 @@ class CFGNode(Serializable):
         self._uses_x87_stack = uses_x87_stack
 
     def _loader_bytes(self, thumb: bool) -> bytes | None:
+        assert isinstance(self._addr, int)
         return loader_bytes(self._cfg_model, self._addr, self._size, thumb)
 
     @property
@@ -359,14 +361,14 @@ class CFGNode(Serializable):
         return self._size
 
     @property
-    def no_ret(self) -> bool:
+    def no_ret(self) -> bool | None:
         store = self._store
         if store is None:
             return self._no_ret
         return store.node_no_ret(self._id)
 
     @no_ret.setter
-    def no_ret(self, value: bool):
+    def no_ret(self, value: bool | None):
         store = self._store
         if store is None:
             if value == self._no_ret:
@@ -382,6 +384,7 @@ class CFGNode(Serializable):
     def instruction_addrs(self) -> InsAddrList:
         store = self._store
         if store is None:
+            assert self._instruction_addrs is not None
             return self._instruction_addrs
         return InsAddrList(*store.node_ins(self._id))
 
@@ -437,16 +440,20 @@ class CFGNode(Serializable):
 
     @property
     def successors(self):
+        assert self._cfg_model is not None
         return self._cfg_model.get_successors(self)
 
     @property
     def predecessors(self):
+        assert self._cfg_model is not None
         return self._cfg_model.get_predecessors(self)
 
     def successors_and_jumpkinds(self, excluding_fakeret=True):
+        assert self._cfg_model is not None
         return self._cfg_model.get_successors_and_jumpkinds(self, excluding_fakeret=excluding_fakeret)
 
     def predecessors_and_jumpkinds(self, excluding_fakeret=True):
+        assert self._cfg_model is not None
         return self._cfg_model.get_predecessors_and_jumpkinds(self, excluding_fakeret=excluding_fakeret)
 
     def get_data_references(self, kb=None):
@@ -457,6 +464,7 @@ class CFGNode(Serializable):
         :return:    Generator yielding xrefs to this CFGNode's block.
         :rtype:     iter
         """
+        assert self._cfg_model is not None
         if not self._cfg_model.ident.startswith("CFGFast"):
             raise ValueError("Memory data is currently only supported in CFGFast.")
         if not kb and self._cfg_model.project is not None:
@@ -675,6 +683,7 @@ class CFGNode(Serializable):
     def block(self) -> Block | SootBlock | None:
         if self.is_simprocedure or self.is_syscall:
             return None
+        assert self._cfg_model is not None
         project = self._cfg_model.project  # everything in angr is connected with everything...
         if project is None:
             return None
@@ -704,7 +713,7 @@ class CFGENode(CFGNode):
         size,
         cfg,
         simprocedure_name=None,
-        no_ret=False,
+        no_ret: bool | None = False,
         function_address=None,
         block_id=None,
         irsb=None,

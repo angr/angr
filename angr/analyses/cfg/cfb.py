@@ -15,7 +15,7 @@ from cle.backends.tls.elf_tls import ELFTLSObject
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.block import Block
 from angr.errors import SimEngineError, SimMemoryError
-from angr.knowledge_plugins.cfg.memory_data import MemoryData, MemoryDataDict, MemoryDataSort
+from angr.knowledge_plugins.cfg.memory_data import MemoryData, MemoryDataDict
 from angr.rustylib.cfb import (
     CLASS_BLOCK,
     CLASS_MD,
@@ -939,9 +939,6 @@ class CFBlanket(Analysis):
             return
         cfg_model = self.kb.cfgs["CFGFast"]
         memory_data = cfg_model.memory_data
-        if not isinstance(memory_data, MemoryDataDict):
-            self.add_objs([(addr, md) for addr, md in memory_data.items() if md.sort != MemoryDataSort.CodeReference])
-            return
         # MemoryData records refer to the model's records, minus code references
         self._md_dict = memory_data
         want = self._want_events

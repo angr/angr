@@ -519,7 +519,7 @@ class SuccessorsEngine(SimEngine[HeavyState, SimSuccessors]):
         Drop the references to the state and successors of the last step.
         """
         self.successors = None
-        self.__dict__.pop("state", None)
+        vars(self).pop("state", None)
 
     def process(self, state: HeavyState, **kwargs) -> SimSuccessors:  # pylint:disable=unused-argument
         """

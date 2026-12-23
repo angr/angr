@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import archinfo
@@ -69,10 +69,13 @@ if TYPE_CHECKING:
     from angr.codenode import CodeNode
     from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
     from angr.knowledge_plugins.cfg.types import K
+    from angr.rustylib.ijr import FcpService, ResolverChain
+    from angr.rustylib.vexlift import LiftSummary
     from angr.sim_state import SimState
 
     AddressType = int | SootAddressDescriptor
     MethodType = int | SootMethodDescriptor
+    BlockAddrToFuncAddr = dict[Any, Any] | FunctionsBuilder
 
 
 l = logging.getLogger(name=__name__)
@@ -240,8 +243,8 @@ class CFGBase(Analysis):
         self.indirect_jump_resolvers = []
         # the Rust resolver chain (angr.rustylib.ijr) that dispatches both lists during a CFGFast run, and the Rust
         # FCP that ConstantValueManager uses
-        self._ijr_chain = None
-        self._ijr_fcp = None
+        self._ijr_chain: ResolverChain | None = None
+        self._ijr_fcp: FcpService | None = None
         if not indirect_jump_resolvers:
             indirect_jump_resolvers = default_indirect_jump_resolvers(self._binary, self.project)
         if self._resolve_indirect_jumps and indirect_jump_resolvers:
@@ -1989,7 +1992,7 @@ class CFGBase(Analysis):
         if not jobs:
             self._functions_without_jobs[func_addr] = None
 
-    def _get_finished_functions(self) -> list[int | SootMethodDescriptor]:
+    def _get_finished_functions(self) -> Sequence[int | SootMethodDescriptor]:
         """
         Obtain all functions of which we have finished analyzing. As _jobs_to_analyze_per_function is a defaultdict(),
         if a function address shows up in it with an empty job list, we consider we have exhausted all jobs of this
@@ -2200,7 +2203,7 @@ class CFGBase(Analysis):
 
         # the Rust builder, when available, holds blockaddr_to_funcaddr, the traversed nodes and the new functions
         builder = self._functions_builder(tmp_functions)
-        blockaddr_to_funcaddr = {} if builder is None else builder
+        blockaddr_to_funcaddr: BlockAddrToFuncAddr = {} if builder is None else builder
         traversed_cfg_node_keys = set()
 
         # with a builder, the set holds node identities in place of the nodes
@@ -2304,8 +2307,8 @@ class CFGBase(Analysis):
         min_stage_2_progress = 50.0
         max_stage_2_progress = 90.0
         nodes_count = len(function_nodes)
-        if builder is not None:
-            self._make_functions_in_rust(builder, tmp_functions, function_nodes)
+        if isinstance(blockaddr_to_funcaddr, FunctionsBuilder):
+            self._make_functions_in_rust(blockaddr_to_funcaddr, tmp_functions, function_nodes)
             return
         for i, fn in enumerate(sorted(function_nodes, key=lambda n: n.addr)):
             if self._low_priority:
@@ -2880,7 +2883,7 @@ class CFGBase(Analysis):
         )
 
     def _process_irrational_function_starts(
-        self, functions, predetermined_function_addrs, blockaddr_to_funcaddr: dict[AddressType, MethodType]
+        self, functions, predetermined_function_addrs, blockaddr_to_funcaddr: BlockAddrToFuncAddr
     ):
         """
         Functions that are identified via function prologues can be starting after the actual beginning of the function.
@@ -3138,7 +3141,7 @@ class CFGBase(Analysis):
     def _addr_to_funcaddr(
         self,
         addr: int,
-        blockaddr_to_funcaddr: dict[int, int],
+        blockaddr_to_funcaddr: BlockAddrToFuncAddr,
         known_functions: FunctionManager,
     ) -> int: ...
 
@@ -3146,12 +3149,12 @@ class CFGBase(Analysis):
     def _addr_to_funcaddr(
         self,
         addr: SootAddressDescriptor,
-        blockaddr_to_funcaddr: dict[SootAddressDescriptor, SootMethodDescriptor],
+        blockaddr_to_funcaddr: BlockAddrToFuncAddr,
         known_functions: FunctionManager,
     ) -> SootMethodDescriptor: ...
 
     def _addr_to_funcaddr(
-        self, addr: AddressType, blockaddr_to_funcaddr: dict[AddressType, MethodType], known_functions: FunctionManager
+        self, addr: AddressType, blockaddr_to_funcaddr: BlockAddrToFuncAddr, known_functions: FunctionManager
     ) -> MethodType:
         """
         Convert a block address to its function address, and store the mapping in the blockaddr_to_funcaddr dict. If
@@ -3211,7 +3214,7 @@ class CFGBase(Analysis):
         src_function,
         all_edges: list[tuple[K, K, Any]],
         known_functions,
-        blockaddr_to_funcaddr: dict[int, int],
+        blockaddr_to_funcaddr: dict[Any, Any],
     ):
         """
         If source and destination belong to the same function, and the following criteria apply:
@@ -3318,7 +3321,7 @@ class CFGBase(Analysis):
         g: SpillingCFG,
         starts: list[K],
         callback: Callable,
-        blockaddr_to_funcaddr: dict[int, int],
+        blockaddr_to_funcaddr: dict[Any, Any],
         known_functions: FunctionManager,
         traversed_cfg_node_keys: set | None = None,
     ) -> None:
@@ -3922,7 +3925,7 @@ class CFGBase(Analysis):
         self,
         addr: int,
         cfg_node: CFGNode,
-        irsb: pyvex.IRSB,
+        irsb: LiftSummary | pyvex.IRSB,
         func_addr: int,
         stmt_idx: int = DEFAULT_STATEMENT,
     ) -> tuple[bool, set[int], IndirectJump | None]:

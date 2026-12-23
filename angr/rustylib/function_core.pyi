@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any, Self
 
 from .function_graph import FunctionGraph
@@ -14,10 +15,7 @@ class FunctionCore:
     addr: int
     _name: str
     _is_default_name: bool
-    is_default_name: bool
-    previous_names: list[str]
     _binary_name: str | None
-    binary_name: str | None
     _from_signature: str | None
     _prototype_libname: str | None
     _is_syscall: bool
@@ -26,20 +24,13 @@ class FunctionCore:
     _is_alignment: bool
     _returning: bool | None
     _normalized: bool
-    normalized: bool
     _ran_cca: bool
-    ran_cca: bool
     bp_on_stack: bool
     retaddr_on_stack: bool
     _dirty: bool
     meta_only: bool
     read_only: bool
     evicted: bool
-    _graph: FunctionGraph | None
-    is_plt: bool
-    is_simprocedure: bool
-    is_syscall: bool
-    is_alignment: bool
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Self: ...
     @property
@@ -50,6 +41,49 @@ class FunctionCore:
     def from_signature(self) -> str | None: ...
     @property
     def prototype_libname(self) -> str | None: ...
+    @property
+    def _graph(self) -> FunctionGraph:
+        """
+        The transition graph. Raises AngrMetaOnlyFunctionError for a meta-only function.
+        """
+    @_graph.setter
+    def _graph(self, graph: FunctionGraph) -> None: ...
+    @property
+    def previous_names(self) -> list[str]: ...
+    @previous_names.setter
+    def previous_names(self, v: Iterable[str]) -> None: ...
+    @property
+    def binary_name(self) -> str | None: ...
+    @binary_name.setter
+    def binary_name(self, v: str | None) -> None: ...
+    @property
+    def is_default_name(self) -> bool: ...
+    @is_default_name.setter
+    def is_default_name(self, v: bool) -> None: ...
+    @property
+    def is_plt(self) -> bool: ...
+    @is_plt.setter
+    def is_plt(self, v: bool) -> None: ...
+    @property
+    def is_simprocedure(self) -> bool: ...
+    @is_simprocedure.setter
+    def is_simprocedure(self, v: bool) -> None: ...
+    @property
+    def is_syscall(self) -> bool: ...
+    @is_syscall.setter
+    def is_syscall(self, v: bool) -> None: ...
+    @property
+    def is_alignment(self) -> bool: ...
+    @is_alignment.setter
+    def is_alignment(self, v: bool) -> None: ...
+    @property
+    def normalized(self) -> bool: ...
+    @normalized.setter
+    def normalized(self, v: bool) -> None: ...
+    @property
+    def ran_cca(self) -> bool: ...
+    @ran_cca.setter
+    def ran_cca(self, v: bool) -> None: ...
     @property
     def dirty(self) -> bool: ...
     def mark_dirty(self) -> None: ...

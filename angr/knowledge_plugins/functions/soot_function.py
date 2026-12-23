@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 import networkx
+from archinfo.arch_soot import SootMethodDescriptor
 
 from angr.codenode import BlockNode, CodeNode, FuncNode, HookNode
 from angr.enums import Flavors
@@ -36,6 +37,8 @@ class SootFunction(Function):
         "_startpoint",
         "addr",
     )
+
+    addr: SootMethodDescriptor  # type: ignore[reportIncompatibleVariableOverride]
 
     def __init__(self, function_manager, addr, name=None, syscall=None):
         """
@@ -695,8 +698,7 @@ class SootFunction(Function):
         func.retaddr_on_stack = self.retaddr_on_stack
         func._sp_delta = self._sp_delta
         func._calling_convention = self._calling_convention
-        func._prototypes = dict(self._prototypes)
-        func._prototype_sources = dict(self._prototype_sources)
+        func._copy_prototypes_from(self)
         func._returning = self._returning
         func._is_alignment = self.is_alignment
         func.startpoint = self.startpoint
@@ -704,7 +706,7 @@ class SootFunction(Function):
         func._block_sizes = self._block_sizes.copy()
         func._local_blocks = self._local_blocks.copy()
         func._local_block_addrs = self._local_block_addrs.copy()
-        func._info = self._info.copy(func)
+        func._info = self.info.copy(func)
         func.tags = self.tags
         func._dirty = self._dirty
 

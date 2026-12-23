@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from .cfg_graph import CfgGraph
@@ -68,7 +68,7 @@ class FunctionsBuilder:
         """
 
     def traverse(
-        self, starts: list[BlockKey], has_return: set[int], progress: Callable[[int], Any] | None = None
+        self, starts: list[BlockKey], has_return: set[Any], progress: Callable[[int], Any] | None = None
     ) -> None:
         """_graph_bfs_custom() from each start in turn; progress(i) is called before each start."""
 
@@ -132,7 +132,7 @@ class FunctionsBuilder:
         register_records() must be called before the next call.
         """
 
-    def register_records(self, index: FunctionIndex, others: list[FunctionCore]) -> None:
+    def register_records(self, index: FunctionIndex, others: Sequence[FunctionCore]) -> None:
         """
         Register the functions of the last take_records() call in ``index``, in creation order, as
         FunctionManager._function_added() does. The addresses of the records are also added to the index.

@@ -1221,6 +1221,7 @@ class CFGFastSoot(ForwardAnalysis[CFGNode, CFGNode, CFGJob, SootAddressDescripto
         if cfg_node is None:
             # exceptions occurred, or we cannot get a CFGNode for other reasons
             return []
+        assert addr is not None and function_addr is not None
 
         self._graph_add_edge(cfg_node, cfg_job.src_node, cfg_job.jumpkind, cfg_job.src_ins_addr, cfg_job.src_stmt_idx)
         self._function_add_node(cfg_node, function_addr)

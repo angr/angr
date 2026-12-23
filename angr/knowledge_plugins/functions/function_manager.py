@@ -79,10 +79,10 @@ class FunctionDictBase[K: (int, SootMethodDescriptor)]:
     (``_index``), which is shared with the owning FunctionManager.
     """
 
-    _index: AnyFunctionIndex
+    _index: AnyFunctionIndex[K]
 
     def __init__(
-        self, backref: FunctionManager[K] | None, key_types: type = int, index: AnyFunctionIndex | None = None
+        self, backref: FunctionManager[K] | None, key_types: type = int, index: AnyFunctionIndex[K] | None = None
     ):
         self._backref = (
             cast(FunctionManager[K], backref if isinstance(backref, weakref.ProxyType) else weakref.proxy(backref))
@@ -167,7 +167,7 @@ class FunctionDict(FunctionDictBase[K], collections.abc.MutableMapping[K, Functi
         backref: FunctionManager[K] | None,
         *args,
         key_types: type = int,
-        index: AnyFunctionIndex | None = None,
+        index: AnyFunctionIndex[K] | None = None,
         **kwargs,
     ):
         items: dict = {}
@@ -306,7 +306,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         key_types: type = int,
         cache_limit: int = 1000,
         db_batch_size: int = 100,
-        index: AnyFunctionIndex | None = None,
+        index: AnyFunctionIndex[K] | None = None,
         **kwargs,
     ):
         UserDict.__init__(self, **kwargs)
@@ -463,7 +463,8 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         return super().__contains__(item) or item in self._spilled_keys
 
     # UserDict.__iter__ would only see the cached functions
-    __iter__ = FunctionDictBase.__iter__
+    def __iter__(self) -> Iterator[K]:
+        return FunctionDictBase.__iter__(self)
 
     def __len__(self) -> int:
         # Total count includes both in-memory and spilled functions
@@ -954,6 +955,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         try:
             key = str(addr).encode("utf-8")
 
+            assert self._funcsdb is not None
             with self.rtdb.begin_txn(self._funcsdb) as txn:
                 value = txn.get(key)
                 if value is not None:
@@ -1176,7 +1178,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         name (and the reverse maps of current and previous names), the signature source and the key-function
         types; per object: the binary name and the PLT stubs.
         """
-        self._index: AnyFunctionIndex = make_function_index(self.function_address_types)
+        self._index: AnyFunctionIndex[K] = make_function_index(self.function_address_types)
         # tags of the functions that have tags
         self._func_tags: dict[K, tuple[str, ...]] = {}
 
@@ -1231,7 +1233,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             for old_name in func.previous_names:
                 index.add_old_name_addr(old_name, addr)
             info = func._info_data()
-            if info:
+            if info and isinstance(info, dict):
                 index.index_info(addr, info)
 
     def set_kb(self, kb: KnowledgeBase):
@@ -2278,7 +2280,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         Record every key-function flag that ``func.info`` carries in the key-function address cache.
         """
         info = func._info_data()
-        if info:
+        if info and isinstance(info, dict):
             self._index.index_info(func.addr, info)
 
     def index_key_func_info(self, addr: K, info: dict[str, Any]) -> None:

@@ -81,7 +81,9 @@ class SyscallResolver(IndirectJumpResolver):
         if type(simos) is SimWindows:
             if arch.name not in {"X86", "AMD64"}:
                 return None
-            return "windows", (opt_level, simos.fastfail.addr)
+            fastfail_addr = simos.fastfail.addr
+            assert fastfail_addr is not None
+            return "windows", (opt_level, fastfail_addr)
         if type(simos) is not SimLinux:
             return None
         ccs = SYSCALL_CC.get(arch.name)
