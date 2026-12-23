@@ -7514,7 +7514,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
     def _access_base(self, expr: CExpression, accessed: SimType | None) -> CExpression:
         """
         Cast `&v` when it is the base of an access whose width differs from the declared width of `v`. An access is
-        an index, a dereference or address arithmetic.
+        an index, a dereference or address arithmetic. `v` may be declared as an array or a struct.
         """
         if accessed is None or not (
             isinstance(expr, CUnaryOp) and expr.op == "Reference" and isinstance(expr.operand, CVariable)
@@ -7522,8 +7522,15 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return expr
         declared = self._declared_type(expr.operand)
         acc = int_width_and_signedness(unpack_typeref(accessed))
-        dec = None if declared is None else int_width_and_signedness(unpack_typeref(declared))
-        if acc is None or dec is None or acc[0] == dec[0]:
+        if acc is None or declared is None:
+            return expr
+        declared_ty = unpack_typeref(declared)
+        if isinstance(declared_ty, (SimTypeArray, SimStruct)):
+            width = declared_ty.size
+        else:
+            dec = int_width_and_signedness(declared_ty)
+            width = acc[0] if dec is None else dec[0]
+        if acc[0] == width:
             return expr
         arch = expr.codegen.project.arch
         base = CTypeCast(

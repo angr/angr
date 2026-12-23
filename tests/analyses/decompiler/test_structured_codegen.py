@@ -683,6 +683,24 @@ class TestConvertRendering(unittest.TestCase):
         finally:
             del cfunc.unified_local_vars[var]
 
+    def test_address_arithmetic_on_a_variable_that_is_declared_as_an_array(self):
+        arch = self.codegen.project.arch
+        cfunc = self.codegen.cfunc
+        uint_ty, char_ty = SimTypeInt(signed=False).with_arch(arch), SimTypeChar(signed=False).with_arch(arch)
+        struct_ty = SimStruct({"a": uint_ty, "b": uint_ty}, name="pair").with_arch(arch)
+        for declared in (SimTypeArray(uint_ty, 40).with_arch(arch), struct_ty):
+            var = SimStackVariable(-0xA8, declared.size // 8, name="buf")
+            occurrence = CVariable(var, unified_variable=var, variable_type=char_ty, codegen=self.codegen)
+            cfunc.unified_local_vars[var] = [(occurrence, declared)]
+            try:
+                offset = CConstant(68, uint_ty, codegen=self.codegen)
+                ref = CUnaryOp("Reference", occurrence, codegen=self.codegen)
+                add = CBinaryOp("Add", ref, offset, codegen=self.codegen)
+                # `&buf + 68` steps by the size of the array or the struct
+                assert MakeTypecastsImplicit().handle(add).c_repr() == "(unsigned char *)&buf + 0x44"
+            finally:
+                del cfunc.unified_local_vars[var]
+
     def test_sign_fixing_cast_on_an_address_term_stays(self):
         # `g` is an unsigned char in `p - (char)g`, so the offset is sign-extended
         arch = self.codegen.project.arch
