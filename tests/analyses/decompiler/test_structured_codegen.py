@@ -30,6 +30,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CUnaryOp,
     CVariable,
     CVariableField,
+    MakeTypecastsImplicit,
     c_return_type,
     int_operand_signedness,
     qualifies_for_simple_cast,
@@ -99,6 +100,26 @@ class TestConvertRendering(unittest.TestCase):
     def test_truncation_to_representable_width_is_a_cast(self):
         assert self._render(32, 8) == "(char)4660"
         assert self._render(32, 16) == "(unsigned short)4660"
+
+    def test_widening_before_multiplication_by_a_literal(self):
+        # The product of an unsigned int and the literal 2 can need 33 bits. Giving the constant a 64-bit
+        # type in the expression tree does not make the printed literal a 64-bit operand.
+        assert isinstance(self.codegen, CStructuredCodeGenerator)
+        arch = self.codegen.project.arch
+        narrow = SimTypeInt(signed=False).with_arch(arch)
+        wide = SimTypeLongLong(signed=False).with_arch(arch)
+        value = _RenderedExpression("value", narrow, codegen=self.codegen)
+        extended = CTypeCast(narrow, wide, value, codegen=self.codegen)
+        two = CConstant(2, wide, codegen=self.codegen)
+
+        def product(left, right):
+            expr = CBinaryOp("Mul", left, right, codegen=self.codegen)
+            return MakeTypecastsImplicit().handle(expr).c_repr()
+
+        assert product(extended, two) == "(unsigned long long)value * 2"
+        assert product(two, extended) == "2 * (unsigned long long)value"
+        assert product(value, CConstant(2, narrow, codegen=self.codegen)) == "value * 2"
+        assert product(extended, _RenderedExpression("scale", wide, codegen=self.codegen)) == "value * scale"
 
     def test_widening_is_always_a_cast(self):
         # Rounding up only loses information when truncating, so widening keeps casting even to a
