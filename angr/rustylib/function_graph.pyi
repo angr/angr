@@ -164,7 +164,12 @@ class FunctionGraph:
     def call_site(self, addr: int) -> tuple[int | None, int | None] | None: ...
     def call_sites(self) -> list[tuple[int, int | None, int | None]]: ...
     def call_site_addrs(self) -> list[int]: ...
-    def normalize(self, is_arm: bool, branch_ins_addr: Callable[[int, int], int | None]) -> None:
+    def normalize(
+        self,
+        is_arm: bool,
+        branch_ins_addr: Callable[[int, int], int | None],
+        is_delay_slot: Callable[[int, int, int], bool] | None = None,
+    ) -> None:
         """Split overlapping blocks that share an end address (Function.normalize)."""
 
     def to_bytes(self) -> bytes: ...

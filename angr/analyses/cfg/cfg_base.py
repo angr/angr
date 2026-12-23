@@ -1439,26 +1439,37 @@ class CFGBase(Analysis):
                 # 0x21514B690C (the source of this jump is at 0x21514B3A67)
                 # A delay slot can also be a jump target. We do not break a node between a branch and its delay slot. For
                 # example, the node at 0x400970 in mips/longinit ends with a `jr $t9` at 0x40097c, and its delay slot at
-                # 0x400980 is the first instruction of the next PLT stub.
+                # 0x400980 is the first instruction of the next PLT stub. These nodes can still overlap each other.
+                delay_slot_nodes = [
+                    n
+                    for n in other_nodes
+                    if n.instruction_addrs
+                    and n.instruction_addrs[-1] == smallest_node.addr
+                    and self._ends_with_delay_slot(n.addr, n.size)
+                ]
                 if smallest_node.instruction_addrs:
                     other_nodes = [
                         n
                         for n in other_nodes
                         if n.instruction_addrs
                         and n.instruction_addrs[-1] in smallest_node.instruction_addrs
-                        and not (
-                            n.instruction_addrs[-1] == smallest_node.addr and self._ends_with_delay_slot(n.addr, n.size)
-                        )
+                        and n not in delay_slot_nodes
                     ]
                 if not other_nodes:
-                    del end_addr_to_nodes[key_to_find]
+                    if len(delay_slot_nodes) > 1:
+                        end_addr_to_nodes[key_to_find] = delay_slot_nodes
+                    else:
+                        del end_addr_to_nodes[key_to_find]
                     continue
 
                 self._normalize_core(
                     graph, callstack_key, smallest_node, other_nodes, smallest_nodes, end_addr_to_nodes
                 )
 
-                del end_addr_to_nodes[key_to_find]
+                if len(delay_slot_nodes) > 1:
+                    end_addr_to_nodes[key_to_find] = delay_slot_nodes
+                else:
+                    del end_addr_to_nodes[key_to_find]
                 # make sure the smallest node is stored in end_addresses
                 smallest_nodes[key_to_find] = smallest_node
 

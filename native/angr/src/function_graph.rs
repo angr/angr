@@ -1102,10 +1102,14 @@ impl FunctionGraph {
 
     /// Port of `Function.normalize`: split overlapping blocks that share an end address.
     /// `branch_ins_addr(addr, size)` lifts a block and returns the address of its branch instruction.
+    /// `is_delay_slot(addr, size, ins_addr)` tests if the instruction at `ins_addr` is the delay slot of the branch
+    /// that ends a block. It is None when the architecture does not have delay slots.
+    #[pyo3(signature = (is_arm, branch_ins_addr, is_delay_slot=None))]
     pub fn normalize(
         slf: &Bound<'_, Self>,
         is_arm: bool,
         branch_ins_addr: &Bound<'_, PyAny>,
+        is_delay_slot: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let mut g = slf.try_borrow_mut()?;
         let real = |a: u64| if is_arm { a & !1 } else { a };
@@ -1124,7 +1128,27 @@ impl FunctionGraph {
             let mut all_nodes = group.clone();
             all_nodes.sort_by_key(|&i| g.nodes[i as usize].size);
             let smallest = all_nodes[0];
-            let others: Vec<u32> = all_nodes[1..].to_vec();
+            let mut others: Vec<u32> = all_nodes[1..].to_vec();
+            // We do not split a block between a branch and its delay slot
+            let mut kept = Vec::new();
+            if let Some(is_delay_slot) = is_delay_slot {
+                let split_addr = g.nodes[smallest as usize].addr;
+                let blocks: Vec<(u32, u64, u32)> = others
+                    .iter()
+                    .map(|&n| (n, g.nodes[n as usize].addr, g.nodes[n as usize].size))
+                    .collect();
+                // We must release the borrow before the callback runs Python code
+                drop(g);
+                others.clear();
+                for (n, addr, size) in blocks {
+                    if is_delay_slot.call1((addr, size, split_addr))?.extract()? {
+                        kept.push(n);
+                    } else {
+                        others.push(n);
+                    }
+                }
+                g = slf.try_borrow_mut()?;
+            }
             let is_outside_node = !g.nodes[smallest as usize].in_graph;
 
             for &n in &others {
@@ -1228,7 +1252,15 @@ impl FunctionGraph {
                 let flags = std::mem::take(&mut g.nodes[n as usize].flags);
                 g.nodes[smallest as usize].flags |= flags;
             }
-            end_addresses.insert(end_addr, vec![smallest]);
+            // The blocks that we keep can overlap each other
+            end_addresses.insert(
+                end_addr,
+                if kept.is_empty() {
+                    vec![smallest]
+                } else {
+                    kept
+                },
+            );
         }
 
         if let Some(sp) = g.startpoint {
@@ -1301,6 +1333,65 @@ pub fn function_graph(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_keeps_a_branch_and_its_delay_slot_together() {
+        // The block at 0 ends with a branch at 4 to 0x20 and its delay slot at 8. The block at 8 is a jump target.
+        let mut g = FunctionGraph::new(0);
+        let mut nodes = Vec::new();
+        for (addr, size) in [(0, 0xc), (4, 8), (8, 4), (0xc, 4), (0x20, 4)] {
+            nodes.push(
+                g.register_node(true, NodeKind::Block, addr, size, false, 0)
+                    .0,
+            );
+        }
+        let [whole, branch, slot, next, target] = nodes[..] else {
+            unreachable!()
+        };
+        for (src, dst, ins_addr) in [
+            (whole, next, 4),
+            (whole, target, 4),
+            (branch, next, 4),
+            (branch, target, 4),
+            (slot, next, 8),
+        ] {
+            g.add_edge(
+                src,
+                dst,
+                EdgeKind::Transition,
+                PRESENT_TYPE | PRESENT_INS_ADDR,
+                false,
+                Some(ins_addr),
+                None,
+                false,
+            )
+            .unwrap();
+        }
+        Python::initialize();
+        Python::attach(|py| {
+            let branch_ins_addr = py.eval(c"lambda addr, size: addr", None, None).unwrap();
+            let is_delay_slot = py
+                .eval(
+                    c"lambda addr, size, ins_addr: addr <= 4 < addr + size and ins_addr == 8",
+                    None,
+                    None,
+                )
+                .unwrap();
+            let obj = Bound::new(py, g).unwrap();
+            FunctionGraph::normalize(&obj, false, &branch_ins_addr, Some(&is_delay_slot)).unwrap();
+            let g = obj.borrow();
+            assert_eq!(g.block_sizes[&0], 4);
+            assert_eq!(g.block_sizes[&4], 8);
+            assert_eq!(g.block_sizes[&8], 4);
+            for (src, dst) in [(0, 4), (4, 0xc), (4, 0x20), (8, 0xc)] {
+                assert!(
+                    g.edges
+                        .contains_key(&(g.addr_to_block[&src], g.addr_to_block[&dst]))
+                );
+            }
+            assert!(!g.edges.contains_key(&(branch, slot)));
+        });
+    }
 
     #[test]
     fn round_trip_keeps_nodes_edges_and_maps() {
