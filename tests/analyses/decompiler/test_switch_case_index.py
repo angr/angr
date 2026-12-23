@@ -8,6 +8,7 @@ import os
 import re
 import unittest
 
+from angr.analyses.decompiler import Decompiler
 from angr.analyses.decompiler.decompilation_options import get_structurer_option
 from tests.common import bin_location, load_project_with_scoped_cfg
 
@@ -31,7 +32,7 @@ class TestSwitchCaseIndexBinaries(unittest.TestCase):
         table.addr += drop * table.entry_size
         table.size -= drop * table.entry_size
         table.entries = table.entries[drop:]
-        dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg, fail_fast=True, **kwargs)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[func_addr], cfg=cfg, **kwargs)
         assert dec.codegen is not None and dec.codegen.text is not None
         return dec, dec.codegen.text
 

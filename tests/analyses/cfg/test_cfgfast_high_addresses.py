@@ -23,7 +23,11 @@ def _cfg(name: str, **main_opts) -> CFGFast:
 
 def _main_object_nodes(cfg: CFGFast) -> set[tuple[int, int]]:
     obj = cfg.project.loader.main_object
-    return {(n.addr - obj.mapped_base, n.size) for n in cfg.model.nodes() if obj.min_addr <= n.addr <= obj.max_addr}
+    return {
+        (n.addr - obj.mapped_base, n.size)
+        for n in cfg.model.nodes()
+        if isinstance(n.addr, int) and obj.min_addr <= n.addr <= obj.max_addr
+    }
 
 
 def _segment_sorts(cfg: CFGFast) -> set[str | None]:
@@ -48,11 +52,12 @@ class TestCFGFastHighAddresses(unittest.TestCase):
             (str(rel(src)), str(rel(dst)), data["jumpkind"]) for src, dst, data in cfg.model.graph.edges(data=True)
         )
         functions = sorted(addr - base for addr in cfg.kb.functions if obj.min_addr <= addr <= obj.max_addr)
-        jump_tables = sorted(
-            (addr - base, table.jumptable_addr - base, tuple(entry - base for entry in table.jumptable_entries))
-            for addr, table in cfg.model.jump_tables.items()
-        )
-        return nodes, edges, functions, jump_tables
+        jump_tables = []
+        for addr, table in cfg.model.jump_tables.items():
+            assert table.jumptable_addr is not None and table.jumptable_entries is not None
+            entries = tuple(entry - base for entry in table.jumptable_entries)
+            jump_tables.append((addr - base, table.jumptable_addr - base, entries))
+        return nodes, edges, functions, sorted(jump_tables)
 
     def test_blob_below_and_above_2_63(self):
         low = self._blob_digest(0x400000)

@@ -42,15 +42,15 @@ class TestFunctionRecordEncode(unittest.TestCase):
         # info values that need JSON escapes, and a value that is not plain
         func = proj.kb.functions["main"]
 
-        def record() -> bytes | None:
+        def encode() -> bytes | None:
             return encode_function_record(
                 func.addr, func.name, False, False, True, func.binary_name, True, dict(func.info), func._graph
             )
 
         func.info = {"is_alloca_probe": True, "count": -5, "note": 'a "quoted" \\ \u00e9\n'}
-        assert record() == func.serialize()
+        assert encode() == func.serialize()
         func.info["list"] = [1]
-        assert record() is None
+        assert encode() is None
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import struct
 import unittest
 
 import angr
+from angr.knowledge_plugins.cfg import CFGNode
 
 BLOB_BASE = 0x400000
 
@@ -43,6 +44,11 @@ EXPECTED_EDGES = [
 EXPECTED_FUNCS = [(0, [0]), (8, [8]), (16, [16]), (27, [27]), (32, [32, 37]), (48, [48]), (56, [56])]
 
 
+def _offset(node: CFGNode) -> int:
+    assert isinstance(node.addr, int)
+    return node.addr - BLOB_BASE
+
+
 class TestOverlappingBlocks(unittest.TestCase):
     def test_alignment_nops_complete_scan(self):
         proj = angr.Project(
@@ -52,12 +58,10 @@ class TestOverlappingBlocks(unittest.TestCase):
         )
         cfg = proj.analyses.CFGFast(normalize=False, force_complete_scan=True)
         nodes = sorted(
-            (n.addr - BLOB_BASE, n.size, None if n.function_address is None else n.function_address - BLOB_BASE)
+            (_offset(n), n.size, None if n.function_address is None else n.function_address - BLOB_BASE)
             for n in cfg.graph.nodes()
         )
-        edges = sorted(
-            (s.addr - BLOB_BASE, d.addr - BLOB_BASE, data["jumpkind"]) for s, d, data in cfg.graph.edges(data=True)
-        )
+        edges = sorted((_offset(s), _offset(d), data["jumpkind"]) for s, d, data in cfg.graph.edges(data=True))
         funcs = sorted(
             (f.addr - BLOB_BASE, sorted(b - BLOB_BASE for b in f.block_addrs)) for f in proj.kb.functions.values()
         )

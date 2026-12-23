@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import unittest
+from typing import Any
 
 from sortedcontainers import SortedDict
 
@@ -26,8 +27,8 @@ _HASH_SNIPPET = (
 class _ListOrderedXRefManager(XRefManager):
     """Returns xrefs in a fixed order so the test does not depend on set iteration order."""
 
-    def get_xrefs_by_dst(self, dst):
-        return sorted(super().get_xrefs_by_dst(dst), key=lambda r: -r.ins_addr)
+    def get_xrefs_by_dst(self, dst) -> Any:
+        return sorted(super().get_xrefs_by_dst(dst), key=lambda r: r.ins_addr or 0, reverse=True)
 
 
 class TestXRefs(unittest.TestCase):
@@ -65,7 +66,8 @@ class TestXRefManager(unittest.TestCase):
     def _manager() -> tuple[XRefManager, CFGModel]:
         model = CFGModel("CFGFast")
         model.memory_data[0x100] = MemoryData(0x100, 8, MemoryDataSort.CodeReference)
-        xrefs = XRefManager(None)
+        no_kb: Any = None
+        xrefs = XRefManager(no_kb)
         xrefs.bind_cfg_model(model)
         for ins_addr, dst in ((0x10, 0x100), (0x14, 0x100), (0x14, 0x200), (0x20, 0x300), (0x30, 0x400)):
             xrefs.add_xref(XRef(ins_addr=ins_addr, block_addr=0x10, stmt_idx=2, dst=dst, xref_type=XRefType.Offset))
@@ -73,7 +75,7 @@ class TestXRefManager(unittest.TestCase):
 
     def test_views_are_read_only(self):
         xrefs, model = self._manager()
-        by_dst = xrefs.xrefs_by_dst
+        by_dst: Any = xrefs.xrefs_by_dst
         assert len(by_dst) == 4 and list(by_dst) == [0x100, 0x200, 0x300, 0x400] and 0x100 in by_dst
         assert {x.ins_addr for x in by_dst[0x100]} == {0x10, 0x14}
         assert all(x.memory_data is model.memory_data[0x100] for x in by_dst[0x100])

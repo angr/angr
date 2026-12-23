@@ -3700,6 +3700,7 @@ class TestJumpTableResolverConstantsFarFromJump(unittest.TestCase):
 
         jump = cfg.indirect_jumps[0x409605]
         assert jump.jumptable_addr == 0x4071CC
+        assert jump.jumptable_entries is not None
         assert len(jump.jumptable_entries) == 136
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 

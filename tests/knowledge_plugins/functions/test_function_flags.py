@@ -28,10 +28,11 @@ class TestFunctionFlags(unittest.TestCase):
     def _project(self) -> angr.Project:
         proj = angr.Project(self.bin_path, auto_load_libs=False)
         fm = proj.kb.functions
-        fm.function(addr=ALIGNMENT, create=True).is_alignment = True
-        fm.function(addr=SYSCALL, create=True).is_syscall = True
-        fm.function(addr=SIMPROCEDURE, create=True).is_simprocedure = True
-        fm.function(addr=PLAIN, create=True)
+        for addr in (ALIGNMENT, SYSCALL, SIMPROCEDURE, PLAIN):
+            fm.function(addr=addr, create=True)
+        fm.get_by_addr(ALIGNMENT).is_alignment = True
+        fm.get_by_addr(SYSCALL).is_syscall = True
+        fm.get_by_addr(SIMPROCEDURE).is_simprocedure = True
         return proj
 
     def _assert_no_loads(self, fm: FunctionManager):
@@ -95,8 +96,9 @@ class TestFunctionFlags(unittest.TestCase):
         assert fm.is_alignment_cached(main)
         assert fm[authenticate].is_alignment
         # the stored function is what angr serializes for the function with the flag set
+        assert function_map._funcsdb is not None
         with function_map.rtdb.begin_txn(function_map._funcsdb) as txn:
-            stored = bytes(txn.get(str(main).encode("utf-8")))
+            stored = txn.get(str(main).encode("utf-8"))
         assert stored == expected.SerializeToString()
         func = fm[main]
         assert func.is_alignment

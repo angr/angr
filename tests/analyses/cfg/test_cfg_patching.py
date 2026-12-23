@@ -115,6 +115,7 @@ class TestCfgReclassification(unittest.TestCase):
         proj = angr.Project(FAUXWARE_PATH, auto_load_libs=False)
         model = proj.kb.cfgs.new_model("initial")
         md = MemoryData(0x40069D, 22, MemoryDataSort.String)
+        assert md.size is not None
         model.memory_data[md.addr] = md.copy()
         cfg = proj.analyses[CFGFast].prep()(model=model)
         assert cfg.model.memory_data[md.addr] == md
@@ -141,6 +142,7 @@ class TestCfgReclassification(unittest.TestCase):
 
         # Define the data region and run analysis for function reconstruction
         md = MemoryData(0x40069D, 22, MemoryDataSort.String)
+        assert md.size is not None
         cfg.model.memory_data[md.addr] = md.copy()
         cfg.model.clear_region_for_reflow(func.addr)
         cfg = proj.analyses[CFGFast].prep()(

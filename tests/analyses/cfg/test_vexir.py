@@ -18,6 +18,7 @@ from pyvex.enums import get_int_from_enum
 from pyvex.lifting.libvex import _libvex_lock
 
 import angr
+from angr.engines.vex.lifter import VEXLifter
 from angr.rustylib.vexlift import VexLifter, register_readonly_region
 from tests.common import bin_location
 
@@ -113,6 +114,7 @@ def _lifter(proj: angr.Project) -> VexLifter:
     proj.loader.gen_ro_memview()
     memory = proj.loader.memory_ro_view
     assert memory is not None
+    assert proj.arch.vex_arch is not None and proj.arch.vex_archinfo is not None
     return VexLifter(
         proj.arch.vex_arch,
         proj.arch.vex_archinfo,
@@ -153,12 +155,15 @@ class TestVexIr(unittest.TestCase):
         proj = angr.Project(os.path.join(test_location, name), auto_load_libs=False)
         lifter = _lifter(proj)
         engine = proj.factory.default_engine
+        assert isinstance(engine, VEXLifter)
         addrs = _block_addrs(proj)
         for addr in addrs:
             size = proj.factory.block(addr).size
+            assert size is not None
             for max_size, cross in ((size, False), (None, True)):
                 engine.clear_cache()
                 ref = proj.factory.block(addr, size=max_size, cross_insn_opt=cross).vex
+                assert isinstance(ref, pyvex.IRSB)
                 ir = lifter.lift_ir(addr, max_size or 400, 1, cross, False, proj._sim_procedures, None)
                 assert ir is not None, hex(addr)
                 stmts, nxt, tyenv = ir.to_tuple()
@@ -198,7 +203,9 @@ class TestVexIr(unittest.TestCase):
         # A hook in the middle of a block cuts the statement lift there, as `VEXLifter._first_stoppoint` does
         proj = angr.Project(os.path.join(test_location, "x86_64/fauxware"), auto_load_libs=False)
         lifter = _lifter(proj)
-        main = proj.loader.find_symbol("main").rebased_addr
+        main_symbol = proj.loader.find_symbol("main")
+        assert main_symbol is not None
+        main = main_symbol.rebased_addr
         full = proj.factory.block(main).vex
         cut_at = full.instruction_addresses[2]
         ir = lifter.lift_ir(main, 400, 1, False, False, proj._sim_procedures, {cut_at})
@@ -228,7 +235,9 @@ class TestVexIr(unittest.TestCase):
         assert results[0] == results[1] == (None, "partial_nodecode")
 
     def test_load_with_a_huge_size(self):
-        lifter = VexLifter("VexArchAMD64", ArchAMD64().vex_archinfo, False, [(0x1000, b"\x90" * 16)], _libvex_lock)
+        vex_archinfo = ArchAMD64().vex_archinfo
+        assert vex_archinfo is not None
+        lifter = VexLifter("VexArchAMD64", vex_archinfo, False, [(0x1000, b"\x90" * 16)], _libvex_lock)
         assert lifter.load(0x1001, 3) == b"\x90" * 3
         assert lifter.load(0x1001, 16) is None
         assert lifter.load(0x1001, 2**64 - 1) is None

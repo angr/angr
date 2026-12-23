@@ -6,6 +6,7 @@ __package__ = __package__ or "tests.knowledge_plugins"  # pylint:disable=redefin
 import copy
 import pickle
 import unittest
+from typing import Any
 
 from angr.knowledge_plugins.cfg.memory_data import MemoryData, MemoryDataSort
 from angr.knowledge_plugins.xrefs import XRefType
@@ -25,8 +26,9 @@ class TestRustXRef(unittest.TestCase):
         for name in ("ins_addr", "block_addr", "stmt_idx", "insn_op_idx", "dst", "type", "memory_data"):
             with self.assertRaises(AttributeError):
                 setattr(x, name, 1)
+        register: Any = "rsp"
         with self.assertRaises(TypeError):
-            XRef(dst="rsp")
+            XRef(dst=register)
 
     def test_pickle_and_deepcopy(self):
         md = MemoryData(0x100, 4, MemoryDataSort.Integer)

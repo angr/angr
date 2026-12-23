@@ -222,7 +222,7 @@ def complete_calling_conventions_for(proj: Project, func_addrs: Iterable[int], *
     :param func_addrs: Addresses of the functions being decompiled.
     :param kwargs:     Extra keyword arguments for CompleteCallingConventions.
     """
-    callgraph = proj.kb.functions.callgraph
+    callgraph = proj.kb.functions.callgraph.to_networkx()
     reachable = set(func_addrs)
     for addr in list(reachable):
         if addr in callgraph:
@@ -311,7 +311,7 @@ def load_project_with_scoped_cfg(
                 force_smart_scan=False,
             )
             callees: set[int] = set()
-            callgraph = tmp_kb.functions.callgraph
+            callgraph = tmp_kb.functions.callgraph.to_networkx()
             for root in roots:
                 if root in callgraph:
                     callees |= networkx.descendants(callgraph, root)

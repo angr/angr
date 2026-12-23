@@ -5,6 +5,8 @@ import os
 import unittest
 from unittest import mock
 
+import pyvex
+
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
 from tests.common import bin_location, load_project_with_scoped_cfg
@@ -32,6 +34,7 @@ class TestMipsGpPrologue(unittest.TestCase):
                 if func.is_simprocedure or func.is_plt:
                     continue
                 irsb = proj.factory.block(func.addr, opt_level=1, cross_insn_opt=False).vex
+                assert isinstance(irsb, pyvex.IRSB)
                 fast = cfg._mips_determine_function_gp(func.addr, irsb, func.addr)
                 with mock.patch.object(CFGFast, "_mips_gp_from_statements", return_value=(False, None)):
                     symbolic = cfg._mips_determine_function_gp(func.addr, irsb, func.addr)

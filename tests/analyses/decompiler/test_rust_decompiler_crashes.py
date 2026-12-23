@@ -19,7 +19,7 @@ RUST_BINARIES_BASE = os.path.join(bin_location, "tests", "x86_64", "rust")
 def _decompile_rust(binary: str, func_addr: int, depth: int, rustc_version: str = "1.92.0"):
     proj = angr.Project(os.path.join(RUST_BINARIES_BASE, binary), auto_load_libs=False)
     recover_call_tree_cfg(proj, [func_addr], depth=depth)
-    callees = networkx.descendants(proj.kb.functions.callgraph, func_addr)
+    callees = networkx.descendants(proj.kb.functions.callgraph.to_networkx(), func_addr)
     proj.analyses.CompleteCallingConventions(prioritize_func_addrs={func_addr} | callees, skip_other_funcs=True)
     proj.rustc_version = rustc_version
     proj.analyses.RustSymbolRecovery()

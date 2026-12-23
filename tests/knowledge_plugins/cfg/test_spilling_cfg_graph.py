@@ -14,7 +14,7 @@ from pathlib import Path
 import angr
 from angr.knowledge_plugins.cfg.cfg_model import CFGModel
 from angr.knowledge_plugins.cfg.cfg_node import CFGNode
-from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG
+from angr.knowledge_plugins.cfg.spilling_cfg import SpillingCFG, _IntKeys
 from tests.common import bin_location, minimal_project
 from tests.perf import perf_cfg_reflow
 
@@ -88,16 +88,20 @@ class TestSegmentPaging(unittest.TestCase):
 
         # a mutation through a view survives the eviction of its segment
         node = model.get_any_node(proj.entry)
+        assert node is not None
         node.function_address = 0x1234
         graph._graph.evict_all()
         assert graph.segment_stats()["resident_segments"] == 0
         assert node.function_address == 0x1234
+        assert isinstance(graph._keys, _IntKeys)
         graph._keys.detach_all()
-        assert model.get_any_node(proj.entry).function_address == 0x1234
+        node = model.get_any_node(proj.entry)
+        assert node is not None and node.function_address == 0x1234
 
         # the store tells whether every record has a function address without loading a segment
         assert graph._graph.node_functions_complete()
         node = model.get_any_node(proj.entry)
+        assert node is not None
         loads = graph.segment_stats()["loads"]
         node.function_address = None
         assert not graph._graph.node_functions_complete()

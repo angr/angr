@@ -28,9 +28,11 @@ class TestFunctionManagerChanges(unittest.TestCase):
                     fm.function(addr=addr, create=True)
                 del fm[0x400580]
                 del fm[0x400640]
-                added, removed, c2 = fm.changes_since(c)
+                changes = fm.changes_since(c)
+                assert changes is not None
+                added, removed, c2 = changes
                 assert (added, removed) == ([0x400600, 0x400680, 0x4006C0], [0x400580])
-                assert fm.changes_since(c2)[:2] == ([], [])
+                assert fm.changes_since(c2) == ([], [], c2)
                 assert fm.copy().changes_since(c2) is None
                 fm.clear()
                 assert fm.changes_since(c2) is None

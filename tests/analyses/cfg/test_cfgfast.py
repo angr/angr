@@ -1947,7 +1947,7 @@ class TestCfgfast(unittest.TestCase):
         proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast()
         node = cfg.model.get_any_node(proj.entry)
-        assert node is not None
+        assert node is not None and isinstance(node.addr, int)
         present = (node.addr, node.size)
         removed = (node.addr + 1, node.size)
         n_nodes = len(cfg.graph)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import unittest
+from typing import Any
 
 import networkx
 
@@ -12,7 +13,7 @@ from angr.knowledge_plugins.functions.callgraph import CallGraph
 TYPES = ["call", "fakeret", "transition", "exception"]
 
 
-def _adjacency(g: networkx.MultiDiGraph):
+def _adjacency(g: Any):
     return (
         list(g._node.items()),
         [(u, [(v, list(keyed.items())) for v, keyed in nbrs.items()]) for u, nbrs in g._succ.items()],
@@ -108,11 +109,12 @@ class TestCallGraph(unittest.TestCase):
 
         # networkx algorithms take the callgraph
         root = next(iter(ref))
-        assert networkx.descendants(cg, root) == networkx.descendants(ref, root)
+        graph: Any = cg
+        assert networkx.descendants(graph, root) == networkx.descendants(ref, root)
         assert networkx.single_source_shortest_path_length(
-            cg, root, cutoff=2
+            graph, root, cutoff=2
         ) == networkx.single_source_shortest_path_length(ref, root, cutoff=2)
-        assert list(networkx.strongly_connected_components(cg)) == list(networkx.strongly_connected_components(ref))
+        assert list(networkx.strongly_connected_components(graph)) == list(networkx.strongly_connected_components(ref))
         assert list(networkx.DiGraph(cg).edges) == list(networkx.DiGraph(ref).edges)
         assert list(cg.subgraph(list(ref)[:5]).edges) == list(ref.subgraph(list(ref)[:5]).edges)
         assert dict(cg.pred[root]) == dict(ref.pred[root])
@@ -167,12 +169,13 @@ class TestCallGraph(unittest.TestCase):
         assert list(cg.edges(keys=True, data=True)) == [(1, 2, 1, {"type": "fakeret"})]
 
         # a graph that Rust cannot hold is used as it is
-        g: networkx.MultiDiGraph = networkx.MultiDiGraph()
+        g: Any = networkx.MultiDiGraph()
         g.add_edge("a", "b")
         cg = CallGraph(g)
         assert not cg.is_native
         assert cg.to_networkx() is g
-        assert "a" in cg and list(cg.successors("a")) == ["b"]
+        name: Any = "a"
+        assert name in cg and list(cg.successors(name)) == ["b"]
 
 
 if __name__ == "__main__":

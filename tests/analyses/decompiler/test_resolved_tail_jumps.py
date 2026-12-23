@@ -8,6 +8,7 @@ import os
 import re
 import unittest
 
+from angr.analyses.decompiler import Decompiler
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests", "mips")
@@ -29,14 +30,14 @@ class TestResolvedTailJumps(unittest.TestCase):
         )
 
         # the GOT pointer is loaded in an earlier block; the arguments come from the callee's prototype
-        dec = proj.analyses.Decompiler(cfg.functions[0x405C34], cfg=cfg, fail_fast=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x405C34], cfg=cfg)
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "goto LABEL_0x405b20;" not in text
         assert "return sub_405b20(a0, a1, a2);" in text
 
         # the GOT pointer is loaded in the jump block; the callee does not return
-        dec = proj.analyses.Decompiler(cfg.functions[0x4059E0], cfg=cfg, fail_fast=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4059E0], cfg=cfg)
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "goto LABEL_0x42c4b0;" not in text
@@ -50,7 +51,7 @@ class TestResolvedTailJumps(unittest.TestCase):
             window=0x400,
             expand_call_tree=False,
         )
-        dec = proj.analyses.Decompiler(cfg.functions[0x4C4C14], cfg=cfg, fail_fast=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4C4C14], cfg=cfg)
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "return sub_4c2c00(" in text
@@ -66,7 +67,7 @@ class TestResolvedTailJumps(unittest.TestCase):
             window=0x600,
             expand_call_tree=False,
         )
-        dec = proj.analyses.Decompiler(cfg.functions[0x4B16CC], cfg=cfg, fail_fast=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4B16CC], cfg=cfg)
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         # lw $a0, 0xc($s0); move $a1, $zero; jr $t9
@@ -93,7 +94,7 @@ class TestResolvedTailJumps(unittest.TestCase):
         assert cc.prototype is not None
         assert len(cc.prototype.args) == 0
 
-        dec = proj.analyses.Decompiler(cfg.functions[0x44A68C], cfg=cfg, fail_fast=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x44A68C], cfg=cfg)
         assert dec.codegen is not None and dec.codegen.text is not None
         # The double argument in $f12 is not recovered yet
         assert "sub_44a268();" in dec.codegen.text
