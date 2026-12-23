@@ -842,6 +842,31 @@ class TestConvertRendering(unittest.TestCase):
         cmp = walker.handle(cmp)
         assert isinstance(cmp.rhs, CTypeCast) and cmp.rhs.dst_type == int_ty and cmp.rhs.expr is occurrence
 
+    def test_summed_variable_declared_as_a_pointer_is_cast(self):
+        # `144 + v` adds 144 bytes to an integer occurrence of a variable that is declared as an 8-byte pointer
+        arch = self.codegen.project.arch
+        param = self.codegen.cfunc.arg_list[0]
+        var = param.unified_variable if param.unified_variable is not None else param.variable
+        int_ty = SimTypeLongLong(signed=False).with_arch(arch)
+        for pointee, scaled in (
+            (SimTypeLongLong(signed=False), True),
+            (SimTypeChar(), False),
+            (SimTypeBottom(label="void"), False),
+        ):
+            for op in ("Add", "Sub"):
+                occurrence = CVariable(
+                    param.variable, unified_variable=param.unified_variable, variable_type=int_ty, codegen=self.codegen
+                )
+                expr = CBinaryOp(op, occurrence, CConstant(144, int_ty, codegen=self.codegen), codegen=self.codegen)
+                walker = MakeTypecastsImplicit()
+                walker._declared[var] = SimTypePointer(pointee).with_arch(arch)
+                expr = walker.handle(expr)
+                if scaled:
+                    assert isinstance(expr.lhs, CTypeCast) and expr.lhs.dst_type == int_ty
+                    assert expr.lhs.expr is occurrence
+                else:
+                    assert expr.lhs is occurrence
+
     def test_compared_variable_declared_with_the_other_signedness_is_cast(self):
         # the declaration is char and this occurrence is unsigned, so an unsigned comparison must not read it as signed
         arch = self.codegen.project.arch

@@ -7798,7 +7798,25 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 obj.lhs = self._read_as_typed(obj.lhs, any_width=division, ordered=True)
             if bare[1]:
                 obj.rhs = self._read_as_typed(obj.rhs, any_width=division, ordered=True)
+        elif obj.op in {"Add", "Sub"}:
+            obj.lhs, obj.rhs = self._integer_term(obj.lhs), self._integer_term(obj.rhs)
         return self._cut_to_width(obj, outer)
+
+    def _integer_term(self, expr: CExpression) -> CExpression:
+        """
+        Cast an integer occurrence of a variable that is declared as a pointer, so that C does not scale the other
+        operand of the sum by the size of the pointee.
+        """
+        if not isinstance(expr, CVariable) or int_width_and_signedness(unpack_typeref(expr.type)) is None:
+            return expr
+        declared = unpack_typeref(self._declared_type(expr))
+        if not isinstance(declared, SimTypePointer):
+            return expr
+        pointee = unpack_typeref(declared.pts_to)
+        if isinstance(pointee, SimTypeBottom) or pointee.size == expr.codegen.project.arch.byte_width:
+            # C steps these pointers by one byte
+            return expr
+        return CTypeCast(declared, expr.type, expr, codegen=expr.codegen)
 
     def handle_CTypeCast(self, obj: CTypeCast):
         # note that the expression that this method returns may no longer be a CTypeCast
