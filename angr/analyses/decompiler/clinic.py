@@ -8,10 +8,11 @@ import importlib
 import itertools
 import logging
 import math
+import operator
 from collections import defaultdict, namedtuple
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeGuard, cast
 
 import capstone
 import networkx
@@ -49,7 +50,6 @@ from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel
 from angr.analyses.stack_pointer_tracker import TOP, OffsetVal, Register, StackPointerTracker
 from angr.analyses.typehoon import Typehoon
 from angr.analyses.typehoon.simple_solver import SimpleSolver
-from angr.block import Block as VEXBlock
 from angr.calling_conventions import (
     CC,
     SimArrayArg,
@@ -111,7 +111,7 @@ from angr.sim_variable import (
     SimVariable,
 )
 from angr.utils import timethis
-from angr.utils.ail import BlockDefs, GraphVVarDefs, is_head_controlled_loop_jump, same_statements
+from angr.utils.ail import BlockDefs, GraphVVarDefs, is_head_controlled_loop_jump
 from angr.utils.ail_serialization import (
     BlockPool,
     pack_arg_vvars,
@@ -121,7 +121,6 @@ from angr.utils.ail_serialization import (
     simvar_from_bytes_polymorphic,
     simvar_to_bytes_polymorphic,
 )
-from angr.utils.constants import DEFAULT_STATEMENT
 from angr.utils.go_runtime import is_go_stack_growth_function
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import (
@@ -357,105 +356,119 @@ class _VLABufferBinder(AILBlockViewer):
         return super()._handle_VirtualVariable(expr_idx, expr, stmt_idx, stmt, block)
 
 
-class _ITStateDependencyWalker(AILBlockViewer):
-    """Follow local temporary definitions to find an initial-block ITSTATE read."""
+def _append_block_exit(statements: list[Statement], removed: ailment.Stmt.ConditionalJump) -> None:
+    """
+    Append the exit of a VEX block to `statements` after we remove a conditional jump. The VEX converter stores the
+    target of this exit as the false target of the last conditional jump, even when more statements follow the jump.
+    """
+    if removed.false_target is not None:
+        tags = {**removed.tags, "ins_addr": statements[-1].tags["ins_addr"]}
+        statements.append(
+            ailment.Stmt.Jump(removed.idx, removed.false_target, target_idx=removed.false_target_idx, **tags)
+        )
 
-    def __init__(self, tmp_definitions: dict[int, Expression], itstate_offset: int, entry_addr: int):
+
+class _ClearITStateEvaluator(AILBlockRewriter):
+    """
+    Evaluate the statements of a THUMB block with an entry ITSTATE of 0 to remove the conditions that LibVEX derives from
+    an unknown entry ITSTATE.
+    """
+
+    _OPS: ClassVar[dict[BinaryOpKind, Callable[[int, int], int]]] = {
+        BinaryOpKind.And: operator.and_,
+        BinaryOpKind.Or: operator.or_,
+        BinaryOpKind.Xor: operator.xor,
+        BinaryOpKind.Shr: operator.rshift,
+        BinaryOpKind.CmpEQ: operator.eq,
+        BinaryOpKind.CmpNE: operator.ne,
+    }
+
+    def __init__(self, itstate_offset: int):
         super().__init__()
-        self._tmp_definitions = tmp_definitions
         self._itstate_offset = itstate_offset
-        self._entry_addr = entry_addr
-        self._visiting_tmp_indices: set[int] = set()
-        self.depends_on_itstate = False
+        # The value of ITSTATE, or None if we do not know it
+        self._itstate: int | None = 0
+        self._tmps: dict[int, ailment.Expr.Const] = {}
+
+    def evaluate(self, statements: list[Statement]) -> list[Statement]:
+        new_statements = []
+        removed = None
+        for idx, stmt in enumerate(statements):
+            stmt = self.walk_statement(stmt, None, idx)
+            if isinstance(stmt, Assignment):
+                if isinstance(stmt.dst, Tmp) and isinstance(stmt.src, ailment.Expr.Const):
+                    self._tmps[stmt.dst.tmp_idx] = stmt.src
+                elif isinstance(stmt.dst, AILRegister) and stmt.dst.reg_offset == self._itstate_offset:
+                    self._itstate = stmt.src.value_int if isinstance(stmt.src, ailment.Expr.Const) else None
+            elif (
+                isinstance(stmt, ailment.Stmt.ConditionalJump)
+                and isinstance(stmt.condition, ailment.Expr.Const)
+                and stmt.condition.value == 0
+            ):
+                # This jump skips an instruction that always runs
+                removed = stmt
+                continue
+            new_statements.append(stmt)
+        if removed is not None:
+            _append_block_exit(new_statements, removed)
+        return new_statements
+
+    @staticmethod
+    def _const(expr: Expression, value: int) -> ailment.Expr.Const:
+        return ailment.Expr.Const(expr.idx, value & ((1 << expr.bits) - 1), expr.bits, **expr.tags)
+
+    def _handle_Assignment(self, stmt_idx: int, stmt: Assignment, block: Block | None) -> Statement:
+        # We must not replace the destination
+        src_in = stmt.src
+        src = self._handle_expr(1, src_in, stmt_idx, stmt, block)
+        return stmt if src == src_in else Assignment(stmt.idx, stmt.dst, src, **stmt.tags)
 
     def _handle_Register(
         self, expr_idx: int, expr: AILRegister, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> None:
-        if expr.reg_offset == self._itstate_offset and expr.tags.get("ins_addr") == self._entry_addr:
-            self.depends_on_itstate = True
+    ) -> Expression:
+        if expr.reg_offset == self._itstate_offset and self._itstate is not None:
+            return self._const(expr, self._itstate)
+        return expr
 
-    def _handle_Tmp(self, expr_idx: int, expr: Tmp, stmt_idx: int, stmt: Statement | None, block: Block | None) -> None:
-        if self.depends_on_itstate or expr.tmp_idx in self._visiting_tmp_indices:
-            return
-        definition = self._tmp_definitions.get(expr.tmp_idx)
-        if definition is None:
-            return
+    def _handle_Tmp(
+        self, expr_idx: int, expr: Tmp, stmt_idx: int, stmt: Statement | None, block: Block | None
+    ) -> Expression:
+        return self._tmps.get(expr.tmp_idx, expr)
 
-        self._visiting_tmp_indices.add(expr.tmp_idx)
-        self._handle_expr(0, definition, stmt_idx, stmt, block)
-        self._visiting_tmp_indices.remove(expr.tmp_idx)
+    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block) -> Expression:
+        new_expr = super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        if new_expr != expr and new_expr.op in self._OPS:
+            op0, op1 = new_expr.operands
+            if isinstance(op0, ailment.Expr.Const) and isinstance(op1, ailment.Expr.Const):
+                return self._const(new_expr, int(self._OPS[new_expr.op](op0.value_int, op1.value_int)))
+        return new_expr
 
-
-def _remove_thumb_entry_itstate_guard(
-    block: VEXBlock, statements: list[Statement], itstate_offset: int
-) -> list[Statement]:
-    """Remove LibVEX's synthetic per-instruction guards that derive from the ITSTATE read at the entry of a Thumb
-    block whose entry ITSTATE is known to be clear."""
-
-    instruction_addrs = block.instruction_addrs
-    if not instruction_addrs or instruction_addrs[0] != block.addr:
-        return statements
-
-    next_instruction_addrs = {
-        addr: (instruction_addrs[i + 1] if i + 1 < len(instruction_addrs) else block.addr + block.size)
-        for i, addr in enumerate(instruction_addrs)
-    }
-    tmp_definitions = {}
-    new_statements = []
-    for stmt in statements:
-        if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, ailment.Expr.Tmp):
-            tmp_definitions[stmt.dst.tmp_idx] = stmt.src
-
+    def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block) -> Expression:
+        new_expr = super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
         if (
-            isinstance(stmt, ailment.Stmt.ConditionalJump)
-            and isinstance(stmt.true_target, ailment.Expr.Const)
-            and stmt.true_target.value == next_instruction_addrs.get(stmt.tags.get("ins_addr"))
+            isinstance(new_expr, ailment.Expr.UnaryOp)
+            and new_expr.op == UnaryOpKind.Not
+            and isinstance(new_expr.operand, ailment.Expr.Const)
         ):
-            dependency_walker = _ITStateDependencyWalker(tmp_definitions, itstate_offset, block.addr)
-            dependency_walker.walk_expression(stmt.condition, stmt=stmt, block=None)
-            if dependency_walker.depends_on_itstate:
-                continue
+            return self._const(new_expr, int(new_expr.operand.value_int == 0))
+        return new_expr
 
-        new_statements.append(stmt)
-    return new_statements
-
-
-def _is_function_entry_fallthrough_block(graph: networkx.DiGraph, function_addr: int, block_node: BlockNode) -> bool:
-    """Return whether a block is on the unique contiguous fall-through chain from the function entry."""
-
-    current = block_node
-    visited = {current}
-    while current.addr != function_addr:
-        predecessors = list(graph.predecessors(current))
-        if len(predecessors) != 1:
-            return False
-        predecessor = predecessors[0]
-        edge = graph.get_edge_data(predecessor, current)
+    def _handle_Convert(self, expr_idx, expr, stmt_idx, stmt, block) -> Expression:
+        new_expr = super()._handle_Convert(expr_idx, expr, stmt_idx, stmt, block)
         if (
-            type(predecessor) is not BlockNode
-            or predecessor.addr + predecessor.size != current.addr
-            or edge.get("type") != "transition"
-            or edge.get("stmt_idx") != DEFAULT_STATEMENT
-            or predecessor in visited
+            isinstance(new_expr, ailment.Expr.Convert)
+            and new_expr.from_type == new_expr.to_type == ailment.Expr.Convert.TYPE_INT
+            and not new_expr.is_signed
+            and isinstance(new_expr.operand, ailment.Expr.Const)
         ):
-            return False
-        visited.add(predecessor)
-        current = predecessor
-    return True
+            return self._const(new_expr, new_expr.operand.value_int)
+        return new_expr
 
-
-def _has_no_fallthrough_predecessor(graph: networkx.DiGraph, block_node: BlockNode) -> bool:
-    """Return whether every edge into a block is a branch or jump-table target: an IT block never spans such a
-    target, so ITSTATE is clear at its entry regardless of what LibVEX inferred from the preceding bytes."""
-
-    for predecessor in graph.predecessors(block_node):
-        if (
-            type(predecessor) is BlockNode
-            and predecessor.addr + predecessor.size == block_node.addr
-            and graph.get_edge_data(predecessor, block_node).get("type") == "transition"
-        ):
-            return False
-    return True
+    def _handle_ITE(self, expr_idx, expr, stmt_idx, stmt, block) -> Expression:
+        new_expr = super()._handle_ITE(expr_idx, expr, stmt_idx, stmt, block)
+        if isinstance(new_expr, ailment.Expr.ITE) and isinstance(new_expr.cond, ailment.Expr.Const):
+            return new_expr.iftrue if new_expr.cond.value_int else new_expr.iffalse
+        return new_expr
 
 
 class _BinOpCounter(AILBlockViewer):
@@ -810,6 +823,8 @@ class Clinic(Analysis, Serializable):
         self._cross_insn_opt_for_large_blocks = False
         # (block addr, block size) of all blocks lifted with cross-insn-opt=True
         self._block_cross_insn_opt: set[tuple[int, int]] = set()
+        # The THUMB blocks that LibVEX lifts with an unknown entry ITSTATE, but whose entry ITSTATE is 0
+        self._clear_itstate_block_addrs: set[int] = set()
 
         self.notes = notes if notes is not None else {}
         self.static_vvars = static_vvars if static_vvars is not None else {}
@@ -2696,33 +2711,58 @@ class Clinic(Analysis, Serializable):
             block.thumb is True
             and "itstate" in self.project.arch.registers
             and self._func_graph is not None
-            and (
-                _is_function_entry_fallthrough_block(self._func_graph, self.function.addr, block_node)
-                or _has_no_fallthrough_predecessor(self._func_graph, block_node)
-            )
+            and self._reads_entry_itstate(converted)
+            and self._it_instructions_left(self._func_graph, block_node) == 0
         ):
-            itstate_offset, itstate_size = self.project.arch.registers["itstate"]
-            # LibVEX may infer stale ITSTATE from bytes before context-free lifts of the function's initial blocks.
-            # Remove only guards that skip their first instruction; genuine IT blocks later in the function remain.
-            stmts = _remove_thumb_entry_itstate_guard(block, converted.statements, itstate_offset)
-            if not same_statements(stmts, converted.statements):
-                converted.statements = stmts
-
-            itstate = ailment.Expr.Register(
-                self._ail_manager.next_atom(),
-                itstate_offset,
-                itstate_size * self.project.arch.byte_width,
-                ins_addr=block.addr,
-            )
-            cleared = ailment.Expr.Const(
-                self._ail_manager.next_atom(), 0, itstate_size * self.project.arch.byte_width, ins_addr=block.addr
-            )
-            itstate_assignment = ailment.Stmt.Assignment(
-                self._ail_manager.next_atom(), itstate, cleared, ins_addr=block.addr
-            )
-            converted.statements.insert(0, itstate_assignment)
+            self._clear_itstate_block_addrs.add(block.addr)
+            self._evaluate_clear_itstate(converted)
 
         return converted
+
+    def _reads_entry_itstate(self, block: ailment.Block) -> bool:
+        """
+        Whether a THUMB block reads its entry ITSTATE. LibVEX lifts a block this way when the bytes in front of the block
+        look like an IT instruction.
+        """
+        itstate_offset = self.project.arch.registers["itstate"][0]
+        for stmt in block.statements:
+            if isinstance(stmt, Assignment):
+                if isinstance(stmt.src, AILRegister) and stmt.src.reg_offset == itstate_offset:
+                    return True
+                if isinstance(stmt.dst, AILRegister) and stmt.dst.reg_offset == itstate_offset:
+                    return False
+        return False
+
+    def _it_instructions_left(self, graph: networkx.DiGraph, block_node: BlockNode, distance: int = 0) -> int:
+        """
+        Return the number of instructions at the start of a THUMB block that belong to an IT block of its predecessors. We
+        only check predecessors that fall through, because branches never enter an IT block.
+
+        :param distance:    The number of instructions between `block_node` and the block that we check.
+        """
+        left = 0
+        for predecessor in graph.predecessors(block_node):
+            if not (
+                type(predecessor) is BlockNode
+                and 0 < predecessor.size == block_node.addr - predecessor.addr
+                and graph.get_edge_data(predecessor, block_node).get("type") == "transition"
+            ):
+                continue
+            insns = self.project.factory.block(predecessor.addr, predecessor.size).capstone.insns
+            # An IT instruction predicates at most four instructions
+            for i, insn in enumerate(reversed(insns[distance - 4 :]), start=distance):
+                if insn.insn.id == capstone.arm.ARM_INS_IT:
+                    left = max(left, len(insn.mnemonic) - 1 - i)
+                    break
+            else:
+                if distance + len(insns) < 4:
+                    left = max(left, self._it_instructions_left(graph, predecessor, distance + len(insns)))
+        return left
+
+    def _evaluate_clear_itstate(self, block: ailment.Block) -> None:
+        self._lower_guarded_memory_accesses(block)
+        itstate_offset = self.project.arch.registers["itstate"][0]
+        block.statements = _ClearITStateEvaluator(itstate_offset).evaluate(block.statements)
 
     def _convert_vex(self, block):
         fast = self._convert_vex_fast(block)
@@ -6412,7 +6452,10 @@ class Clinic(Analysis, Serializable):
         if vex_block.size != end - ctx_addr:
             return None
         full = ailment.IRSBConverter.convert(vex_block.vex, self._ail_manager)
-        self._lower_guarded_memory_accesses(full)
+        if ctx_addr in self._clear_itstate_block_addrs:
+            self._evaluate_clear_itstate(full)
+        else:
+            self._lower_guarded_memory_accesses(full)
         return full
 
     def _relift_range(
