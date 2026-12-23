@@ -1479,7 +1479,7 @@ impl BlockScanner {
                 jk: jk_from_vex(s.jumpkind),
             })
             .collect();
-        let default_ins = self.block_branch_ins_addr(summary);
+        let default_ins = summary.block_branch_ins_addr(self.conf.branch_delay_slot);
         let next = match summary.next {
             NextExpr::Const(v) => Some(v),
             _ => None,
@@ -1521,18 +1521,6 @@ impl BlockScanner {
             }
         }
         Ok(entries)
-    }
-
-    fn block_branch_ins_addr(&self, s: &LiftSummary) -> Option<u64> {
-        let ia = &s.instruction_addresses;
-        let last = *ia.last()?;
-        if !self.conf.branch_delay_slot || ia.len() == 1 {
-            return Some(last);
-        }
-        if s.addr + s.size as u64 - last > last - ia[ia.len() - 2] {
-            return Some(last);
-        }
-        Some(ia[ia.len() - 2])
     }
 
     /// `CFGFast._mips_determine_function_gp` from the lift-time scan; None when Python must decide.
@@ -2793,7 +2781,10 @@ impl BlockScanner {
                 tfa = g.node_func(n)?;
             }
         }
-        if tfa.is_none() && b.ins_count == 1 && b.addr == cur && jk == JK_BORING && n_succs == 1 {
+        // `CFGBase._is_single_jump_block`
+        let single_jump = b.ins_count == 1
+            || (self.conf.branch_delay_slot && b.ins_count == 2 && target != b.addr + b.size);
+        if tfa.is_none() && single_jump && b.addr == cur && jk == JK_BORING && n_succs == 1 {
             let inside = snap.symbol_at(cur).is_some_and(|s| {
                 s.is_function
                     && s.rebased_addr == cur

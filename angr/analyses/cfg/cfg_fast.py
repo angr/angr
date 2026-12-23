@@ -2952,6 +2952,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         if not single_block_addrs:
             return
 
+        max_insns = 2 if self.project.arch.branch_delay_slot else 1
         # Fixpoint: a thunk that inherits key-function markers can itself be the target of another thunk.
         targets: dict[int, int | None] = {}
         changed = True
@@ -2966,9 +2967,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                     target = targets[func_addr]
                 else:
                     # the natural block holds at least the instructions of the CFG node at its address, so a node
-                    # with two or more instructions rules out a single-instruction block
+                    # with more instructions than a jump and its delay slot rules out a single-jump block
                     node = self.model.get_any_node(func_addr)
-                    if node is not None and len(node.instruction_addrs) >= 2:
+                    if node is not None and len(node.instruction_addrs) > max_insns:
                         target = None
                     else:
                         target = self._trivial_jump_target(func_addr)
@@ -3218,7 +3219,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
 
     def _funcs_with_last_ins_at(self, ins_addrs: set[int]) -> set[int]:
         """
-        The functions with a block whose last instruction is at one of the given addresses.
+        The functions with a block whose branch instruction is at one of the given addresses.
         """
         funcs = set()
         for ins_addr in ins_addrs:
@@ -3229,7 +3230,10 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
             }
             for node_addr in node_addrs:
                 for node in self.model.nodes_by_addr(node_addr):
-                    if node.instruction_addrs and node.instruction_addrs[-1] == ins_addr:
+                    if (
+                        block_branch_ins_addr(node.instruction_addrs, node.addr, node.size, self.project.arch)
+                        == ins_addr
+                    ):
                         funcs.add(node.function_address)
         return funcs
 

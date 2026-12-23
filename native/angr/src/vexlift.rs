@@ -346,36 +346,41 @@ impl LiftSummary {
         exit.jumpkind == IJK_SIGFPE_INTDIV && exit.dst == real_ins_addr
     }
 
+    /// `angr.utils.vex.block_branch_ins_addr`: the address of the branch instruction that ends the block.
+    pub fn block_branch_ins_addr(&self, branch_delay_slot: bool) -> Option<u64> {
+        let ia = &self.instruction_addresses;
+        let last = *ia.last()?;
+        if !branch_delay_slot || ia.len() == 1 {
+            return Some(last);
+        }
+        let prev = ia[ia.len() - 2];
+        if self.addr + self.size as u64 - last > last - prev {
+            return Some(last);
+        }
+        Some(prev)
+    }
+
+    /// `angr.utils.vex.exit_branch_ins_addr`: the address of the branch instruction that an exit belongs to.
+    fn exit_branch_ins_addr(&self, branch_delay_slot: bool, exit_ins_addr: u64) -> u64 {
+        if branch_delay_slot && self.instruction_addresses.last() == Some(&exit_ins_addr) {
+            return self
+                .block_branch_ins_addr(branch_delay_slot)
+                .unwrap_or(exit_ins_addr);
+        }
+        exit_ins_addr
+    }
+
     /// The conditional successors of the block, exactly as the statement-less branch of `CFGFast._scan_irsb`
     /// derives them: delay-slot attribution of the branch instruction, and division-fault and VEX-artifact exits
     /// dropped.
     pub fn conditional_successors(&self, branch_delay_slot: bool, is_arm: bool) -> Vec<Successor> {
-        let ia = &self.instruction_addresses;
         let mut out = Vec::with_capacity(self.exits.len());
         for e in &self.exits {
             if Self::is_division_fault_exit(is_arm, e) {
                 continue;
             }
-            let mut branch_ins_addr = e.ins_addr;
-            let pos = if branch_delay_slot {
-                ia.iter().position(|&a| a == e.ins_addr)
-            } else {
-                None
-            };
-            if let Some(idx) = pos {
-                if idx > 0 {
-                    let next_ins_addr = if idx + 1 < ia.len() {
-                        ia[idx + 1]
-                    } else {
-                        self.addr.wrapping_add(self.size as u64)
-                    };
-                    if (next_ins_addr as i128 - e.ins_addr as i128)
-                        <= (e.ins_addr as i128 - ia[idx - 1] as i128)
-                    {
-                        branch_ins_addr = ia[idx - 1];
-                    }
-                }
-            } else if self.is_branch_vex_artifact_only(branch_delay_slot, branch_ins_addr, e) {
+            let branch_ins_addr = self.exit_branch_ins_addr(branch_delay_slot, e.ins_addr);
+            if self.is_branch_vex_artifact_only(branch_delay_slot, branch_ins_addr, e) {
                 continue;
             }
             out.push(Successor {
