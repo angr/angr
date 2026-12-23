@@ -669,6 +669,11 @@ class Clinic(Analysis, Serializable):
         #: the prototype that this function was decompiled against.
         self.decompiled_prototype: SimTypeFunction | None = None
         self.hidden_result_pointer_upgraded: bool = False
+        #: indices of the arguments that the calling convention passes by reference (a struct the caller copied, of
+        #: which the function receives only the address); their variables hold that address
+        self.reference_arg_indices: set[int] = set()
+        #: whether decompiled_prototype shows those arguments as pointers, unlike the function's prototype
+        self.reference_args_shown_as_pointers: bool = False
         self._save_unoptimized_graph = save_unoptimized_graph
         # the user's KnownPattern force-enable selection; consumed by the KnownPatternOutliner optimization pass
         self._known_patterns = known_patterns
@@ -1220,6 +1225,11 @@ class Clinic(Analysis, Serializable):
         self.decompiled_prototype = self.function.get_prototype(self.flavor)
         if self._upgrade_hidden_ptrarg_to_retval and self._variables_recovered:
             self._upgrade_msx64_cc_hidden_ptrarg_to_retval()
+        if self.reference_arg_indices and self.decompiled_prototype is not None:
+            shown = self._reference_args_as_pointers(self.decompiled_prototype)
+            if shown is not self.decompiled_prototype:
+                self.decompiled_prototype = shown
+                self.reference_args_shown_as_pointers = True
 
         # remove empty nodes from the graph
         self._ail_graph = self.remove_empty_nodes(self._ail_graph)
@@ -3271,6 +3281,7 @@ class Clinic(Analysis, Serializable):
 
     @timethis
     def _make_argument_list(self) -> list[SimVariable]:
+        self.reference_arg_indices = set()
         prototype = self.function.get_prototype(self.flavor)
         if self.function.calling_convention is not None and prototype is not None:
             args: list[SimFunctionArgument] = self.function.calling_convention.arg_locs(prototype)
@@ -3313,6 +3324,28 @@ class Clinic(Analysis, Serializable):
                             name=arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"a{idx}",
                             region=self.function.addr,
                         )
+                    elif isinstance(arg, SimReferenceArgument) and isinstance(arg.ptr_loc, (SimRegArg, SimStackArg)):
+                        # the caller copied the struct and passes only its address (a struct over 8 bytes on Windows
+                        # x64, for example), so the function body reads the struct through that pointer
+                        self.reference_arg_indices.add(idx)
+                        ptr_loc = arg.ptr_loc
+                        if isinstance(ptr_loc, SimRegArg):
+                            argvar = SimRegisterVariable(
+                                self.project.arch.registers[ptr_loc.reg_name][0] + ptr_loc.reg_offset,
+                                ptr_loc.size,
+                                ident=f"arg_{idx}",
+                                name=arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"a{idx}",
+                                region=self.function.addr,
+                            )
+                        else:
+                            argvar = SimStackVariable(
+                                ptr_loc.stack_offset,
+                                ptr_loc.size,
+                                base="bp",
+                                ident=f"arg_{idx}",
+                                name=arg_names[idx] if idx < len(arg_names) and arg_names[idx] else f"a{idx}",
+                                region=self.function.addr,
+                            )
                     elif isinstance(arg, (SimStructArg, SimComboArg)):
                         locs = self._expand_argloc(arg)
                         if locs and all(isinstance(loc, SimRegArg) for loc in locs):
@@ -3656,6 +3689,32 @@ class Clinic(Analysis, Serializable):
             new_proto.args = cast("tuple[SimType, ...]", args)  # kept a list, as before
             new_proto.returnty = returnty
             self.function.set_prototype(self.flavor, new_proto.with_arch(self.project.arch))
+
+    def _reference_args_as_pointers(self, proto: SimTypeFunction) -> SimTypeFunction:
+        """
+        Return the prototype the function body was decompiled against: every argument passed by reference becomes a
+        pointer to its type, since what the function receives, and what its argument variable holds, is the address
+        of the caller's copy.
+        """
+        arch = self.project.arch
+        cc = self.function.calling_convention
+        if cc is None:
+            return proto
+        try:
+            arg_locs = cc.arg_locs(proto)
+        except (TypeError, ValueError, NotImplementedError):
+            return proto
+        args = list(proto.args)
+        changed = False
+        for idx in self.reference_arg_indices:
+            if idx < len(args) and idx < len(arg_locs) and isinstance(arg_locs[idx], SimReferenceArgument):
+                args[idx] = SimTypePointer(args[idx]).with_arch(arch)
+                changed = True
+        if not changed:
+            return proto
+        new_proto = proto.copy()
+        new_proto.args = tuple(args)
+        return new_proto.with_arch(arch)
 
     def _upgrade_msx64_cc_hidden_ptrarg_to_retval(self) -> None:
         """
@@ -4087,6 +4146,9 @@ class Clinic(Analysis, Serializable):
                     # decompiler's own earlier guess back would freeze it across re-decompilations). A guessed
                     # prototype still contributes its stack-passed FP argument types, whose widths the CC read
                     # reliably from the load size.
+                    if arg_i in self.reference_arg_indices:
+                        # the variable holds the address of the caller's copy
+                        arg_type = SimTypePointer(arg_type).with_arch(self.project.arch)
                     if self.function.is_prototype_args_groundtruth_for(self.flavor) or (
                         isinstance(arg_type, (SimTypeFloat, SimTypeDouble)) and not is_fp_reg_arg
                     ):
