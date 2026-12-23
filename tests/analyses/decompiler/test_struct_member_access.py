@@ -291,7 +291,7 @@ class TestStructMemberAccess(unittest.TestCase):
         # the function reads the leading 4 bytes of a stack struct with 2 bytes of padding and returns the third byte
         _, dec = self._decompile_dec("read_byte_past_stack_struct_padding", "init_padded_record")
         text = dec.codegen.text
-        assert re.search(r"^\s+char padding_0\[2\];", text, re.MULTILINE) is not None, text
+        assert re.search(r"^\s+(?:unsigned )?char padding_0\[2\];", text, re.MULTILINE) is not None, text
         # the second call to `init_padded_record()` writes the third byte, so the read stays before the call
         read = next(
             stmt
