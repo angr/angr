@@ -108,6 +108,17 @@ class SRDAMixin:
             ):
                 vvars.setdefault(stmt.dst.varid, stmt.dst)
                 return True
+            # a statement that passes &slot to a callee redefines the slot through an extra_def Reference
+            for varid in stmt.tags.get("extra_defs", ()):
+                vvar = self.srda.model.get_vvar(varid)
+                if (
+                    vvar is not None
+                    and vvar.was_stack
+                    and vvar.stack_offset == stack_offset
+                    and (size is None or vvar.size == size)
+                ):
+                    vvars.setdefault(varid, vvar)
+                    return True
             return False
 
         self.srda_view._get_vvar_by_insn(addr, op_type, _predicate, block_idx=block_idx)
