@@ -4682,6 +4682,9 @@ def cpp_decl_specifies_return_type(cpp_decl: str) -> bool:
     Check if a C++ function declaration specifies the function return type.
     The demangled Itanium name of a non-template function does not contain its return type. In these cases,
     parse_cpp_file() returns a placeholder return type.
+
+    :return: True if the declaration specifies the return type. False if the declaration does not specify the return
+             type or cannot be parsed.
     """
     return _parse_cpp_decl(cpp_decl)[0]
 

@@ -26,8 +26,9 @@ def parse_decl(decl: str, extended: bool = False) -> ParsedCppDecl:
 
     :param decl:        A demangled function name or a function declaration.
     :param extended:    True to also parse names that only demanglers print, such as thunks and deleting destructors.
-    :return:            A tuple of four values. `ret_specified` is False if the declaration only parses with a
-                        placeholder return type. `prototypes` is None if the declaration cannot be parsed.
+    :return:            A tuple of four values. `ret_specified` is True if the declaration states its return type,
+                        or the function is a constructor or a destructor. `prototypes` is None if the declaration
+                        cannot be parsed.
                         `unsupported` is True if the declaration uses a C++ construct that this parser does not
                         support. `extended` is True if the declaration only parses with the extended grammar.
     """

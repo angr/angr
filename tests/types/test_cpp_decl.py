@@ -275,6 +275,7 @@ class TestCppDecl(unittest.TestCase):
     def test_gcc_clones_have_no_prototype(self):
         for suffix in ("(.cold)", "(.isra.0)", "(.constprop.0)", "(.part.0)", "(.lto_priv.0)", "[clone .cold]"):
             assert parse_cpp_file(f"ns::f(int) {suffix}") == (None, None), suffix
+            assert not cpp_decl_specifies_return_type(f"void ns::f(int) {suffix}"), suffix
 
     def test_unparsable_declarations(self):
         for decl in (
@@ -286,6 +287,7 @@ class TestCppDecl(unittest.TestCase):
             "namespace a { void f(); }",
         ):
             assert parse_cpp_file(decl) == (None, None), decl
+            assert not cpp_decl_specifies_return_type(decl), decl
 
     def test_batch_parsing(self):
         decls = ["void f(int)", "this is not c++ ((", "public: __cdecl A::~A(void)"]

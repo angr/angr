@@ -288,7 +288,8 @@ mod tests {
                     .protos
                     .is_none()
             );
-            assert!(parse("this is not c++ ((", extended).protos.is_none());
+            let parsed = parse("this is not c++ ((", extended);
+            assert!(parsed.protos.is_none() && !parsed.ret_specified);
         }
         let parsed = parse("namespace a { void f(); }", false);
         assert!(parsed.protos.is_none() && parsed.unsupported);

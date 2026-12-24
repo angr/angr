@@ -93,6 +93,7 @@ pub struct Proto {
 pub struct Parsed {
     /// None if the text cannot be parsed as a declaration.
     pub protos: Option<Vec<Proto>>,
+    /// The declaration states its return type, or the function is a constructor or a destructor.
     pub ret_specified: bool,
     /// The declaration uses a C++ construct that this parser does not support.
     pub unsupported: bool,
@@ -329,10 +330,9 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
     let mut s = String::from(rest.strip_suffix(';').unwrap_or(rest));
     s.push_str("\n\n{}");
     let (res, retried) = two_attempts(&s, false);
-    let found = matches!(res, Attempt::Ok(..));
     let mut out = Parsed {
         protos: None,
-        ret_specified: !found,
+        ret_specified: false,
         unsupported: false,
         extended: false,
     };
