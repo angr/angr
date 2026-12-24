@@ -2,8 +2,50 @@
 
 use super::ast::{Func, Seg, Ty, tokfmt};
 use super::lexer::{LexErr, TT, Tok, lex};
-use super::normalize::{normalize, replace_ints};
 use super::parser::{PErr, Parser};
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Replace whole-word `__int64`, `__int32` and `__int16`.
+fn replace_ints(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 8);
+    let mut rest = name;
+    let mut prev: Option<char> = None;
+    while let Some(pos) = rest.find("__int") {
+        let before = rest[..pos].chars().next_back().or(prev);
+        let tail = &rest[pos + 5..];
+        let rep = if tail.starts_with("64") {
+            Some("long long")
+        } else if tail.starts_with("32") {
+            Some("int")
+        } else if tail.starts_with("16") {
+            Some("short")
+        } else {
+            None
+        };
+        // `rep` implies two ASCII digits, so `tail[2..]` is on a char boundary
+        let bounded = rep.is_some()
+            && !before.is_some_and(is_word)
+            && !tail[2..].chars().next().is_some_and(is_word);
+        match rep {
+            Some(r) if bounded => {
+                out.push_str(&rest[..pos]);
+                out.push_str(r);
+                rest = &tail[2..];
+                prev = Some('4');
+            }
+            _ => {
+                out.push_str(&rest[..pos + 5]);
+                rest = tail;
+                prev = Some('t');
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TyOut {
@@ -283,18 +325,17 @@ pub(crate) fn two_attempts<'a>(text: &'a str, ext: bool) -> (Attempt<'a>, bool) 
 
 /// Parse a declaration. With `ext`, we retry a declaration that the strict grammar rejects with the extended grammar.
 pub fn parse(decl: &str, ext: bool) -> Parsed {
-    let mut s = normalize(decl);
-    let op_hack = s.starts_with("int operator") && !decl.contains("int operator");
+    let (prefix, rest) = Prefix::of(decl);
+    let mut s = String::from(rest.strip_suffix(';').unwrap_or(rest));
     s.push_str("\n\n{}");
     let (res, retried) = two_attempts(&s, false);
     let found = matches!(res, Attempt::Ok(..));
     let mut out = Parsed {
         protos: None,
-        ret_specified: !op_hack && !found,
+        ret_specified: !found,
         unsupported: false,
         extended: false,
     };
-    let prefix = Prefix::of(decl).0;
     match res {
         Attempt::Ok(funcs, methods) => {
             // The strict grammar reads the enclosing function of `f()::A::g()` as a return type, and the function
@@ -318,7 +359,7 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
             }
             out.ret_specified = protos
                 .first()
-                .is_some_and(|p| p.ctor || p.dtor || (!op_hack && p.ret.is_some()));
+                .is_some_and(|p| p.ctor || p.dtor || p.ret.is_some());
             out.protos = Some(protos);
         }
         Attempt::Unsupported => out.unsupported = true,

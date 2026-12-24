@@ -5,7 +5,6 @@
 mod ast;
 mod ext;
 mod lexer;
-mod normalize;
 mod parser;
 mod proto;
 

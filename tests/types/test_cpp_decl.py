@@ -156,6 +156,22 @@ class TestCppDecl(unittest.TestCase):
             ["ptr", ["SimTypeInt", True]],
         ]
 
+    def test_msvc_function_pointer_argument(self):
+        parsed, _ = parse_cpp_file("void __cdecl ns::atexit(void (__cdecl *)(void *), void *)")
+        assert parsed is not None
+        assert [canonical_type(arg) for arg in parsed["ns::atexit"].args] == [
+            ["ptr", ["fn", ["bottom", "void"], [["ptr", ["bottom", "void"]]], [], "__cdecl", False]],
+            ["ptr", ["bottom", "void"]],
+        ]
+
+    def test_itanium_operator_function(self):
+        decl = "operator new(unsigned long)"
+        parsed, _ = parse_cpp_file(decl)
+        assert parsed is not None
+        proto = parsed["operator new"]
+        assert canonical_type(proto.returnty) == ["bottom", "void"]
+        assert not cpp_decl_specifies_return_type(decl)
+
     def test_variadic_functions(self):
         for decl in (
             "int __cdecl ns::printf(char const *, ...)",
