@@ -3715,6 +3715,12 @@ def _stack_t(*order: str) -> SimStruct:
     return SimStruct({name: members[name] for name in order}, name="sigaltstack", pack=False, align=None)
 
 
+# include/uapi/linux/futex.h: one link of the list of robust futexes a thread
+# holds, which points to the next link
+_robust_list = SimStruct({}, name="robust_list", pack=False, align=None)
+_robust_list.fields["next"] = SimTypePointer(_robust_list, offset=0)
+
+
 # Structs the declarations name that angr.sim_type does not define, with the
 # kernel's layout; _resolve_known_structs below fills them in by name. long,
 # unsigned long and size_t are a word on every ABI here, as SimTypeLong is.
@@ -3741,6 +3747,18 @@ _KERNEL_STRUCTS = {
             "mem_unit": SimTypeInt(signed=False),
         },
         name="sysinfo",
+        pack=False,
+        align=None,
+    ),
+    # include/uapi/linux/futex.h: the head of that list, which
+    # set_robust_list registers and get_robust_list returns
+    "robust_list_head": SimStruct(
+        {
+            "list": _robust_list,
+            "futex_offset": SimTypeLong(signed=True),
+            "list_op_pending": SimTypePointer(_robust_list, offset=0),
+        },
+        name="robust_list_head",
         pack=False,
         align=None,
     ),

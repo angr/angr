@@ -125,6 +125,31 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         uts = self._pointee_struct(proto, 0)
         assert (uts.name, uts.offsets["machine"], uts.size) == ("oldold_utsname", 36, 45 * 8)
 
+    def test_a_robust_futex_list_head_has_the_kernel_layout(self):
+        lib = self._linux_syscall_library()
+        for abi, arch, word in (
+            ("aarch64", archinfo.ArchAArch64(), 8),
+            ("amd64", archinfo.ArchAMD64(), 8),
+            ("i386", archinfo.ArchX86(), 4),
+        ):
+            set_proto = lib.get_prototype(abi, "set_robust_list", arch=arch)
+            get_proto = lib.get_prototype(abi, "get_robust_list", arch=arch)
+            assert set_proto is not None and get_proto is not None, abi
+            head = self._pointee_struct(set_proto, 0)
+            head_ptr = get_proto.args[1]
+            assert isinstance(head_ptr, SimTypePointer), abi
+            assert isinstance(head_ptr.pts_to, SimTypePointer) and head_ptr.pts_to.pts_to == head, abi
+            offsets = head.offsets
+            assert (head.name, head.size) == ("robust_list_head", 3 * word * 8), abi
+            assert (offsets["list"], offsets["futex_offset"], offsets["list_op_pending"]) == (0, word, 2 * word), abi
+            # each link of the list points to the next one
+            link = head.fields["list"]
+            assert isinstance(link, SimStruct) and list(link.fields) == ["next"], abi
+            next_link = link.fields["next"]
+            assert isinstance(next_link, SimTypePointer) and next_link.pts_to == link, abi
+            pending = head.fields["list_op_pending"]
+            assert isinstance(pending, SimTypePointer) and pending.pts_to == link, abi
+
     def test_fcntl_s_argument_is_a_word(self):
         lib = self._linux_syscall_library()
         # fcntl's arg is often a pointer, such as F_SETLK's struct flock *. Declared int, an
