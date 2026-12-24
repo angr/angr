@@ -10,6 +10,8 @@ import unittest
 import networkx
 
 import angr
+from angr.ailment.statement import Return
+from angr.analyses import Decompiler
 from angr.analyses.decompiler.edits import rename_variable
 from angr.rust.sim_type import RustSimEnum, RustSimType
 from angr.rust.utils.rust_sigs import get_default_sig_dir
@@ -581,6 +583,91 @@ class TestHexylRedecompilation(unittest.TestCase):
             assert "fn hexyl::Printer<Writer>::print_footer(a0: i64) -> i32 {" in text
             assert "return;" not in text
             assert "hexyl::Printer<Writer>::write_border(" in text
+
+
+class TestStructReturnKeepsCalls(unittest.TestCase):
+    """StructReturnSimplifier turns the stores to the return slot into a return. In these FakeCrypt functions the block
+    holding those stores ends in a call and falls through to the return block, so the call must stay."""
+
+    #: function -> callee of the call its return-slot block ends with
+    CALLS = {
+        0x457080: 0x456AF0,
+        0x467A00: 0x4671B0,
+        0x471BC0: 0x472030,
+    }
+
+    def test_call_before_fallthrough_return_is_kept(self):
+        proj = angr.Project(_rust_showcase_binary("FakeCrypt-stripped"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        proj.analyses.RustSymbolRecovery()
+        proj.analyses.TypeDBLoader()
+        for func_addr, callee_addr in self.CALLS.items():
+            with self.subTest(func=hex(func_addr)):
+                dec = proj.analyses[Decompiler].prep(fail_fast=True)(func_addr, cfg=cfg.model, flavor="rust")
+                assert dec.codegen is not None and dec.codegen.text is not None
+                assert f"{proj.kb.functions[callee_addr].name}(" in dec.codegen.text, dec.codegen.text
+
+
+class TestStructReturnDefTags(unittest.TestCase):
+    """When StructReturnSimplifier keeps the call a return-slot block ends with and adds the return after it, the
+    return must not take the call's clobber_defs or extra_defs. Those tags name the definitions the call makes; a
+    return that carries them is taken for their definition, and once one of them is dead, AILSimplifier tries to
+    remove the return as a dead assignment."""
+
+    #: <core::num::error::TryFromIntError as core::fmt::Display>::fmt
+    FUNC_ADDR = 0x4C7230
+
+    def test_return_after_kept_call_has_no_def_tags(self):
+        proj = angr.Project(_rust_showcase_binary("hexyl_rustc198"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        proj.analyses.RustSymbolRecovery()
+        proj.analyses.TypeDBLoader()
+        # The first Rust decompilation stores the Rust prototypes it infers, and the second one reads the &mut
+        # Formatter it passes to Formatter::pad as a return slot. So its return-slot block ends in the tail call to
+        # pad, and that call carries clobber_defs.
+        for _ in range(2):
+            dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+                self.FUNC_ADDR, cfg=cfg.model, flavor="rust", use_cache=False
+            )
+            assert dec.codegen is not None and dec.codegen.text is not None
+            assert "<core::fmt::Formatter>::pad(" in dec.codegen.text, dec.codegen.text
+            assert dec.clinic is not None and dec.clinic.graph is not None
+            tagged = [
+                stmt
+                for block in dec.clinic.graph
+                for stmt in block.statements
+                if isinstance(stmt, Return) and (stmt.tags.get("clobber_defs") or stmt.tags.get("extra_defs"))
+            ]
+            assert not tagged, tagged
+
+
+class TestStructReturnKeptStore(unittest.TestCase):
+    """StructReturnSimplifier keeps a store to the return slot that a later store on the path overwrites when its
+    value is a call, because the call still runs. Paths can start in the same block, so a later path must not take
+    the kept store for its own return value: its return would replace the first one, and the call the first return
+    took from a later block would be lost."""
+
+    #: _dl_name_match_p, which calls strcmp through its PLT stub on the map's name and then on each name in its list
+    FUNC_ADDR = 0x483690
+    STRCMP_ADDR = 0x40D080
+
+    def test_both_calls_stay(self):
+        proj = angr.Project(os.path.join(bin_location, "tests", "x86_64", "langdetect_rust"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        proj.analyses.RustSymbolRecovery()
+        proj.analyses.TypeDBLoader()
+        strcmp = proj.kb.functions[self.STRCMP_ADDR].name
+        # The first Rust decompilation gives strcmp a struct return, so in the second one each call stores its result
+        # through the caller's rdi, parameter 0, and the four paths the pass folds all start in the entry block.
+        for _ in range(2):
+            dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+                self.FUNC_ADDR, cfg=cfg.model, flavor="rust", use_cache=False
+            )
+            assert dec.codegen is not None and dec.codegen.text is not None
+            assert dec.codegen.text.count(f"{strcmp}(") == 2, dec.codegen.text
 
 
 if __name__ == "__main__":
