@@ -191,7 +191,8 @@ class TestCommandLineInterface(unittest.TestCase):
         stdout, stderr = run_cli_interactive("disassemble", bin_path, "--functions", "main", "authenticate")
         assert "main:" in stdout
         assert "authenticate:" in stdout
-        assert "Disassembled" in stderr
+        # Summary on stderr for multiple functions, separated from the disassembly by a blank line
+        assert "\nDisassembled 2 functions\n" in stderr
 
     def test_decompile_missing_function_raises(self):
         bin_path = os.path.join(test_location, "x86_64", "fauxware")
