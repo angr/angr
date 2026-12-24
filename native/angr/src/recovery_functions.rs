@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
 use rustc_hash::FxHashMap;
@@ -866,7 +867,7 @@ pub struct RecoveryFunctions {
     pub callgraph: CallGraph,
     /// `factory(addr, syscall)` creates a missing function (and its record) on the Python side.
     pub factory: Option<Py<PyAny>>,
-    /// Lets the store create a missing function by itself when nothing but its address determines its record.
+    /// The data for creating missing plain functions without the factory.
     pub plain: Option<PlainFactory>,
     /// Opt-in log of function additions and removals.
     pub changes: ChangeLog,
@@ -876,8 +877,10 @@ pub struct RecoveryFunctions {
     python_calls: AtomicU64,
 }
 
-/// What tells whether a missing function is plain: no label, no hook, not a syscall address, and in an object whose
-/// binary name and PLT stubs the index has cached.
+/// The data for creating plain functions.
+///
+/// A plain function is neither hooked nor a syscall, and the index has cached the binary name and the PLT stubs of its
+/// object. We use the label of a plain function as its name.
 pub struct PlainFactory {
     labels: Py<PyAny>,
     hooks: Py<PyAny>,
@@ -1268,12 +1271,18 @@ impl RecoveryFunctions {
                 plain.index.clone_ref(py),
             )
         };
-        if labels.bind(py).contains(addr)?
-            || hooks.bind(py).contains(addr)?
-            || is_syscall_addr.bind(py).call1((addr,))?.is_truthy()?
-        {
+        if hooks.bind(py).contains(addr)? || is_syscall_addr.bind(py).call1((addr,))?.is_truthy()? {
             return Ok(false);
         }
+        let label = labels.bind(py).call_method1(intern!(py, "get"), (addr,))?;
+        let label = if label.is_none() {
+            None
+        } else {
+            let Ok(label) = label.cast_into::<PyString>() else {
+                return Ok(false);
+            };
+            Some(label.to_str()?.to_owned())
+        };
         let mut index = index.bind(py).shared_mut()?;
         let Some(is_plt) = index.plt_cached(addr) else {
             return Ok(false);
@@ -1283,7 +1292,8 @@ impl RecoveryFunctions {
             return Ok(false);
         }
         let binary_name = binary_name.map(str::to_owned);
-        let name = format!("sub_{addr:x}");
+        let is_default_name = label.is_none();
+        let name = label.unwrap_or_else(|| format!("sub_{addr:x}"));
         let binary_name = slf.shared_mut()?.shared_binary_name(binary_name);
         {
             let mut this = slf.shared_mut()?;
@@ -1291,7 +1301,7 @@ impl RecoveryFunctions {
             let rec = this.rec_mut(addr)?;
             rec.is_plt = is_plt;
             rec.name = name.clone();
-            rec.is_default_name = true;
+            rec.is_default_name = is_default_name;
             rec.binary_name = binary_name;
             this.update_returning_sets(addr, None);
         }
@@ -1341,9 +1351,9 @@ impl RecoveryFunctions {
         self.factory = Some(factory);
     }
 
-    /// Lets the store create missing plain functions without the factory. `labels` and `hooks` are the containers of
-    /// labelled and hooked addresses, `is_syscall_addr(addr)` tells syscall addresses, and `index` is the index of
-    /// the function manager.
+    /// Lets the store create missing plain functions without the factory. `labels` is the labels plugin, `hooks` is
+    /// the container of hooked addresses, `is_syscall_addr(addr)` returns whether an address is a syscall, and `index`
+    /// is the index of the function manager.
     pub fn set_plain_factory(
         &mut self,
         labels: Py<PyAny>,
