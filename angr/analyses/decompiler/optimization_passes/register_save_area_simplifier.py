@@ -12,6 +12,7 @@ from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
 from angr.calling_conventions import SimRegArg
 from angr.code_location import CodeLocation
+from angr.utils.ssa import get_vvar_uselocs
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -144,6 +145,11 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
 
     def _find_registers_restored_from_stack(self) -> list[list[tuple[int, int, CodeLocation]]]:
         all_results = []
+        # A restore puts back the value the caller had, so nothing in the function reads it. A stack load whose value
+        # the function goes on to use is not a restore: MSVC makes room for a small frame with `push ecx`, stores the
+        # stack cookie into the pushed slot, and loads ecx back from that slot to check the cookie. Taking that load for
+        # a restore of ecx deletes it, and WinStackCanarySimplifier no longer finds the check.
+        vvar_uses = get_vvar_uselocs(list(self._graph.nodes()))
         for ret_site in self._func.ret_sites + self._func.jumpout_sites:
             ret_blocks = list(self._get_blocks(ret_site.addr))
             if len(ret_blocks) == 1 and self.project.simos is not None and self.project.simos.name == "Win32":
@@ -185,7 +191,7 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
                             stack_offset = stmt.src.value.addr.offset
                             reg_offset += stmt.src.offset.value
 
-                        if stack_offset is not None:
+                        if stack_offset is not None and stmt.dst.varid not in vvar_uses:
                             codeloc = CodeLocation(
                                 block.addr, idx, block_idx=block.idx, ins_addr=stmt.tags.get("ins_addr", None)
                             )

@@ -42,10 +42,15 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         assert f"{callee.name}(" in dec.codegen.text
 
     @staticmethod
-    def _decompile_recording_save_areas(bin_path: str, func_addr: int, function_starts: list[int] | None = None):
+    def _decompile_recording_save_areas(
+        bin_path: str, func_addr: int, function_starts: list[int] | None = None, scoped: bool = False
+    ):
         """Decompile one function, returning the result and every save-area cache handed to the pass."""
-        proj = angr.Project(bin_path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(normalize=True, data_references=True, function_starts=function_starts)
+        if scoped:
+            proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, call_tree_depth=1)
+        else:
+            proj = angr.Project(bin_path, auto_load_libs=False)
+            cfg = proj.analyses.CFGFast(normalize=True, data_references=True, function_starts=function_starts)
         func = proj.kb.functions[func_addr]
 
         caches = []
@@ -116,6 +121,63 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         assert len(caches) == 1
         assert len(caches[0]) == 2
         assert "// esi" not in dec.codegen.text
+
+    def test_frame_slot_holding_the_stack_cookie(self):
+        # sub_412c0a makes room for two locals with `push ecx; push ecx`, stores the /GS cookie into the first slot
+        # (`mov [ebp-4], eax`), and reloads that slot into ecx for _security_check_cookie. So ecx looks stored at
+        # bp-0x8 and restored from bp-0x8. But the check reads the reloaded value, so the load is not a restore. If
+        # the pass pairs them, it deletes the cookie reload, WinStackCanarySimplifier no longer recognizes the check,
+        # and the output computes `_security_cookie ^ &v5` and passes the live-in ecx to `_security_check_cookie`.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "9888704382abfb694984c1c7a7707a45b4ebc406fc98d35622461077553aa797"
+        )
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x412C0A)
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        self._assert_save_areas_have_both_halves(caches)
+        ecx = dec.project.arch.registers["ecx"][0]
+        assert all(ecx not in info for info in caches)
+        assert "_security_cookie" not in dec.codegen.text
+        assert "_security_check_cookie" not in dec.codegen.text
+
+    def test_frame_slot_holding_the_stack_cookie_single_push(self):
+        # The same frame with one `push ecx`: sub_5792b0 stores the /GS cookie into the only pushed slot and reloads
+        # it into ecx for _security_check_cookie, so ecx looks stored and restored at bp-0x8 alone. That pair used to
+        # pass the pass's single-offset rule, so the cookie check stayed in the output even before stores and restores
+        # were matched by offset.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "a71a3c3b922705cb5e2d8aa9c74f5c73c47fb27f10b1327eb2bb054d99a14397"
+        )
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x5792B0, scoped=True)
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        self._assert_save_areas_have_both_halves(caches)
+        ecx = dec.project.arch.registers["ecx"][0]
+        assert all(ecx not in info for info in caches)
+        assert "_security_cookie" not in dec.codegen.text
+        assert "_security_check_cookie" not in dec.codegen.text
+
+    def test_frame_slot_reused_after_push_is_removed(self):
+        # sub_419c80 makes room for one stack argument with `push ecx`, writes the argument over the pushed slot with
+        # `mov [esp], 0`, calls sub_401730, and frees the slot with `pop ecx`. Nothing reads the popped ecx, so the
+        # push and the pop are still a save and a restore for the pass to remove, even though the slot is written in
+        # between. If the pass keeps them, the body starts with `v0 = v2;`, a store of the live-in ecx.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "736cb27201273f6c4f83da362c9595b50d12333362e02bc7a77dd327cc6b045a"
+        )
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x419C80, scoped=True)
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        self._assert_save_areas_have_both_halves(caches)
+        ecx = dec.project.arch.registers["ecx"][0]
+        assert any(ecx in info for info in caches)
+        assert "// ecx" not in dec.codegen.text
 
 
 if __name__ == "__main__":
