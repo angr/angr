@@ -406,6 +406,174 @@ class TestCallingConvention(TestCase):
             assert not cc.return_in_implicit_outparam(proto.returnty)
             assert len(cc.arg_locs(proto)) == 1
 
+    def _return_layout(self, cc, returnty):
+        ret_loc = cc.return_val(returnty)
+        if isinstance(ret_loc, SimReferenceArgument):
+            return ("by reference", ret_loc.ptr_loc, sorted(ret_loc.main_loc.get_footprint(), key=repr))
+        return sorted(ret_loc.get_footprint(), key=repr)
+
+    def test_systemv_amd64_returns_a_typeref_as_the_type_it_names(self):
+        # A C++ declaration names the classes it uses through the TypeRefs of the types store, so a callee can
+        # return a TypeRef. next_arg lays a TypeRef out as the type it names, and return_val must do the same:
+        # a std::vector<short> comes back through a hidden pointer in rdi, an int64_t in all of rax, a double
+        # in xmm0.
+        def vector():
+            return SimCppClass(
+                unique_name="std::vector<short>",
+                name="std::vector<short>",
+                members={
+                    "_M_start": SimTypePointer(types.SimTypeShort()),
+                    "_M_finish": SimTypePointer(types.SimTypeShort()),
+                    "_M_end_of_storage": SimTypePointer(types.SimTypeShort()),
+                },
+            )
+
+        named = [
+            ("int64_t", SimTypeLongLong),
+            ("real_t", SimTypeDouble),
+            ("pair_t", lambda: SimStruct({"x": SimTypeDouble(), "y": SimTypeDouble()}, name="pair")),
+            ("std::vector<short>", vector),
+            ("llvm::StringRef", lambda: SimCppClass(unique_name="StringRef", name="StringRef", members={}, size=32)),
+            ("unresolved", lambda: SimTypeRef("class Base::Type", SimCppClass)),
+        ]
+        arch = archinfo.ArchAMD64()
+        cc = SimCCSystemVAMD64(arch)
+        for name, make in named:
+            direct = make().with_arch(arch)
+            aliased = TypeRef(name, make()).with_arch(arch)
+            with self.assertNoLogs("angr.calling_conventions", level="ERROR"):
+                assert self._return_layout(cc, aliased) == self._return_layout(cc, direct), name
+                assert cc.return_in_implicit_outparam(aliased) == cc.return_in_implicit_outparam(direct), name
+                assert cc.arg_locs(SimTypeFunction([SimTypeInt()], aliased).with_arch(arch)) == cc.arg_locs(
+                    SimTypeFunction([SimTypeInt()], direct).with_arch(arch)
+                ), name
+
+        returned = TypeRef("std::vector<short>", vector()).with_arch(arch)
+        ret_loc = cc.return_val(returned)
+        assert isinstance(ret_loc, SimReferenceArgument)
+        assert ret_loc.ptr_loc == SimRegArg("rdi", 8)
+        assert cc.arg_locs(SimTypeFunction([SimTypeInt()], returned).with_arch(arch)) == [SimRegArg("rsi", 4)]
+        assert cc.return_val(TypeRef("int64_t", SimTypeLongLong()).with_arch(arch)) == SimRegArg("rax", 8)
+        assert cc.return_val(TypeRef("real_t", SimTypeDouble()).with_arch(arch)) == SimRegArg("xmm0", 8)
+
+    def test_arm_and_mips_o32_classify_every_register_scalar(self):
+        # Linux's prototypes pass a file descriptor as SimTypeFd, as in listen(fd_t, int). It is a SimTypeReg like
+        # SimTypeWideChar, and an enum is an integer too; SimCCSystemVAMD64._classify already says so.
+        for arch, cc_cls, regs in (
+            (archinfo.ArchARMEL(), SimCCARM, ["r0", "r1"]),
+            (archinfo.ArchARMHF(), SimCCARMHF, ["r0", "r1"]),
+            (archinfo.ArchMIPS32(), calling_conventions.SimCCO32, ["a0", "a1"]),
+        ):
+            cc = cc_cls(arch)
+            for scalar in (
+                types.SimTypeFd(),
+                types.SimTypeWideChar(),
+                types.SimTypeEnum({"A": 0, "B": 1}, name="choice"),
+            ):
+                proto = SimTypeFunction([scalar, SimTypeInt()], SimTypeInt()).with_arch(arch)
+                with self.assertNoLogs("angr.calling_conventions", level="ERROR"):
+                    locs = cc.arg_locs(proto)
+                assert len(locs) == len(regs), (cc_cls.__name__, scalar)
+                for loc, reg in zip(locs, regs):
+                    assert isinstance(loc, SimRegArg) and loc.reg_name == reg, (cc_cls.__name__, scalar)
+
+        # a float is a SimTypeReg as well, and still goes to a VFP register
+        cc = SimCCARMHF(archinfo.ArchARMHF())
+        proto = SimTypeFunction([types.SimTypeFloat(), SimTypeInt()], SimTypeInt()).with_arch(cc.arch)
+        assert cc.arg_locs(proto) == [SimRegArg("s0", 4), SimRegArg("r0", 4)]
+
+    @classmethod
+    def _locations(cls, loc):
+        # every location down to each field, with its register or stack slot, offset, size and is_fp
+        if isinstance(loc, SimRegArg):
+            return ("reg", loc.reg_name, loc.reg_offset, loc.size, loc.is_fp)
+        if isinstance(loc, SimStackArg):
+            return ("stack", loc.stack_offset, loc.size, loc.is_fp)
+        if isinstance(loc, SimStructArg):
+            return ("struct", {name: cls._locations(field) for name, field in loc.locs.items()})
+        if isinstance(loc, SimArrayArg):
+            return ("array", [cls._locations(elem) for elem in loc.locs])
+        if isinstance(loc, SimComboArg):
+            return ("combo", loc.is_fp, [cls._locations(piece) for piece in loc.locations])
+        if isinstance(loc, SimReferenceArgument):
+            return ("reference", cls._locations(loc.ptr_loc), cls._locations(loc.main_loc))
+        return repr(loc)
+
+    def _member_layout(self, cc, ty):
+        result = []
+        proto = SimTypeFunction([SimTypePointer(SimTypeChar()), ty, SimTypeInt()], ty).with_arch(cc.arch)
+        for what, layout in (("args", lambda: cc.arg_locs(proto)), ("ret", lambda: [cc.return_val(proto.returnty)])):
+            try:
+                result.append((what, [self._locations(loc) for loc in layout()]))
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                result.append((what, f"{type(e).__name__}: {e}"))
+        return result
+
+    def test_a_typeref_member_is_laid_out_as_the_type_it_names(self):
+        # The members of a C++ class can be TypeRefs of the types store, as a top-level argument can, so
+        # struct { real_t x; real_t y; } must be passed and returned like struct { double x; double y; }.
+        def point():
+            return SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="point")
+
+        shapes = {
+            # with_arch takes two structs of one name in a prototype for the same type, so each shape has its own
+            "two ints": lambda w: SimStruct({"a": w("int_t", SimTypeInt), "b": w("int_t", SimTypeInt)}, name="pair"),
+            "int64": lambda w: SimStruct({"a": w("i64_t", SimTypeLongLong)}, name="wide"),
+            "two doubles": lambda w: SimStruct({"x": w("real_t", SimTypeDouble), "y": w("real_t", SimTypeDouble)}),
+            "int and double": lambda w: SimStruct({"a": w("int_t", SimTypeInt), "x": w("real_t", SimTypeDouble)}),
+            "nested struct": lambda w: SimStruct({"p": w("point_t", point), "c": w("int_t", SimTypeInt)}, name="outer"),
+            "array": lambda w: SimStruct({"v": SimTypeFixedSizeArray(w("int_t", SimTypeInt), 2)}, name="vec"),
+            "union": lambda w: SimUnion({"i": w("i64_t", SimTypeLongLong), "x": w("real_t", SimTypeDouble)}),
+        }
+
+        def plain(_name, make):
+            return make()
+
+        def named(name, make):
+            return TypeRef(name, make())
+
+        conventions = [
+            cls
+            for cls in vars(calling_conventions).values()
+            if isinstance(cls, type) and issubclass(cls, SimCC) and cls.ARCH is not None
+        ]
+        assert len(conventions) > 20, len(conventions)
+        for cls in sorted(conventions, key=lambda c: c.__name__):
+            arch_cls = cls.ARCH
+            assert arch_cls is not None
+            cc = cls(arch_cls())  # type: ignore[reportCallIssue]
+            for shape, make in shapes.items():
+                with self.assertNoLogs("angr.calling_conventions", level="ERROR"):
+                    aliased = self._member_layout(cc, make(named))
+                self.assertEqual(aliased, self._member_layout(cc, make(plain)), f"{cls.__name__} {shape}")
+
+        # Spelled out, so that a layout both spellings get wrong in the same way cannot pass the check above
+        arch = archinfo.ArchAMD64()
+        reals = shapes["two doubles"](named).with_arch(arch)
+        in_xmm = ("struct", {"x": ("reg", "xmm0", 0, 8, True), "y": ("reg", "xmm1", 0, 8, True)})
+        cc = SimCCSystemVAMD64(arch)
+        assert self._locations(cc.return_val(reals)) == in_xmm
+        proto = SimTypeFunction([reals, SimTypeInt()], SimTypeInt()).with_arch(arch)
+        assert [self._locations(loc) for loc in cc.arg_locs(proto)] == [in_xmm, ("reg", "rdi", 0, 4, False)]
+        wide = shapes["int64"](named).with_arch(arch)
+        assert self._locations(cc.return_val(wide)) == ("struct", {"a": ("reg", "rax", 0, 8, False)})
+        cc = SimCCMicrosoftAMD64(arch)
+        assert self._locations(cc.return_val(wide)) == ("struct", {"a": ("reg", "rax", 0, 8, False)})
+        arch = archinfo.ArchARMEL()
+        cc = SimCCARM(arch)
+        proto = SimTypeFunction([shapes["two ints"](named), shapes["int64"](named)], SimTypeInt()).with_arch(arch)
+        assert [self._locations(loc) for loc in cc.arg_locs(proto)] == [
+            ("struct", {"a": ("reg", "r0", 0, 4, False), "b": ("reg", "r1", 0, 4, False)}),
+            ("struct", {"a": ("combo", False, [("reg", "r2", 0, 4, False), ("reg", "r3", 0, 4, False)])}),
+        ]
+        arch = archinfo.ArchRISCV64()
+        cc = SimCCRISCV64(arch)
+        proto = SimTypeFunction([shapes["int and double"](named)], SimTypeInt()).with_arch(arch)
+        assert self._locations(cc.arg_locs(proto)[0]) == (
+            "struct",
+            {"a": ("reg", "a0", 0, 4, False), "x": ("reg", "fa0", 0, 8, True)},
+        )
+
     def _arg_layout(self, cc, arg_types):
         proto = SimTypeFunction(arg_types, SimTypeInt()).with_arch(cc.arch)
         try:
