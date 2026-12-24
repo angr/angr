@@ -170,7 +170,7 @@ class RecursiveStructurer(Analysis):
         self.result = RedundantLabelRemover(self.result, jtc.jump_targets).result
 
         # remove empty nodes (if any)
-        self.result = EmptyNodeRemover(self.result, self.ail_manager).result
+        self.result = EmptyNodeRemover(self.result, self.ail_manager, cond_proc=self.cond_proc).result
 
         if self.structurer_cls is DreamStructurer:
             # remove conditional jumps

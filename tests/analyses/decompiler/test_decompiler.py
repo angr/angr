@@ -7781,6 +7781,24 @@ class TestDecompiler(unittest.TestCase):
         assert m is not None
         assert f"*(char *)((void*)&{m.group(1)} + 3)" in text
 
+    def test_call_folded_into_the_condition_of_an_empty_if_is_kept(self, decompiler_options=None):
+        # Go's runtime.closefd and runtime.mmap on 386 branch on the result of a syscall, and both arms only store into
+        # result slots that are dead. The call is folded into the branch condition, so the if with two empty arms that
+        # is left must not take the call with it.
+        bin_path = os.path.join(test_location, "i386", "go", "go1.27.1", "atomics")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True, data_references=True)
+        proj.analyses[CompleteCallingConventionsAnalysis].prep()(cfg=cfg.model, recover_variables=True)
+        for name, call in (
+            ("runtime.closefd", "close(a0);"),
+            ("runtime.mmap", "mmap2(a0, a1, a2, a3, a4, a5 >> 12);"),
+        ):
+            f = proj.kb.functions[name]
+            dec = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+            assert dec.codegen is not None and dec.codegen.text, f"Failed to decompile function {f!r}."
+            print_decompilation_result(dec)
+            assert call in dec.codegen.text, dec.codegen.text
+
 
 if __name__ == "__main__":
     unittest.main()

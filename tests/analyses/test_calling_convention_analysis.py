@@ -30,6 +30,7 @@ from angr.calling_conventions import (
     SimCCMicrosoftCdecl,
     SimCCMicrosoftFastcall,
     SimCCStdcall,
+    SimCCSyscall,
     SimCCSystemVAMD64,
     SimFunctionArgument,
     SimRegArg,
@@ -1183,6 +1184,35 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert _callsite_arg_count(("mipsel", "busybox"), 0x4506DC, 0x450700, 0x450708, 0x100, include_plt=True) == 0
         # mov w19, w0; bl 0x413210 after a call with five arguments
         assert _callsite_arg_count(("aarch64", "ld-linux-aarch64.so.1"), 0x410BC4, 0x410C7C, 0x410C80, 0x200) == 1
+
+    def test_x86_unprototyped_syscall_takes_its_arguments_in_registers(self):
+        # mmap2 is i386 syscall 192 and linux_kernel.py carries no prototype for it, so the
+        # convention has to come from the architecture's syscall ABI rather than from a
+        # declaration. sub_417950 is the loader's mmap wrapper and the `shr ebp, 0xc` in the block
+        # ending in `int 0x80` is the page shift of mmap2's sixth argument: all six are in ebx-ebp.
+        binary_path = os.path.join(test_location, "i386", "ld-linux.so.2")
+        proj, cfg = load_project_with_scoped_cfg(binary_path, 0x417950)
+
+        syscall = proj.kb.functions[0x7000C0]
+        assert syscall.is_syscall
+        assert syscall.get_prototype(None) is None, "the point of the fixture is the missing prototype"
+        callee = proj.analyses.CallingConvention(syscall, cfg=cfg.model, analyze_callsites=True)
+        assert isinstance(callee.cc, SimCCSyscall), callee.cc
+
+        # The prototype the decompiler prints at a call site is recovered separately, and it is
+        # the half that decides which locations are read.
+        callsite = proj.analyses.CallingConvention(
+            None,
+            analyze_callsites=True,
+            caller_func_addr=0x417950,
+            callsite_block_addr=0x417979,
+            callsite_insn_addr=0x417981,
+        )
+        assert isinstance(callsite.cc, SimCCSyscall), callsite.cc
+        assert callsite.prototype is not None
+        locs = callsite.cc.arg_locs(callsite.prototype)
+        assert all(isinstance(loc, SimRegArg) for loc in locs), locs
+        assert _reg_names(locs) == ["ebx", "ecx", "edx", "esi", "edi", "ebp"], locs
 
 
 if __name__ == "__main__":

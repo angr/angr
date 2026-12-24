@@ -5,8 +5,10 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 from angr import ailment, claripy
-from angr.ailment.expression import negate
+from angr.ailment import AILBlockViewer
+from angr.ailment.expression import BinaryOpKind, negate
 
+from .block_walkers import PURE_INTRINSIC_CALLS
 from .condition_processor import ConditionProcessor
 from .sequence_walker import SequenceWalker
 from .structurer_nodes import (
@@ -26,6 +28,47 @@ if TYPE_CHECKING:
     from angr.ailment import Manager
 
 
+class _ConditionCallCollector(AILBlockViewer):
+    """
+    Collect the calls that evaluating an expression makes, outermost first and in evaluation order. A call that is
+    evaluated only on some paths, in the right operand of && or || or in an arm of an ITE, clears ``unconditional``.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.unconditional = True
+        self._conditional_depth = 0
+
+    def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+        if isinstance(expr.target, str) and expr.target in PURE_INTRINSIC_CALLS:
+            super()._handle_Call(expr_idx, expr, stmt_idx, stmt, block)
+            return
+        # a statement making this call evaluates its arguments too, so the calls inside them are not collected
+        self.calls.append(expr)
+        if self._conditional_depth:
+            self.unconditional = False
+
+    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
+        if expr.op in (BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr):
+            self._handle_expr(0, expr.operands[0], stmt_idx, stmt, block)
+            self._handle_conditionally(1, expr.operands[1], stmt_idx, stmt, block)
+            return
+        super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+
+    def _handle_ITE(self, expr_idx, expr, stmt_idx, stmt, block):
+        self._handle_expr(0, expr.cond, stmt_idx, stmt, block)
+        self._handle_conditionally(1, expr.iftrue, stmt_idx, stmt, block)
+        self._handle_conditionally(2, expr.iffalse, stmt_idx, stmt, block)
+
+    def _handle_conditionally(self, expr_idx, expr, stmt_idx, stmt, block):
+        self._conditional_depth += 1
+        try:
+            self._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        finally:
+            self._conditional_depth -= 1
+
+
 class EmptyNodeRemover:
     """
     Rewrites a node and its children to remove empty nodes.
@@ -35,12 +78,22 @@ class EmptyNodeRemover:
 
     :ivar _claripy_ast_conditions:  True if all node conditions are claripy ASTs. False if all node conditions are AIL
                                     expressions.
+    :ivar _cond_proc:               Converts claripy conditions back to AIL expressions, so that the calls in the
+                                    condition of an if whose arms are both empty are kept. Without it, such a claripy
+                                    condition is removed together with its calls.
     """
 
-    def __init__(self, node, ail_manager: Manager, claripy_ast_conditions: bool = True):
+    def __init__(
+        self,
+        node,
+        ail_manager: Manager,
+        claripy_ast_conditions: bool = True,
+        cond_proc: ConditionProcessor | None = None,
+    ):
         self.root = node
         self.ail_manager = ail_manager
         self._claripy_ast_conditions = claripy_ast_conditions
+        self._cond_proc = cond_proc
 
         self.removed_sequences = []
         self.replaced_sequences = {}
@@ -134,8 +187,8 @@ class EmptyNodeRemover:
         false_node = self._walker._handle(node.false_node)
 
         if true_node is None and false_node is None:
-            # empty node
-            return None
+            # both arms are empty, but evaluating the condition may still call something
+            return self._condition_side_effects(node)
         if true_node is None and false_node is not None:
             # swap them
             return ConditionNode(
@@ -157,6 +210,37 @@ class EmptyNodeRemover:
         ):
             return node.true_node
         return ConditionNode(node.addr, node.reaching_condition, node.condition, true_node, false_node=false_node)
+
+    def _condition_side_effects(self, node: ConditionNode):
+        """
+        Return what stays of a condition node whose arms are both empty: nothing when evaluating its condition calls
+        nothing, a block of the calls when each of them is always evaluated, and the condition with an empty body when
+        a call is evaluated only on some paths.
+        """
+        cond = node.condition
+        if isinstance(cond, claripy.ast.Base):
+            if self._cond_proc is None or not self._cond_proc.claripy_ast_has_call(cond):
+                return None
+            cond = self._cond_proc.convert_claripy_bool_ast(cond)
+        if not isinstance(cond, ailment.Expr.Expression):
+            return None
+        collector = _ConditionCallCollector()
+        collector.walk_expression(cond)
+        if not collector.calls:
+            return None
+        if not collector.unconditional:
+            return ConditionNode(
+                node.addr,
+                node.reaching_condition,
+                node.condition,
+                ailment.Block(node.addr, 0, statements=[]),
+                false_node=None,
+            )
+        stmts = []
+        for call in collector.calls:
+            tags = {"ins_addr": call.tags["ins_addr"]} if "ins_addr" in call.tags else {}
+            stmts.append(ailment.Stmt.SideEffectStatement(self.ail_manager.next_atom(), call, **tags))
+        return ailment.Block(node.addr, 0, statements=stmts)
 
     def _handle_CascadingCondition(self, node: CascadingConditionNode, **kwargs):
         new_else_node = None if node.else_node is None else self._walker._handle(node.else_node)
