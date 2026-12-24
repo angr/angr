@@ -1135,6 +1135,7 @@ impl<'a> Parser<'a> {
             Some(t) => t,
             None => self.token()?,
         };
+        let type_start = tok.val;
         let mut at_type = false;
         let parsed = if tok.ty == TT::KwAuto {
             at_type = true;
@@ -1175,6 +1176,7 @@ impl<'a> Parser<'a> {
             match scoped {
                 Some(mut name) => {
                     name.classkey = Some(Cow::Owned(dtype.format()));
+                    name.text = name.text.and_then(|t| self.span(type_start, t));
                     dtype = self.cv_ptr_or_fn(
                         Ty::Type {
                             name,
@@ -2039,6 +2041,11 @@ impl<'a> Parser<'a> {
             return Err(self.err_next());
         };
         cmods.validate(false, false)?;
+        // `operator~` is not a conversion operator
+        if matches!(&ctype, Ty::Type { name, .. } if matches!(name.segs.as_slice(), [Seg::Name { name: n, spec: None, .. }] if n == "~"))
+        {
+            return Err(PErr::Parse);
+        }
         let mut rtype = self.cv_ptr(ctype)?;
         let lparen = self.must_be(|t| t == TT::LParen)?;
         let op_seg = Seg::Name {

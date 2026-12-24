@@ -202,9 +202,11 @@ pub fn func_out(f: &Func, placeholder_ret: bool) -> Proto {
         && let (Seg::Name { name: cls, .. }, Seg::Name { name: last, .. }) =
             (&f.name.segs[n - 2], &f.name.segs[n - 1])
     {
+        // the class name of an Itanium name may have an ABI tag
+        let cls = cls.split("[abi:").next().unwrap_or(cls);
         if last == cls {
             ctor = true;
-        } else if last.strip_prefix('~') == Some(cls.as_ref()) {
+        } else if last.strip_prefix('~') == Some(cls) {
             dtor = true;
         }
     }

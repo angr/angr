@@ -272,6 +272,31 @@ class TestCppDecl(unittest.TestCase):
             assert list(parsed) == [name]
             assert len(parsed[name].args) == arg_count, decl
 
+    def test_itanium_local_names_keep_the_enclosing_return_type(self):
+        # a demangler prints the return type of an enclosing function template as a part of the name
+        decl = "int* ns::f<int>(int*)::'lambda'(void const*)::_FUN(void const*)"
+        parsed, _ = parse_cpp_file(decl)
+        assert parsed is not None
+        assert list(parsed) == ["int* ns::f<int>(int*)::'lambda'(void const*)::_FUN"]
+        assert not cpp_decl_specifies_return_type(decl)
+
+        parsed, _ = parse_cpp_file("ns::g(void ns::f<int>(int*)::A*)")
+        assert parsed is not None
+        assert canonical_type(parsed["ns::g"].args[1]) == ["ptr", ["class", "void ns::f<int>(int*)::A"]]
+
+    def test_itanium_abi_tag_and_complement_operator(self):
+        parsed, _ = parse_cpp_file("std::ios_base::failure[abi:cxx11]::failure(std::error_code const&)")
+        assert parsed is not None
+        (proto,) = parsed.values()
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.ctor
+
+        decl = "ns::A::operator~() const"
+        parsed, _ = parse_cpp_file(decl)
+        assert parsed is not None
+        assert canonical_type(parsed["ns::A::operator~"].returnty) == ["bottom", "void"]
+        assert not cpp_decl_specifies_return_type(decl)
+
     def test_gcc_clones_have_no_prototype(self):
         for suffix in ("(.cold)", "(.isra.0)", "(.constprop.0)", "(.part.0)", "(.lto_priv.0)", "[clone .cold]"):
             assert parse_cpp_file(f"ns::f(int) {suffix}") == (None, None), suffix

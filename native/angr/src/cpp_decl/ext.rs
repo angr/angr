@@ -82,7 +82,7 @@ fn strip_requires(s: &str) -> &str {
     }
 }
 
-fn func_out_ext(f: &Func, placeholder_ret: bool) -> Proto {
+fn func_out_ext(f: &Func, placeholder_ret: bool, src: &str) -> Proto {
     let mut p = func_out(f, placeholder_ret);
     let n = f.name.segs.len();
     let scoped = |s: &Seg| matches!(s, Seg::Name { ext: Some(e), .. } if e.scope.is_some());
@@ -90,7 +90,17 @@ fn func_out_ext(f: &Func, placeholder_ret: bool) -> Proto {
         && f.name.segs[..n - 1].iter().any(scoped)
         && matches!(&f.name.segs[n - 1], Seg::Name { spec: None, .. })
     {
-        // the leading type is the return type of the enclosing function template
+        // The leading type is the return type of the enclosing function template. A demangler prints this type as
+        // a part of the name.
+        if p.ret.is_some()
+            && let Some(text) = f.name.text
+        {
+            let end = text.as_ptr() as usize + text.len();
+            let base = src.as_ptr() as usize;
+            if let Some(full) = end.checked_sub(base).and_then(|e| src.get(..e)) {
+                p.name = full.to_string();
+            }
+        }
         p.ret = None;
     }
     if n >= 2
@@ -162,7 +172,7 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
     let mut protos: Vec<Proto> = funcs
         .iter()
         .chain(methods.iter())
-        .map(|f| func_out_ext(f, retried))
+        .map(|f| func_out_ext(f, retried, &s))
         .collect();
     for p in &mut protos {
         p.is_thunk = is_thunk;
