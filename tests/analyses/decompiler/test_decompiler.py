@@ -48,6 +48,7 @@ from angr.analyses.decompiler.optimization_passes import (
 from angr.analyses.decompiler.optimization_passes.expr_op_swapper import OpDescriptor
 from angr.analyses.decompiler.structuring import STRUCTURER_CLASSES, PhoenixStructurer, SAILRStructurer
 from angr.analyses.decompiler.structuring.phoenix import MultiStmtExprMode
+from angr.analyses.decompiler.utils import sequence_to_blocks
 from angr.calling_conventions import default_cc
 from angr.codenode import FuncNode
 from angr.knowledge_base import KnowledgeBaseSnapshot
@@ -192,6 +193,41 @@ class TestDecompiler(unittest.TestCase):
         cfg = p.analyses[CFGFast].prep()(normalize=True, data_references=True)
         f = cfg.functions["loop"]
         return p, cfg, f
+
+    def test_while_header_keeps_phi_inputs(self):
+        # The header contains just a phi and the loop test. Losing the phi would let one-use
+        # folding remove the incoming definition if it also feeds a spill before the loop.
+        p, _, func = self._setup_decompiling_loop_x86_64()
+        manager = ailment.Manager()
+
+        def reg(varid):
+            return ailment.Expr.VirtualVariable(
+                manager.next_atom(), varid, 64, ailment.Expr.VirtualVariableCategory.REGISTER, oident=16
+            )
+
+        def const(value):
+            return ailment.Expr.Const(manager.next_atom(), value, 64)
+
+        entry, head, body, exit_ = (func.addr + i * 16 for i in range(4))
+        start = ailment.Block(entry, 4, statements=[ailment.Stmt.Assignment(0, reg(1), const(5), ins_addr=entry)])
+        phi = ailment.Expr.Phi(manager.next_atom(), 64, [((entry, 0), reg(1)), ((body, 0), reg(3))])
+        test = ailment.BinaryOp(manager.next_atom(), ailment.BinaryOpKind.CmpNE, [reg(2), const(0)], False, bits=1)
+        jump = ailment.Stmt.ConditionalJump(2, test, const(body), const(exit_), ins_addr=head)
+        header = ailment.Block(head, 4, statements=[ailment.Stmt.Assignment(1, reg(2), phi, ins_addr=head), jump])
+        step = ailment.BinaryOp(manager.next_atom(), ailment.BinaryOpKind.Sub, [reg(2), const(1)], False)
+        latch = ailment.Block(body, 4, statements=[ailment.Stmt.Assignment(3, reg(3), step, ins_addr=body)])
+        end = ailment.Block(exit_, 4, statements=[ailment.Stmt.Return(4, [reg(2)], ins_addr=exit_)])
+        graph = networkx.DiGraph([(start, header), (header, latch), (latch, header), (header, end)])
+        ri = p.analyses.RegionIdentifier(func, graph=graph, entry_node_addr=(entry, start.idx), ail_manager=manager)
+        rs = p.analyses.RecursiveStructurer(
+            ri.region, cond_proc=ri.cond_proc, ail_manager=manager, func=func, structurer_cls=SAILRStructurer
+        )
+        assert rs.result is not None and not rs.result_incomplete
+        assert any(
+            isinstance(stmt, ailment.Stmt.Assignment) and stmt.src == phi
+            for block in sequence_to_blocks(rs.result)
+            for stmt in block.statements
+        )
 
     @structuring_algo("dream")
     def test_decompiling_loop_x86_64(self, decompiler_options_dict: DecompilerOptionsDict):
@@ -5150,12 +5186,16 @@ class TestDecompiler(unittest.TestCase):
                 max_run = max(max_run, run)
             assert max_run < 3, f"a callee-saved register spill block survived: {max_run} consecutive copy statements"
 
-            # the "VEN_" tag test is structured as !(a != 'V' || b != 'E' || ...); negate() applies De Morgan
-            assert re.search(
-                r"if \((\w+)\[(\w+)\] == 86 && \1\[1 \+ \2\] == 69 && \1\[2 \+ \2\] == 78 && \1\[3 \+ \2\] == 95\)",
+            # A mismatch on any character of "VEN_" advances cx at 0x133cc. The updated index
+            # feeds both the bounds check and the next iteration, so it must be written back.
+            mismatch = re.search(
+                r"if \((\w+)\[(\w+)\] != 86 \|\| \1\[1 \+ \2\] != 69 \|\| \1\[2 \+ \2\] != 78 \|\| \1\[3 \+ \2\] != 95\)"
+                r"\s*\{\s*\*\(unsigned short \*\)&(\w+) = \(unsigned short\)\3 \+ 1;"
+                r"\s*if \([^\n]*\b\3\b[^\n]* >= [^\n]*\)\s*break;",
                 d.codegen.text,
             )
-            assert "!= 86 ||" not in d.codegen.text
+            assert mismatch is not None
+            assert f"{mismatch[2]} = {mismatch[3]} & 0xffff;" in d.codegen.text
 
     def test_test_binop_ret_dup(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "test.o")

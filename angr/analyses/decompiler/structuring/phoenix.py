@@ -592,11 +592,24 @@ class PhoenixStructurer(StructurerBase):
                 if head_block is not None:
                     if self.cond_proc.have_opposite_edge_conditions(full_graph_raw, head_block, left, right):
                         # c = !c
-                        if PhoenixStructurer._is_single_statement_block(node):
-                            # the single-statement-block check is to ensure we don't execute any code before the
-                            # conditional jump. this way the entire node can be dropped.
+                        if (
+                            self._is_single_statement_block(node)
+                            and (header := self._build_multistatementexpr_statements(node)) is not None
+                        ):
+                            # The jump becomes the loop condition. Keep the header phis so expression folding
+                            # can still see their incoming uses before dephication.
                             edge_cond_left = self.cond_proc.recover_edge_condition(full_graph_raw, head_block, left)
-                            new_node = SequenceNode(node.addr, nodes=[left])
+                            body = [left]
+                            _, phis = header
+                            if phis:
+                                stmts = self._collect_labels(node) + phis
+                                body.insert(
+                                    0,
+                                    node.copy(statements=stmts)
+                                    if isinstance(node, Block)
+                                    else Block(node.addr, 0, statements=stmts),
+                                )
+                            new_node = SequenceNode(node.addr, nodes=body)
                             loop_node = LoopNode("while", edge_cond_left, new_node, addr=node.addr)
 
                             self.replace_nodes_both(
