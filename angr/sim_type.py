@@ -4660,7 +4660,12 @@ def _parse_cpp_decl(cpp_decl: str) -> ParsedCppDecl:
     """
     This method is cached to avoid re-parsing of the same declaration, which happens a lot during decompilation.
     """
-    return parse_decl(cpp_decl)
+    parsed = parse_decl(cpp_decl, True)
+    protos = parsed[1]
+    if protos is not None and any(proto[9][4] is not None for proto in protos):
+        # The signature of a compiler-generated clone may differ from the declaration, so we do not use the declaration
+        return parse_decl(cpp_decl)
+    return parsed
 
 
 def cpp_decl_specifies_return_type(cpp_decl: str) -> bool:

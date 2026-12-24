@@ -6,7 +6,7 @@ use super::ast::{Func, Seg, Ty};
 use super::normalize::replace_ints;
 use super::proto::{Attempt, Parsed, Proto, func_out, two_attempts};
 
-const DATA_PREFIXES: [&str; 9] = [
+const DATA_PREFIXES: [&str; 8] = [
     "vtable for ",
     "VTT for ",
     "typeinfo for ",
@@ -15,7 +15,6 @@ const DATA_PREFIXES: [&str; 9] = [
     "guard variable for ",
     "reference temporary for ",
     "template parameter object for ",
-    "typeinfo name for ",
 ];
 
 const THUNK_PREFIXES: [&str; 4] = [
@@ -271,7 +270,7 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
         p.is_thunk = is_thunk;
         p.suffix = suffix.map(String::from);
     }
-    let ret_specified = !retried && protos[0].ret.is_some();
+    let ret_specified = protos[0].ctor || protos[0].dtor || (!retried && protos[0].ret.is_some());
     Some(Parsed {
         protos: Some(protos),
         ret_specified,

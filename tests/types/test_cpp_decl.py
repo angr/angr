@@ -115,8 +115,70 @@ class TestCppDecl(unittest.TestCase):
             ["fn", ["SimTypeInt", True], [["ptr", ["bottom", "void"]]], [], None],
         ]
 
+    def test_msvc_deleting_destructor(self):
+        parsed, _ = parse_cpp_file("public: virtual void * __cdecl A::`scalar deleting dtor'(unsigned int)")
+        assert parsed is not None
+        proto = parsed["A::`scalar deleting dtor'"]
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.dtor
+        assert proto.arg_names == ("this", "arg_0")
+        assert canonical_type(proto.args[1]) == ["SimTypeInt", False]
+        assert canonical_type(proto.returnty) == ["ptr", ["bottom", "void"]]
+
+    def test_msvc_thunks(self):
+        # an adjustor thunk has the signature of its target
+        adjustor = "[thunk]: public: virtual unsigned long __cdecl A::Release`adjustor{16}'(void)"
+        parsed, _ = parse_cpp_file(adjustor)
+        assert parsed is not None
+        proto = parsed["A::Release`adjustor{16}'"]
+        assert proto.arg_names == ("this",)
+        assert canonical_type(proto.returnty) == ["SimTypeLong", False]
+        assert cpp_decl_specifies_return_type(adjustor)
+
+        # the name of a vcall thunk does not have arguments or a return type
+        vcall = "[thunk]: __cdecl A::`vcall'{216, {flat}}"
+        parsed, _ = parse_cpp_file(vcall)
+        assert parsed is not None
+        proto = parsed["A::`vcall'{216, {flat}}"]
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.convention == "__cdecl"
+        assert proto.arg_names == ("this",)
+        assert not cpp_decl_specifies_return_type(vcall)
+
+    def test_msvc_local_lambda(self):
+        parsed, _ = parse_cpp_file(
+            "public: __cdecl `public: void __cdecl G::F(void)'::`10'::<lambda_1>::~<lambda_1>(void)"
+        )
+        assert parsed is not None
+        (proto,) = parsed.values()
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.dtor
+
+    def test_itanium_special_names(self):
+        for decl, name, arg_count in (
+            ("(anonymous namespace)::g(int, char*)", "(anonymous namespace)::g", 3),
+            ("non-virtual thunk to A::f(int)", "A::f", 2),
+            ("A::f(int)::'lambda'(long)::operator()(long) const", "A::f(int)::'lambda'(long)::operator()", 2),
+            ("std::string::substr[abi:cxx11](unsigned long) const", "std::string::substr[abi:cxx11]", 2),
+        ):
+            parsed, _ = parse_cpp_file(decl)
+            assert parsed is not None, decl
+            assert list(parsed) == [name]
+            assert len(parsed[name].args) == arg_count, decl
+
+    def test_gcc_clones_have_no_prototype(self):
+        for suffix in ("(.cold)", "(.isra.0)", "(.constprop.0)", "(.part.0)", "(.lto_priv.0)", "[clone .cold]"):
+            assert parse_cpp_file(f"ns::f(int) {suffix}") == (None, None), suffix
+
     def test_unparsable_declarations(self):
-        for decl in ("", "func", "vtable for A", "this is not c++ ((", "namespace a { void f(); }"):
+        for decl in (
+            "",
+            "func",
+            "vtable for A",
+            "public: static int A::count",
+            "this is not c++ ((",
+            "namespace a { void f(); }",
+        ):
             assert parse_cpp_file(decl) == (None, None), decl
 
     def test_batch_parsing(self):
