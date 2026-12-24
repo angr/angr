@@ -24,6 +24,12 @@ class PropagationManager(KnowledgeBasePlugin):
         """
         return prop_key in self._propagations
 
+    def is_empty(self) -> bool:
+        """
+        :return: True if there is no propagation result. False otherwise.
+        """
+        return not self._propagations
+
     def update(self, prop_key: tuple, model: PropagationModel) -> None:
         """
         Add the replacements to known propagations

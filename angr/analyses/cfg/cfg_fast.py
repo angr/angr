@@ -1179,7 +1179,12 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                     self._force_complete_scan,
                     self._force_smart_scan,
                 )
-            self._block_scanner.set_queue_empty(self._returning_analyzer, self._completed_filter, seed_stage)
+            self._block_scanner.set_queue_empty(
+                self._returning_analyzer,
+                self._completed_filter,
+                seed_stage,
+                not self._methods_unchanged("_discard_constant_propagations"),
+            )
 
     def _methods_unchanged(self, *names: str) -> bool:
         """

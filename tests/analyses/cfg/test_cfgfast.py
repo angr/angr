@@ -19,6 +19,7 @@ from angr.analyses.cfg.cfg_fast_soot import PendingJobs
 from angr.analyses.cfg.indirect_jump_resolvers import ArmElfFastResolver, ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
+from angr.knowledge_plugins.propagations.propagation_model import PropagationModel
 from tests.common import bin_location, broken, python_indirect_jump_resolvers
 
 l = logging.getLogger("angr.tests.test_cfgfast")
@@ -1159,30 +1160,66 @@ class TestCfgfast(unittest.TestCase):
     def test_rust_constant_resolver_cache_is_discarded(self):
         # the Rust ConstantResolver caches its results in the resolver chain
         path = os.path.join(test_location, "x86_64", "fauxware")
-        proj = angr.Project(path, auto_load_libs=False)
-        discard = CFGFast._discard_constant_propagations
         release = CFGFast._release_ijr_chain
         discarded_func_addrs: set[int] = set()
         left: list[int] = []
 
-        def record_discard(cfg, func_addrs):
-            cached = set(cfg._ijr_chain.cached_functions())
-            discarded_func_addrs.update(cached.intersection(func_addrs))
-            discard(cfg, func_addrs)
-            assert not cached.intersection(func_addrs).intersection(cfg._ijr_chain.cached_functions())
+        class RecordingCFGFast(CFGFast):
+            """
+            A CFGFast that records the functions whose cached results are discarded.
+            """
+
+            def _discard_constant_propagations(self, func_addrs):
+                assert self._ijr_chain is not None
+                cached = set(self._ijr_chain.cached_functions())
+                discarded_func_addrs.update(cached.intersection(func_addrs))
+                super()._discard_constant_propagations(func_addrs)
+                assert not cached.intersection(func_addrs).intersection(self._ijr_chain.cached_functions())
 
         def record_release(cfg):
             left.extend(cfg._ijr_chain.cached_functions())
             release(cfg)
 
-        with (
-            mock.patch.object(CFGFast, "_discard_constant_propagations", record_discard),
-            mock.patch.object(CFGFast, "_release_ijr_chain", record_release),
-        ):
-            cfg = proj.analyses.CFGFast()
+        # the block scanner calls an overridden _discard_constant_propagations
+        proj = angr.Project(path, auto_load_libs=False)
+        with mock.patch.object(CFGFast, "_release_ijr_chain", record_release):
+            cfg = proj.analyses[RecordingCFGFast].prep()()
         assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
         assert discarded_func_addrs and not left
         assert not proj.kb.propagations._propagations
+
+        # the block scanner updates the resolver chain by itself when there is no propagation result
+        proj = angr.Project(path, auto_load_libs=False)
+        with mock.patch.object(CFGFast, "_release_ijr_chain", record_release):
+            cfg = proj.analyses.CFGFast()
+        assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
+        assert not left
+        assert not proj.kb.propagations._propagations
+
+    def test_constant_propagations_added_during_scan_are_discarded(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        propagations = proj.kb.propagations
+        main_addr = proj.loader.find_symbol("main").rebased_addr
+        discarded_func_addrs: set[int] = set()
+        discard = propagations.discard
+
+        def record_discard(prop_key):
+            if propagations.exists(prop_key):
+                discarded_func_addrs.add(prop_key[1])
+            discard(prop_key)
+
+        def add_propagation(*args, **kwargs):  # pylint:disable=unused-argument
+            if main_addr not in discarded_func_addrs:
+                propagations.update(("FCP", main_addr), PropagationModel(("FCP", main_addr)))
+
+        propagations.discard = record_discard
+        assert propagations.is_empty()
+        cfg = proj.analyses.CFGFast(progress_callback=add_propagation)
+        assert cfg._block_scan_stats["qe:B.newly_completed"] > 0
+        # the result is discarded when main is completed, not at the end of the analysis
+        assert discarded_func_addrs == {main_addr}
+        assert propagations.is_empty()
 
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")
