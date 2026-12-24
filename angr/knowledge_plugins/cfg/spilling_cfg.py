@@ -15,12 +15,12 @@ from collections import defaultdict
 from collections.abc import Generator, Iterator
 from typing import TYPE_CHECKING, Literal, TypeGuard, overload
 
-import lmdb
 import networkx
 from archinfo.arch_soot import SootAddressDescriptor
 
 from angr.knowledge_plugins.native_addr import MAX_ADDR, is_native_addr
 from angr.rustylib.cfg.graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
+from angr.utils.lmdb import lmdb, lmdb_available
 
 from .block_id import BlockID
 from .cfg_node import CFGENode, CFGNode, bytes_mode_of
@@ -786,7 +786,7 @@ class SpillingCFG:
     def _init_paging(self) -> None:
         """Attach the segment backend when a budget is set."""
         g = self._graph
-        if self._segment_budget is None or self._rtdb is None or g.paged:
+        if not lmdb_available or self._segment_budget is None or self._rtdb is None or g.paged:
             return
         g.attach_backend(CFGSegmentStore(self._rtdb), self._segment_budget)
 

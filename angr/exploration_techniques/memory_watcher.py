@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-import psutil
+import sys
 
 from .base import ExplorationTechnique
+
+if sys.platform != "emscripten":
+    import psutil
+else:
+    psutil = None
 
 
 class MemoryWatcher(ExplorationTechnique):
@@ -19,6 +24,9 @@ class MemoryWatcher(ExplorationTechnique):
     """
 
     def __init__(self, min_memory=512, memory_stash="lowmem"):
+        if psutil is None:
+            raise RuntimeError("MemoryWatcher requires psutil, which is not available on Emscripten")
+
         super().__init__()
 
         if min_memory is not None:

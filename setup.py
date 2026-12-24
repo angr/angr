@@ -65,7 +65,14 @@ def configure_z3():
     tied to one Z3 release. On Windows the override has to name an import library, which the wheel
     does not ship, so one is generated from the wheel's DLL first. angr/_z3.py loads the wheel's
     libz3 at runtime everywhere.
+
+    A cross build must set Z3_LIBRARY_PATH_OVERRIDE, because the z3-solver wheel of the build
+    interpreter is for the host.
     """
+    os.environ.setdefault("Z3_NO_PKG_CONFIG", "1")
+    if "Z3_LIBRARY_PATH_OVERRIDE" in os.environ:
+        return
+
     try:
         library_dir = z3_loader().library_dir()
     except ImportError as err:
@@ -73,8 +80,7 @@ def configure_z3():
 
     if sys.platform == "win32":
         library_dir = build_z3_import_library(library_dir)
-    os.environ.setdefault("Z3_NO_PKG_CONFIG", "1")
-    os.environ.setdefault("Z3_LIBRARY_PATH_OVERRIDE", str(library_dir))
+    os.environ["Z3_LIBRARY_PATH_OVERRIDE"] = str(library_dir)
 
 
 def build_protos():
