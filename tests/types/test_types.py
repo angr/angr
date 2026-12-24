@@ -97,7 +97,7 @@ class TestTypes(unittest.TestCase):
         proto_1 = "void std::basic_string<CharT,Traits,Allocator>::push_back(CharT ch)"
         name, proto, _ = convert_cppproto_to_py(proto_1, with_param_names=True)
         assert proto is not None
-        assert name == "std::basic_string<CharT, Traits, Allocator>::push_back"
+        assert name == "std::basic_string<CharT,Traits,Allocator>::push_back"
         assert isinstance(proto.returnty, SimTypeBottom)
         assert isinstance(proto.args[0], SimTypePointer)  # this
         assert isinstance(proto.args[1], SimTypeChar)
@@ -105,7 +105,7 @@ class TestTypes(unittest.TestCase):
         proto_2 = "void std::basic_string<CharT,Traits,Allocator>::swap(basic_string& other)"
         name, proto, _ = convert_cppproto_to_py(proto_2, with_param_names=True)
         assert proto is not None
-        assert name == "std::basic_string<CharT, Traits, Allocator>::swap"
+        assert name == "std::basic_string<CharT,Traits,Allocator>::swap"
         assert isinstance(proto.returnty, SimTypeBottom)
         assert isinstance(proto.args[0], SimTypePointer)  # this
         assert isinstance(proto.args[1], SimTypeReference)

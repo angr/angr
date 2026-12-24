@@ -77,9 +77,6 @@ pub fn normalize(decl: &str) -> String {
     if s.starts_with("operator") {
         s.insert_str(0, "int ");
     }
-    if s.contains("__int") {
-        s = replace_ints(&s);
-    }
     if s.ends_with(';') {
         s.pop();
     }

@@ -211,6 +211,34 @@ mod tests {
     }
 
     #[test]
+    fn names_and_labels_are_written_text() {
+        let (_, p) = one(
+            "public: static void * __cdecl A<int const &>::operator new(unsigned __int64)",
+            false,
+        );
+        assert_eq!(p.name, "A<int const &>::operator new");
+        assert_eq!(p.args, vec![named("unsigned long long")]);
+
+        let (parsed, p) = one("ns::A::operator bool() const", false);
+        assert_eq!(p.name, "ns::A::operator bool");
+        assert!(parsed.ret_specified && p.ret == Some(named("bool")));
+
+        let (_, p) = one(
+            "void f(class std::vector<unsigned __int64, class std::allocator<unsigned __int64>> const &, int volatile *)",
+            false,
+        );
+        assert_eq!(
+            p.args,
+            vec![
+                TyOut::Ref(Box::new(named(
+                    "class std::vector<unsigned __int64, class std::allocator<unsigned __int64>>"
+                ))),
+                TyOut::Ptr(Box::new(named("int"))),
+            ]
+        );
+    }
+
+    #[test]
     fn constructors_and_conventions() {
         let (parsed, p) = one(
             "public: __cdecl ns::path::path<wchar_t[260], 0>(int)",

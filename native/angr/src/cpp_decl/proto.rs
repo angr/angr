@@ -2,12 +2,12 @@
 
 use super::ast::{Func, Seg, Ty, tokfmt};
 use super::lexer::{LexErr, TT, Tok, lex};
-use super::normalize::normalize;
+use super::normalize::{normalize, replace_ints};
 use super::parser::{PErr, Parser};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TyOut {
-    /// A named type. `label` does not include a leading `const`.
+    /// A named type. `label` is the name as it is written, without `const` and `volatile`.
     Named {
         label: String,
         is_struct: bool,
@@ -61,10 +61,11 @@ pub struct Parsed {
 fn ty_out(t: &Ty) -> TyOut {
     match t {
         Ty::Type { name, .. } => {
-            let full = t.format();
-            let label = match full.strip_prefix("const ") {
-                Some(l) => l.to_string(),
-                None => full,
+            let label = match name.segs.as_slice() {
+                // angr does not know the sized integer types of MSVC
+                [Seg::Fund(n)] if n.contains("__int") => replace_ints(n),
+                [Seg::Fund(n)] => n.to_string(),
+                _ => name.written().into_owned(),
             };
             TyOut::Named {
                 label,
@@ -126,7 +127,7 @@ fn convention_of<'a>(t: &'a Ty) -> Option<&'a str> {
 }
 
 pub fn func_out(f: &Func, placeholder_ret: bool) -> Proto {
-    let name = f.name.format();
+    let name = f.name.written().into_owned();
     let args: Vec<TyOut> = f.params.iter().map(|p| ty_out(&p.ty)).collect();
     let arg_names: Vec<String> = f
         .params

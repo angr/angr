@@ -84,6 +84,8 @@ pub struct PQName<'a> {
     pub segs: Vec<Seg<'a>>,
     pub classkey: Option<Cow<'static, str>>,
     pub has_typename: bool,
+    /// The name as it is written in the declaration.
+    pub text: Option<&'a str>,
 }
 
 impl<'a> PQName<'a> {
@@ -92,6 +94,7 @@ impl<'a> PQName<'a> {
             segs: vec![Seg::Auto],
             classkey: None,
             has_typename: false,
+            text: None,
         }
     }
 
@@ -124,6 +127,14 @@ impl<'a> PQName<'a> {
         let mut s = String::new();
         self.fmt(&mut s);
         s
+    }
+
+    /// The name as it is written in the declaration. We format the name if we do not have its text.
+    pub fn written(&self) -> Cow<'a, str> {
+        match self.text {
+            Some(t) => Cow::Borrowed(t),
+            None => Cow::Owned(self.format()),
+        }
     }
 }
 

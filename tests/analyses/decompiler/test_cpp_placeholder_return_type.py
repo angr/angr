@@ -118,7 +118,7 @@ class TestCppPlaceholderReturnType(unittest.TestCase):
         dec = proj.analyses.Decompiler(func, cfg=cfg.model, update_cache=False)
         assert dec.codegen is not None
         text = dec.codegen.text
-        assert re.search(r"^void operatordelete\[\]\(", text, re.MULTILINE) is not None
+        assert re.search(r"^void operator delete\[\]\(", text, re.MULTILINE) is not None
         assert re.search(r"\breturn \w", text) is None
 
     def test_declared_arguments_survive_decompilation(self):

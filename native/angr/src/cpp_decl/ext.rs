@@ -3,7 +3,6 @@
 //! We only use the extended grammar for a declaration that the strict grammar rejects.
 
 use super::ast::{Func, Seg};
-use super::normalize::replace_ints;
 use super::proto::{Attempt, Parsed, Prefix, Proto, func_out, two_attempts};
 
 const DATA_PREFIXES: [&str; 8] = [
@@ -148,11 +147,7 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
     }
     let (name, suffix) = strip_clone_suffix(name);
     let name = strip_requires(name);
-    let mut s = if name.contains("__int") {
-        replace_ints(name)
-    } else {
-        String::from(name)
-    };
+    let mut s = String::from(name);
     if s.ends_with(';') {
         s.pop();
     }

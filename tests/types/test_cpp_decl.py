@@ -134,6 +134,28 @@ class TestCppDecl(unittest.TestCase):
             ["fn", ["SimTypeInt", True], [["ptr", ["bottom", "void"]]], [], None, False],
         ]
 
+    def test_names_and_labels_are_demangler_text(self):
+        for decl, name in (
+            ("public: static void * __cdecl A::operator new(unsigned __int64)", "A::operator new"),
+            ("public: bool __cdecl A::operator bool(void) const", "A::operator bool"),
+            ("ns::A::operator bool() const", "ns::A::operator bool"),
+            ("ns::C<int const&>::operator()(int) const", "ns::C<int const&>::operator()"),
+            ("void * __cdecl operator new[](unsigned __int64)", "operator new[]"),
+        ):
+            parsed, _ = parse_cpp_file(decl)
+            assert parsed is not None, decl
+            assert list(parsed) == [name]
+            assert parsed[name].label == name
+
+        decl = "void f(class ns::A<unsigned __int64, struct ns::B const &> const &, struct ns::B *, int volatile *)"
+        parsed, _ = parse_cpp_file(decl)
+        assert parsed is not None
+        assert [canonical_type(arg) for arg in parsed["f"].args] == [
+            ["ref", ["class", "class ns::A<unsigned __int64, struct ns::B const &>"]],
+            ["ptr", ["struct", "ns::B"]],
+            ["ptr", ["SimTypeInt", True]],
+        ]
+
     def test_variadic_functions(self):
         for decl in (
             "int __cdecl ns::printf(char const *, ...)",

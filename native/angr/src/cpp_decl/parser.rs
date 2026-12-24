@@ -186,6 +186,8 @@ pub struct Parser<'a> {
     src: &'a str,
     /// The last token of the operator name being read.
     op_last: &'a str,
+    /// The last token that we took from the token stream.
+    last: &'a str,
     pub funcs: Vec<Func<'a>>,
     pub methods: Vec<Func<'a>>,
 }
@@ -201,6 +203,7 @@ impl<'a> Parser<'a> {
             ext,
             src,
             op_last: "",
+            last: "",
             funcs: Vec::new(),
             methods: Vec::new(),
         }
@@ -213,6 +216,18 @@ impl<'a> Parser<'a> {
         let pb = b.as_ptr() as usize + b.len();
         if pa >= base && pb <= base + self.src.len() && pa <= pb {
             self.src.get(pa - base..pb - base)
+        } else {
+            None
+        }
+    }
+
+    /// The source text from the start of `a` to the start of `b` without trailing spaces.
+    fn span_before(&self, a: &'a str, b: &'a str) -> Option<&'a str> {
+        let base = self.src.as_ptr() as usize;
+        let pa = a.as_ptr() as usize;
+        let pb = b.as_ptr() as usize;
+        if pa >= base && pb <= base + self.src.len() && pa <= pb {
+            self.src.get(pa - base..pb - base).map(str::trim_end)
         } else {
             None
         }
@@ -298,6 +313,7 @@ impl<'a> Parser<'a> {
                 ),
             });
             self.lex.truncate(at);
+            self.last = last;
             // The scope is not the parameter list of an operator declaration.
             is_op = false;
         }
@@ -343,7 +359,10 @@ impl<'a> Parser<'a> {
     #[inline]
     fn token(&mut self) -> R<Tok<'a>> {
         match self.lex.pop() {
-            Some(t) => Ok(t),
+            Some(t) => {
+                self.last = t.val;
+                Ok(t)
+            }
             None => Err(if self.bounded {
                 PErr::Parse
             } else {
@@ -355,7 +374,10 @@ impl<'a> Parser<'a> {
     #[inline]
     fn token_eof_ok(&mut self) -> R<Option<Tok<'a>>> {
         match self.lex.pop() {
-            Some(t) => Ok(Some(t)),
+            Some(t) => {
+                self.last = t.val;
+                Ok(Some(t))
+            }
             None if self.bounded => Err(PErr::Parse),
             None => Ok(None),
         }
@@ -364,7 +386,10 @@ impl<'a> Parser<'a> {
     #[inline]
     fn token_if(&mut self, f: impl Fn(TT) -> bool) -> R<Option<Tok<'a>>> {
         match self.lex.last() {
-            Some(t) if f(t.ty) => Ok(self.lex.pop()),
+            Some(t) if f(t.ty) => {
+                self.last = t.val;
+                Ok(self.lex.pop())
+            }
             Some(_) => Ok(None),
             None if self.bounded => Err(PErr::Parse),
             None => Ok(None),
@@ -379,7 +404,10 @@ impl<'a> Parser<'a> {
     #[inline]
     fn token_if_val(&mut self, f: impl Fn(&str) -> bool) -> R<Option<Tok<'a>>> {
         match self.lex.last() {
-            Some(t) if f(t.val) => Ok(self.lex.pop()),
+            Some(t) if f(t.val) => {
+                self.last = t.val;
+                Ok(self.lex.pop())
+            }
             Some(_) => Ok(None),
             None if self.bounded => Err(PErr::Parse),
             None => Ok(None),
@@ -945,6 +973,8 @@ impl<'a> Parser<'a> {
             Some(t) => t,
             None => self.token()?,
         };
+        let first = tok.val;
+        self.last = first;
         if !is_pqname_start(tok.ty) {
             return Err(PErr::Parse);
         }
@@ -982,6 +1012,7 @@ impl<'a> Parser<'a> {
                             segs: vec![Seg::Anon(self.anon_id)],
                             classkey: Some(key),
                             has_typename: false,
+                            text: None,
                         },
                         false,
                     ));
@@ -1033,6 +1064,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+            let name_end = self.last;
             let Some(colon) = self.token_is(TT::DblColon)? else {
                 break;
             };
@@ -1075,15 +1107,18 @@ impl<'a> Parser<'a> {
                 }
                 self.return_token(next);
                 self.return_token(colon);
+                self.last = name_end;
                 break;
             }
             tok = next;
         }
+        let text = self.span(first, self.last);
         Ok((
             PQName {
                 segs,
                 classkey,
                 has_typename,
+                text,
             },
             is_op,
         ))
@@ -1722,6 +1757,7 @@ impl<'a> Parser<'a> {
                                 segs: Vec::new(),
                                 classkey: None,
                                 has_typename: false,
+                                text: None,
                             },
                             c: false,
                             v: false,
@@ -1997,14 +2033,14 @@ impl<'a> Parser<'a> {
 
     /// _parse_operator_conversion
     fn parse_operator_conversion(&mut self, template: bool, parsed_type: Option<Ty<'a>>) -> R<()> {
-        self.must_be(|t| t == TT::KwOperator)?;
+        let op_tok = self.must_be(|t| t == TT::KwOperator)?;
         let (ctype, cmods) = self.parse_type(None, false)?;
         let Some(ctype) = ctype else {
             return Err(self.err_next());
         };
         cmods.validate(false, false)?;
         let mut rtype = self.cv_ptr(ctype)?;
-        self.must_be(|t| t == TT::LParen)?;
+        let lparen = self.must_be(|t| t == TT::LParen)?;
         let op_seg = Seg::Name {
             name: Cow::Borrowed("operator"),
             spec: None,
@@ -2029,18 +2065,21 @@ impl<'a> Parser<'a> {
                         Ty::Fn(f) => cur = &mut f.ret,
                     }
                 }
+                let text = name.text.and_then(|t| self.span_before(t, lparen.val));
                 let mut segs = name.segs;
                 segs.push(op_seg);
                 PQName {
                     segs,
                     classkey: None,
                     has_typename: false,
+                    text,
                 }
             }
             _ => PQName {
                 segs: vec![op_seg],
                 classkey: None,
                 has_typename: false,
+                text: self.span_before(op_tok.val, lparen.val),
             },
         };
         if self.parse_function(Some(rtype), pqname, template, None, false)? {
