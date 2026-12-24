@@ -87,7 +87,9 @@ class CleanupCodeRemover(OptimizationPass, CFGTransformationMixin, CFAMixin, SRD
                 else:
                     blocks_to_remove.add(block)
         for block in blocks_to_remove:
-            self.remove_block(block)
+            if not self.remove_block(block):
+                # remove_block() keeps the entry block; drop only its cleanup call
+                block.statements = block.statements[:-1]
 
     def _clean_return_exprs(self):
         for block in self._graph.nodes:

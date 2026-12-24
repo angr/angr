@@ -16,6 +16,10 @@ l = logging.getLogger(name=__name__)
 class CFGTransformationMixin:
     """Mixin providing CFG graph transformation operations (block removal, splitting, etc.)."""
 
+    # remove_block() never removes the block at this (address, index). OptimizationPass sets it to the function's entry;
+    # a mixin built on a bare graph does not have it.
+    entry_node_addr: tuple[int, int]
+
     def __init__(self, graph):
         self._graph: networkx.DiGraph = graph
         self._block_by_addr_and_idx: dict[tuple[int, int], Block] = {}
@@ -214,6 +218,10 @@ class CFGTransformationMixin:
         if block not in graph:
             l.warning("%s not in graph", block)
             return False
+        entry = getattr(self, "entry_node_addr", None)
+        if (block.addr, block.idx) == entry:
+            # the rest of the decompiler finds the entry block by its address
+            return False
 
         succs = list(graph.successors(block))
         num_successors = len(succs)
@@ -249,7 +257,7 @@ class CFGTransformationMixin:
         # Notice that old successors may not be connected to the predecessors of original block
         while succs:
             succ = succs.pop(0)
-            if succ in graph and graph.in_degree(succ) == 0:
+            if succ in graph and graph.in_degree(succ) == 0 and (succ.addr, succ.idx) != entry:
                 succs += list(self._graph.successors(succ))
                 graph.remove_node(succ)
                 if (succ.addr, succ.idx) in self._block_by_addr_and_idx:
