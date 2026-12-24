@@ -592,8 +592,7 @@ class FlagBitsToCondJumpRewriter(AILBlockRewriter):
             for term in kept:
                 stack_reads += stack_vvar_reads_in_expr(term)
             if stack_reads and (
-                block is None
-                or any(self._stack_read_clobbered(v, expr.varid, block, stmt_idx) for v in stack_reads)
+                block is None or any(self._stack_read_clobbered(v, expr.varid, block, stmt_idx) for v in stack_reads)
             ):
                 return expr
         if negated and len(kept) > 1:
@@ -2077,9 +2076,7 @@ class AILSimplifier(Analysis):
                 if not (isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable)):
                     continue
                 src = stmt.src
-                negated = (
-                    isinstance(src, UnaryOp) and src.op == UnaryOpKind.BitwiseNeg and src.operand.bits == src.bits
-                )
+                negated = isinstance(src, UnaryOp) and src.op == UnaryOpKind.BitwiseNeg and src.operand.bits == src.bits
                 if negated:
                     src = src.operand
                 if (

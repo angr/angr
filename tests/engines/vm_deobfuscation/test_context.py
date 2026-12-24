@@ -228,7 +228,7 @@ class TestVMDeobfuscationContext(unittest.TestCase):
             value = object()
             setattr(options, name, value)
             assert knob(proj, name) is value, name
-        assert DEFAULT_OPTIONS == VMDeobfuscationOptions()
+        assert VMDeobfuscationOptions() == DEFAULT_OPTIONS
 
     def test_unknown_options_raise(self):
         proj = _project()

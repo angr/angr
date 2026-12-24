@@ -362,9 +362,7 @@ class CallSiteMaker:
         tags.pop(VARIADIC_STACK_ARGS_TAG, None)
         if stack_arg_locs or variadic_unresolved:
             assert self._stack_pointer_tracker is not None or not stack_arg_locs
-            sp_offset = (
-                self._sp_offset_at_call(call_expr.tags) if self._stack_pointer_tracker is not None else None
-            )
+            sp_offset = self._sp_offset_at_call(call_expr.tags) if self._stack_pointer_tracker is not None else None
             # same adjustment as _resolve_stack_argument(): STACKARG_SP_DIFF is not always a call-time SP change
             # (Go on arm reserves 0(RSP) for the saved LR)
             ret_addr_size = (

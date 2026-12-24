@@ -132,7 +132,13 @@ def _same_through_defs(a: Expression, b: Expression, reader: VVarDefReader, use_
         )
     if not (isinstance(a, BinaryOp) and isinstance(b, BinaryOp)):
         return False
-    if a.signed != b.signed or a.op in FLOAT_FLAGGED_OPS or b.op in FLOAT_FLAGGED_OPS or a.vector_count or b.vector_count:
+    if (
+        a.signed != b.signed
+        or a.op in FLOAT_FLAGGED_OPS
+        or b.op in FLOAT_FLAGGED_OPS
+        or a.vector_count
+        or b.vector_count
+    ):
         return False
     a0, a1 = a.operands
     b0, b1 = b.operands

@@ -79,9 +79,7 @@ class TestReturnDuplicatorBranchArms(unittest.TestCase):
         other = _branch(m, 0x5000, 0x4000, 0x6000)
         ret = Block(0x4000, 1, statements=[Return(m.next_atom(), [Const(None, 0, 32)], ins_addr=0x4000)])
         end = Block(0x6000, 1, statements=[Return(m.next_atom(), [Const(None, 1, 32)], ins_addr=0x6000)])
-        graph = networkx.DiGraph(
-            [(head, arm_a), (head, arm_b), (arm_a, ret), (arm_b, ret), (other, ret), (other, end)]
-        )
+        graph = networkx.DiGraph([(head, arm_a), (head, arm_b), (arm_a, ret), (arm_b, ret), (other, ret), (other, end)])
 
         _duplicator(m)._analyze_core(graph)
 

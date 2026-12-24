@@ -140,9 +140,7 @@ class VMDeobfuscationContext:
         for name in sorted(_ADOPTED_NAMES.intersection(attrs)):
             value = attrs.pop(name)
             if name in OPTION_NAMES:
-                l.warning(
-                    "Setting project.%s is deprecated. Set vm_context(project).options.%s instead.", name, name
-                )
+                l.warning("Setting project.%s is deprecated. Set vm_context(project).options.%s instead.", name, name)
                 setattr(self.options, name, value)
             else:
                 l.warning("Setting project.%s is deprecated. Set vm_context(project).%s instead.", name, name)

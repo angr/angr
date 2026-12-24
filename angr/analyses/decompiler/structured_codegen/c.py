@@ -6379,10 +6379,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 shifted = self.default_simtype_from_bits(bits, signed=expr.op == BinaryOpKind.Sar)
                 lhs = CKeptCast(None, shifted, lhs, codegen=self)
 
-        if (
-            expr.op in {BinaryOpKind.Rol, BinaryOpKind.Ror, BinaryOpKind.Shr, BinaryOpKind.Sar}
-            and expr.operands[0].bits in {8, 16}
-        ):
+        if expr.op in {BinaryOpKind.Rol, BinaryOpKind.Ror, BinaryOpKind.Shr, BinaryOpKind.Sar} and expr.operands[
+            0
+        ].bits in {8, 16}:
             lhs = self._narrow_shift_operand(expr.op, lhs, expr.operands[0].bits)
 
         div_signed = None

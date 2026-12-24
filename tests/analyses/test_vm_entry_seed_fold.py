@@ -112,7 +112,7 @@ class TestEntrySeedFold(unittest.TestCase):
                 fresh = _project()
                 vm_context(fresh).options.vm_deob_entry_seeds = enabled
                 loaded, _ = load_decompilation_input(fresh, path)
-                (n,) = [x for x in loaded.transition_graph.nodes() if getattr(x, "irsb", None) is not None]
+                (n,) = (x for x in loaded.transition_graph.nodes() if getattr(x, "irsb", None) is not None)
                 results[enabled] = _consts(n.irsb)
         assert results == {True: {0: VIP, 5: 0x5A ^ KEY}, False: {}}
         # the in-process path folds the same tmps

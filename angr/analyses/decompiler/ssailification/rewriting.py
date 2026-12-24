@@ -330,8 +330,7 @@ class RewritingAnalysis:
                 arg_vvar is not None
                 and category == VirtualVariableCategory.STACK
                 and offset >= (arg_offset := arg_offset_by_varid[arg_vvar.varid])
-                and offset + size
-                > arg_offset + -(-arg_vvar.size // self.project.arch.bytes) * self.project.arch.bytes
+                and offset + size > arg_offset + -(-arg_vvar.size // self.project.arch.bytes) * self.project.arch.bytes
             ):
                 # the def starts at or inside the argument and runs past its stack slot (a read across adjacent slots);
                 # resizing the argument would make it own adjacent stack storage, so the def gets its own extern vvar

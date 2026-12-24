@@ -668,7 +668,7 @@ class TestDecompiledBinaries(unittest.TestCase):
     def test_read_of_an_array_that_a_call_fills_is_not_the_array(self):
         # a call fills the wide character at bp-0x74 through its address, and iswprint() takes its 4 bytes
         text = self._decompile("fmt_O0", 0x4047FA)
-        decl = re.search(r"^\s*(.*\b(\w+)(\[\d+\])?);  // \[bp-0x74\]", text, re.M)
+        decl = re.search(r"^\s*(.*\b(\w+)(\[\d+\])?);  // \[bp-0x74\]", text, re.MULTILINE)
         assert decl is not None
         if decl.group(3) is not None:
             assert f"iswprint({decl.group(2)})" not in text
@@ -677,7 +677,7 @@ class TestDecompiledBinaries(unittest.TestCase):
     def test_scanf_into_a_part_of_a_wider_variable(self):
         # sscanf("%u-%u") fills the two halves of the 8-byte variable at bp-0x580, which get_be64() also fills
         text = self._decompile("iprule.o", 0x400200)
-        decl = re.search(r"^\s*(.*?)\b(\w+);  // \[bp-0x580\]", text, re.M)
+        decl = re.search(r"^\s*(.*?)\b(\w+);  // \[bp-0x580\]", text, re.MULTILINE)
         assert decl is not None
         assert decl.group(1).strip() in {"unsigned long", "unsigned long long", "long", "long long"}
         assert f"&{decl.group(2)} + 1" not in text

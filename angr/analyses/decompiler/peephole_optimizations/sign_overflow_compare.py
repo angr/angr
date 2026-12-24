@@ -122,7 +122,11 @@ class _Linear:
             return _Linear.of(inner).scaled(-1).plus(_Linear(bits, -1))
         if isinstance(e, UnaryOp) and e.op == UnaryOpKind.Neg and e.operand.bits == bits:
             return _Linear.of(e.operand).scaled(-1)
-        if isinstance(e, BinaryOp) and e.op not in FLOAT_FLAGGED_OPS and e.operands[0].bits == e.operands[1].bits == bits:
+        if (
+            isinstance(e, BinaryOp)
+            and e.op not in FLOAT_FLAGGED_OPS
+            and e.operands[0].bits == e.operands[1].bits == bits
+        ):
             if e.op in (BinaryOpKind.Add, BinaryOpKind.Sub):
                 rhs = _Linear.of(e.operands[1])
                 return _Linear.of(e.operands[0]).plus(rhs if e.op == BinaryOpKind.Add else rhs.scaled(-1))

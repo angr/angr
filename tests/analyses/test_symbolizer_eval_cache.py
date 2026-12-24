@@ -10,9 +10,9 @@ import angr
 from angr import claripy
 from angr.analyses.symbolizer.symbolizer import PropagatorEmulatedEngine
 from angr.analyses.vm_deobfuscation.vm_deobfuscation import AndingSimSolver
+from angr.engines.vm_deobfuscation.context import vm_context
 from angr.errors import SimValueError
 from angr.state_plugins.solver import SimSolver
-from angr.engines.vm_deobfuscation.context import vm_context
 
 
 class TestSymbolizerEvalCache(unittest.TestCase):

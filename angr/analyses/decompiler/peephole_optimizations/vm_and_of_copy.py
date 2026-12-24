@@ -27,13 +27,7 @@ class AndOfCopy(PeepholeOptimizationExprBase):
     expr_classes = (BinaryOp,)
 
     def optimize(self, expr: BinaryOp, *, block_defs=None, block=None, stmt_idx=None, **kwargs):
-        if (
-            expr.op != BinaryOpKind.And
-            or expr.vector_count
-            or block_defs is None
-            or block is None
-            or stmt_idx is None
-        ):
+        if expr.op != BinaryOpKind.And or expr.vector_count or block_defs is None or block is None or stmt_idx is None:
             return None
         op0, op1 = expr.operands
         if op0.bits != expr.bits or op1.bits != expr.bits:

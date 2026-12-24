@@ -129,9 +129,7 @@ class TestFlagBitsIntoConditions(unittest.TestCase):
     def _escape(self, offset=-0x40):
         # a call that receives the address of a stack slot, which is the slot of the flags value by default
         addr = StackBaseOffset(next(self.idx), 64, offset)
-        return SideEffectStatement(
-            next(self.idx), Call(next(self.idx), "f", args=[addr], bits=64), ins_addr=0x401006
-        )
+        return SideEffectStatement(next(self.idx), Call(next(self.idx), "f", args=[addr], bits=64), ins_addr=0x401006)
 
     def _pointer_store(self):
         ptr = VirtualVariable(next(self.idx), 5, 64, VirtualVariableCategory.REGISTER, oident=72)
