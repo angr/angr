@@ -1073,8 +1073,20 @@ class DuplicationReverter(StructuringOptimizationPass):
                 if stmt_in_common:
                     break
 
+        if not stmt_in_common:
+            return False
+
         # must share a common dominator
-        return stmt_in_common and self.shared_common_conditional_dom((b0, b1), self.write_graph) is not None
+        graph = self.write_graph
+        assert graph is not None
+        dom = self.shared_common_conditional_dom((b0, b1), graph)
+        if dom is None:
+            return False
+
+        # The merged block is followed by the dominator's condition, which picks the successor of one block or the
+        # other. That is only right for alternatives: neither block may reach the other without passing the dominator.
+        graph_without_dom = nx.restricted_view(graph, [dom], [])
+        return not (nx.has_path(graph_without_dom, b0, b1) or nx.has_path(graph_without_dom, b1, b0))
 
     @staticmethod
     def _construct_goto_related_subgraph(base: Block, graph: nx.DiGraph, max_ancestors=5):
