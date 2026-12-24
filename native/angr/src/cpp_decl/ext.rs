@@ -4,7 +4,7 @@
 
 use super::ast::{Func, Seg};
 use super::normalize::replace_ints;
-use super::proto::{Attempt, Parsed, Proto, func_out, two_attempts};
+use super::proto::{Attempt, Parsed, Prefix, Proto, func_out, two_attempts};
 
 const DATA_PREFIXES: [&str; 8] = [
     "vtable for ",
@@ -113,10 +113,8 @@ fn func_out_ext(f: &Func, placeholder_ret: bool) -> Proto {
 }
 
 pub fn parse_ext(decl: &str) -> Option<Parsed> {
-    let mut name = decl.trim();
+    let (prefix, mut name) = Prefix::of(decl);
     let mut is_thunk = false;
-    let mut is_static = false;
-    let mut is_virtual = false;
     if DATA_PREFIXES.iter().any(|p| name.starts_with(p)) {
         return None;
     }
@@ -144,33 +142,9 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
             extended: true,
         });
     }
-    loop {
-        let before = name.len();
-        for pre in THUNK_PREFIXES {
-            if let Some(r) = name.strip_prefix(pre) {
-                name = r;
-                is_thunk = true;
-            }
-        }
-        for pre in ["public:", "protected:", "private:", "inline ", "friend "] {
-            name = name.strip_prefix(pre).unwrap_or(name);
-        }
-        if let Some(r) = name.strip_prefix("[thunk]:") {
-            name = r;
-            is_thunk = true;
-        }
-        if let Some(r) = name.strip_prefix("static ") {
-            name = r;
-            is_static = true;
-        }
-        if let Some(r) = name.strip_prefix("virtual ") {
-            name = r;
-            is_virtual = true;
-        }
-        name = name.trim();
-        if name.len() == before {
-            break;
-        }
+    while let Some(r) = THUNK_PREFIXES.iter().find_map(|pre| name.strip_prefix(pre)) {
+        name = r;
+        is_thunk = true;
     }
     let (name, suffix) = strip_clone_suffix(name);
     let name = strip_requires(name);
@@ -196,9 +170,8 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
         .map(|f| func_out_ext(f, retried))
         .collect();
     for p in &mut protos {
-        p.is_static = is_static;
-        p.is_virtual = is_virtual;
         p.is_thunk = is_thunk;
+        prefix.apply(p);
         p.suffix = suffix.map(String::from);
     }
     let ret_specified = protos[0].ctor || protos[0].dtor || protos[0].ret.is_some();

@@ -180,6 +180,66 @@ pub fn func_out(f: &Func, placeholder_ret: bool) -> Proto {
     }
 }
 
+/// The keywords that a demangler prints before a declaration.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Prefix {
+    /// The declaration has an access specifier, which MSVC names have for member functions only.
+    pub access: bool,
+    pub is_static: bool,
+    pub is_virtual: bool,
+    /// The declaration starts with `[thunk]:`.
+    pub msvc_thunk: bool,
+}
+
+impl Prefix {
+    /// Returns the keywords before `decl` and the rest of `decl`.
+    pub fn of(decl: &str) -> (Prefix, &str) {
+        let mut prefix = Prefix::default();
+        let mut rest = decl.trim();
+        loop {
+            let before = rest.len();
+            for access in ["public:", "protected:", "private:"] {
+                if let Some(r) = rest.strip_prefix(access) {
+                    rest = r;
+                    prefix.access = true;
+                }
+            }
+            for other in ["inline ", "friend "] {
+                rest = rest.strip_prefix(other).unwrap_or(rest);
+            }
+            if let Some(r) = rest.strip_prefix("[thunk]:") {
+                rest = r;
+                prefix.msvc_thunk = true;
+            }
+            if let Some(r) = rest.strip_prefix("static ") {
+                rest = r;
+                prefix.is_static = true;
+            }
+            if !rest.starts_with("virtual thunk to ")
+                && let Some(r) = rest.strip_prefix("virtual ")
+            {
+                rest = r;
+                prefix.is_virtual = true;
+            }
+            rest = rest.trim();
+            if rest.len() == before {
+                return (prefix, rest);
+            }
+        }
+    }
+
+    pub fn apply(&self, p: &mut Proto) {
+        p.is_static = self.is_static;
+        p.is_virtual = self.is_virtual;
+        p.is_thunk |= self.msvc_thunk;
+        // An MSVC name tells whether the function is a member. Other names do not, so each function with a
+        // qualified name stays a possible member.
+        if self.access || self.msvc_thunk || p.conv.is_some() {
+            p.is_method = (self.access && !self.is_static) || self.msvc_thunk;
+        }
+    }
+}
+
 pub(crate) enum Attempt<'a> {
     Ok(Vec<Func<'a>>, Vec<Func<'a>>),
     Fail,
@@ -231,11 +291,7 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
         unsupported: false,
         extended: false,
     };
-    // normalization removes these keywords, so we read them from the original text
-    let head = decl.split('(').next().unwrap_or("");
-    let is_static = head.starts_with("static ") || head.contains(": static ");
-    let is_virtual = head.starts_with("virtual ") || head.contains(": virtual ");
-    let is_thunk = head.starts_with("[thunk]:");
+    let prefix = Prefix::of(decl).0;
     match res {
         Attempt::Ok(funcs, methods) => {
             // The strict grammar reads the enclosing function of `f()::A::g()` as a return type, and the function
@@ -251,9 +307,7 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
             let mut protos: Vec<Proto> = Vec::with_capacity(funcs.len() + methods.len());
             for f in funcs.iter().chain(methods.iter()) {
                 let mut p = func_out(f, retried);
-                p.is_static = is_static;
-                p.is_virtual = is_virtual;
-                p.is_thunk = is_thunk;
+                prefix.apply(&mut p);
                 match protos.iter_mut().find(|q| q.name == p.name) {
                     Some(q) => *q = p,
                     None => protos.push(p),

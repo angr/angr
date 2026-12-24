@@ -193,6 +193,22 @@ mod tests {
     }
 
     #[test]
+    fn msvc_names_tell_member_functions() {
+        let (_, p) = one("public: static void __cdecl A::f(int)", false);
+        assert!(!p.is_method && p.is_static);
+        let (_, p) = one("void __cdecl ns::f(int)", false);
+        assert!(!p.is_method);
+        let (_, p) = one("protected: void __cdecl A::f(int)", false);
+        assert!(p.is_method);
+        let (_, p) = one("[thunk]: __cdecl A::`vcall'{216, {flat}}", true);
+        assert!(p.is_method && p.is_thunk);
+        let (_, p) = one("virtual thunk to A::f(int)", true);
+        assert!(p.is_method && p.is_thunk && !p.is_virtual);
+        let (_, p) = one("ns::f(int)", false);
+        assert!(p.is_method);
+    }
+
+    #[test]
     fn constructors_and_conventions() {
         let (parsed, p) = one(
             "public: __cdecl ns::path::path<wchar_t[260], 0>(int)",

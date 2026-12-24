@@ -4607,7 +4607,6 @@ def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTy
         returnty = SimTypeBottom(label="void")
     if not is_method:
         return SimTypeFunction(args, returnty, label=func_name, arg_names=arg_names)
-    # FIXME: We always assume that there is a "this" pointer but it is not the case for static methods.
     return SimTypeCppFunction(
         (SimTypePointer(pts_to=SimTypeBottom(label="void")), *args),
         returnty,

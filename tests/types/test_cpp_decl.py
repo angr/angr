@@ -100,6 +100,23 @@ class TestCppDecl(unittest.TestCase):
         assert proto.arg_names == ("this",)
         assert canonical_type(proto.returnty) == ["ptr", ["SimTypeChar"]]
 
+    def test_msvc_functions_without_this(self):
+        for decl in (
+            "public: static void __cdecl A::f(int)",
+            "void __cdecl ns::f(int)",
+            "bool __cdecl ns::operator==(struct ns::A const &, struct ns::A const &)",
+        ):
+            parsed, _ = parse_cpp_file(decl)
+            assert parsed is not None, decl
+            (proto,) = parsed.values()
+            assert not isinstance(proto, SimTypeCppFunction), decl
+            assert "this" not in proto.arg_names, decl
+
+        # an Itanium name does not tell whether the function is a member
+        parsed, _ = parse_cpp_file("ns::f(int)")
+        assert parsed is not None
+        assert parsed["ns::f"].arg_names == ("this", "arg_0")
+
     def test_itanium_name_has_placeholder_return_type(self):
         assert not cpp_decl_specifies_return_type("ns::C<int>::f(char const*, unsigned long) const")
         assert cpp_decl_specifies_return_type("void std::swap<int>(int&, int&)")
@@ -123,7 +140,7 @@ class TestCppDecl(unittest.TestCase):
             ("std::vector<int, std::allocator<int>>::vector(unsigned long)", True, False),
             ("std::vector<int, std::allocator<int>>::~vector()", False, True),
             ("A::A<int, void>(int*)", True, False),
-            ("void __cdecl ns::ns(int)", False, False),
+            ("public: void __cdecl A::A(int)", False, False),
         ):
             parsed, _ = parse_cpp_file(decl)
             assert parsed is not None, decl
