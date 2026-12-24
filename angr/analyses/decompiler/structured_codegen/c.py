@@ -502,6 +502,60 @@ def _is_anonymous_struct_or_union(ty) -> bool:
     return isinstance(ty, SimUnion) and ty.name == "<anon>"
 
 
+def _struct_members_held_by_value(ty, memo: set[int] | None = None):
+    """
+    Yield the named structs that a struct or a union holds by value: as a member, as the element of an array member,
+    or inside a union or an anonymous struct member, which print inline. A pointer member is left out, since C lets a
+    pointer name a struct that is defined later.
+    """
+    if memo is None:
+        memo = set()
+    memo.add(id(ty))
+    members = ty.members if isinstance(ty, SimUnion) else ty.fields
+    for member in members.values():
+        member = unpack_typeref(member)
+        while isinstance(member, SimTypeArray):
+            member = unpack_typeref(member.elem_type)
+        if isinstance(member, SimUnion) or (isinstance(member, SimStruct) and _is_anonymous_struct_or_union(member)):
+            if id(member) not in memo:
+                yield from _struct_members_held_by_value(member, memo)
+        elif isinstance(member, SimStruct):
+            yield member
+
+
+def _define_structs_before_their_holders(types: list) -> list:
+    """
+    Reorder struct definitions so that every named struct that a definition holds by value is defined before it, as C
+    needs a complete type there. Everything else keeps its place in ``types``. Where several structs share a name, a
+    member of that name stands for the first of them, which is the one that is defined.
+    """
+    first_by_name: dict[str, SimStruct] = {}
+    for ty in types:
+        if isinstance(ty, SimStruct) and ty.name and not _is_anonymous_struct_or_union(ty):
+            first_by_name.setdefault(ty.name, ty)
+    listed = {id(ty) for ty in types}
+    ordered = []
+    placed: set[int] = set()
+
+    def place(ty, holders: set[int]):
+        if id(ty) in placed or id(ty) in holders:
+            # placed already, or a struct that holds itself, which no C type can do
+            return
+        if isinstance(ty, SimStruct):
+            holders.add(id(ty))
+            for member in _struct_members_held_by_value(ty):
+                member = first_by_name.get(member.name, member) if member.name else member
+                if id(member) in listed:
+                    place(member, holders)
+            holders.discard(id(ty))
+        placed.add(id(ty))
+        ordered.append(ty)
+
+    for ty in types:
+        place(ty, set())
+    return ordered
+
+
 def _anonymous_struct_union_to_c_repr_chunks(ty, name, name_type, indent_str: str, indent_delta: int, memo: set[int]):
     """
     Render an anonymous struct or union inline, as ``struct { ... } name``.
@@ -1059,8 +1113,10 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                 )
                 return (type_layout_key(ty, layout_key_memo), tiebreak)
 
+            # The layout order does not follow nesting, so a struct held by value is then moved ahead of the first
+            # struct that holds it, which C cannot compile otherwise.
             emitted_struct_names: set[str] = set()
-            for ty in sorted(local_types, key=_local_type_sort_key):
+            for ty in _define_structs_before_their_holders(sorted(local_types, key=_local_type_sort_key)):
                 # drop unreferenced structs and anonymous ones
                 if (
                     not isinstance(ty, SimStruct)
