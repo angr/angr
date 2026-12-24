@@ -944,6 +944,9 @@ class SimCC:
             arg_type = arg_type.type
         if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
+        if opaque_cpp_class(arg_type):
+            assert arg_type.size is not None
+            arg_type = SimTypeNum(arg_type.size, signed=False).with_arch(self.arch)
         if isinstance(arg_type, (SimStruct, SimUnion, SimTypeFixedSizeArray)):
             raise TypeError(
                 f"{self} doesn't know how to store aggregate type {type(arg_type)}. Consider overriding next_arg to "
@@ -2972,7 +2975,111 @@ class SimCCAArch64(SimCC):
     RETURN_ADDR = SimRegArg("lr", 8)
     RETURN_VAL = SimRegArg("x0", 8)
     FP_RETURN_VAL = SimRegArg("d0", 8)
+    INDIRECT_RETURN_PTR = SimRegArg("x8", 8)
     ARCH = archinfo.ArchAArch64
+
+    # https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#parameter-passing
+    def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
+        if isinstance(arg_type, TypeRef):
+            arg_type = arg_type.type
+        if not isinstance(arg_type, (SimStruct, SimUnion)) or opaque_cpp_class(arg_type):
+            return super().next_arg(session, arg_type)
+
+        if self._passed_by_reference(arg_type):
+            ptr_loc = super().next_arg(session, SimTypePointer(SimTypeBottom()).with_arch(self.arch))
+            return SimReferenceArgument(ptr_loc, self._referenced_loc(arg_type))
+
+        # We do not use the remaining registers after a composite goes to the stack
+        hfa_members = self._hfa_members(arg_type)
+        if hfa_members is not None:
+            try:
+                fp_regs = [next(session.fp_iter) for _ in hfa_members]
+            except StopIteration:
+                return self._composite_on_stack(session, arg_type)
+            return self._hfa_loc(arg_type, iter(fp_regs))
+
+        if arg_type.alignment == 16 and session.int_iter.getstate() % 2 == 1:
+            next(session.int_iter)
+        try:
+            int_regs = [next(session.int_iter) for _ in range(self._composite_words(arg_type))]
+        except StopIteration:
+            return self._composite_on_stack(session, arg_type)
+        return refine_locs_with_struct_type(self.arch, int_regs, arg_type)
+
+    def return_val(self, ty, perspective_returned=False):
+        if ty._arch is None:
+            ty = ty.with_arch(self.arch)
+        if isinstance(ty, TypeRef):
+            ty = ty.type
+        if not isinstance(ty, (SimStruct, SimUnion)) or opaque_cpp_class(ty):
+            return super().return_val(ty, perspective_returned=perspective_returned)
+
+        if self._passed_by_reference(ty):
+            return SimReferenceArgument(self.INDIRECT_RETURN_PTR, self._referenced_loc(ty))
+        hfa_members = self._hfa_members(ty)
+        if hfa_members is not None:
+            return self._hfa_loc(ty, (SimRegArg(reg, self.arch.bytes) for reg in self.FP_ARG_REGS))
+        int_regs = [SimRegArg(reg, self.arch.bytes) for reg in self.ARG_REGS[: self._composite_words(ty)]]
+        return refine_locs_with_struct_type(self.arch, int_regs, ty)
+
+    def _composite_words(self, ty: SimStruct | SimUnion) -> int:
+        # We give a composite without known members one word
+        return max(1, (ty.size // self.arch.byte_width + self.arch.bytes - 1) // self.arch.bytes)
+
+    def _passed_by_reference(self, ty: SimStruct | SimUnion) -> bool:
+        """
+        :return: True if the caller passes a pointer to a copy of the composite. False otherwise.
+        """
+        if isinstance(ty, SimCppClass) and ty.vtable_ptrs:
+            return True
+        return self._hfa_members(ty) is None and self._composite_words(ty) > 2
+
+    def _referenced_loc(self, ty: SimStruct | SimUnion) -> SimFunctionArgument:
+        locs = [SimStackArg(i * self.arch.bytes, self.arch.bytes) for i in range(self._composite_words(ty))]
+        return refine_locs_with_struct_type(self.arch, locs, ty)
+
+    def _composite_on_stack(self, session: ArgSession, ty: SimStruct | SimUnion) -> SimFunctionArgument:
+        if ty.alignment == 16:
+            session.both_iter.setstate((session.both_iter.getstate() + 15) // 16 * 16)
+        locs = [next(session.both_iter) for _ in range(self._composite_words(ty))]
+        return refine_locs_with_struct_type(self.arch, locs, ty)
+
+    def _hfa_members(self, ty: SimType) -> list[SimTypeFloat] | None:
+        """
+        Return the members of a homogeneous floating-point aggregate. None if `ty` is not a homogeneous floating-point
+        aggregate.
+        """
+        members = self._fp_members(ty)
+        if members is None or not 1 <= len(members) <= 4:
+            return None
+        if any(member.size != members[0].size for member in members) or members[0].size * len(members) != ty.size:
+            return None
+        return members
+
+    def _fp_members(self, ty: SimType) -> list[SimTypeFloat] | None:
+        if isinstance(ty, SimTypeFloat):
+            return [ty] if ty.size <= self.arch.bits else None
+        if isinstance(ty, SimStruct):
+            submembers = [self._fp_members(subty) for subty in ty.fields.values()]
+        elif isinstance(ty, SimTypeFixedSizeArray) and ty.length is not None and ty.length <= 4:
+            submembers = [self._fp_members(ty.elem_type)] * ty.length
+        else:
+            return None
+        members = []
+        for submember in submembers:
+            if submember is None:
+                return None
+            members += submember
+        return members
+
+    def _hfa_loc(self, ty: SimType, fp_regs: Iterator[SimRegArg]) -> SimFunctionArgument:
+        if isinstance(ty, SimStruct):
+            return SimStructArg(ty, {name: self._hfa_loc(subty, fp_regs) for name, subty in ty.fields.items()})
+        if isinstance(ty, SimTypeFixedSizeArray):
+            assert ty.length is not None
+            return SimArrayArg([self._hfa_loc(ty.elem_type, fp_regs) for _ in range(ty.length)])
+        assert ty.size is not None
+        return next(fp_regs).refine(ty.size // self.arch.byte_width, is_fp=True, arch=self.arch)
 
 
 class SimCCAArch64LinuxSyscall(SimCCSyscall):
