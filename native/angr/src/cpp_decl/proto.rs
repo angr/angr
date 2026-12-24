@@ -1,6 +1,6 @@
 //! The entry point of the parser and the prototypes that it returns.
 
-use super::ast::{Func, Ty, tokfmt};
+use super::ast::{Func, Seg, Ty, tokfmt};
 use super::lexer::{LexErr, TT, Tok, lex};
 use super::normalize::normalize;
 use super::parser::{PErr, Parser};
@@ -98,6 +98,31 @@ fn ty_out(t: &Ty) -> TyOut {
     }
 }
 
+/// The calling convention that `t` names. The parser reads the calling convention of a declaration without a return
+/// type as the return type.
+fn convention_of<'a>(t: &'a Ty) -> Option<&'a str> {
+    if let Ty::Type {
+        name,
+        c: false,
+        v: false,
+    } = t
+        && name.segs.len() == 1
+        && name.classkey.is_none()
+        && let Seg::Name {
+            name: n,
+            spec: None,
+            ext: None,
+        } = &name.segs[0]
+        && matches!(
+            n.as_ref(),
+            "__cdecl" | "__clrcall" | "__stdcall" | "__fastcall" | "__thiscall" | "__vectorcall"
+        )
+    {
+        return Some(n);
+    }
+    None
+}
+
 pub fn func_out(f: &Func, placeholder_ret: bool) -> Proto {
     let name = f.name.format();
     let args: Vec<TyOut> = f.params.iter().map(|p| ty_out(&p.ty)).collect();
@@ -111,41 +136,39 @@ pub fn func_out(f: &Func, placeholder_ret: bool) -> Proto {
                 .unwrap_or_else(|| format!("arg_{i}"))
         })
         .collect();
-    let mut ctor = false;
-    let mut dtor = false;
-    let mut conv = f.conv.map(String::from);
-    if f.is_method {
-        let n = f.name.segs.len();
-        if n >= 2 {
-            let mut s1 = String::new();
-            let mut s0 = String::new();
-            f.name.segs[n - 2].fmt(&mut s1);
-            f.name.segs[n - 1].fmt(&mut s0);
-            if s0 == s1 {
-                ctor = true;
-            } else if s0.len() == s1.len() + 1 && s0.starts_with('~') && s0[1..] == s1 {
-                dtor = true;
-            }
-            if ctor || dtor {
-                // the parser reads a leading calling convention as the return type
-                if let Some(r) = &f.ret {
-                    conv = Some(r.format());
-                }
-            }
-        }
-    }
-    let ret = if ctor || dtor || placeholder_ret {
+    let mut conv = f.conv;
+    let mut ret = if placeholder_ret {
         None
     } else {
-        f.ret.as_ref().map(ty_out)
+        f.ret.as_ref()
     };
+    if let Some(c) = ret.and_then(convention_of) {
+        conv = Some(c);
+        ret = None;
+    }
+    let mut ctor = false;
+    let mut dtor = false;
+    let n = f.name.segs.len();
+    // A constructor or a destructor does not have a return type. Its name is the name of its class, and each name
+    // may have its own template arguments.
+    if ret.is_none()
+        && n >= 2
+        && let (Seg::Name { name: cls, .. }, Seg::Name { name: last, .. }) =
+            (&f.name.segs[n - 2], &f.name.segs[n - 1])
+    {
+        if last == cls {
+            ctor = true;
+        } else if last.strip_prefix('~') == Some(cls.as_ref()) {
+            dtor = true;
+        }
+    }
     Proto {
         is_method: f.is_method,
         name,
         args,
         arg_names,
-        ret,
-        conv,
+        ret: ret.map(ty_out),
+        conv: conv.map(String::from),
         ctor,
         dtor,
         variadic: f.vararg,
@@ -204,7 +227,7 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
     let found = matches!(res, Attempt::Ok(..));
     let mut out = Parsed {
         protos: None,
-        ret_specified: !op_hack && !(retried && found),
+        ret_specified: !op_hack && !found,
         unsupported: false,
         extended: false,
     };
@@ -215,10 +238,19 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
     let is_thunk = head.starts_with("[thunk]:");
     match res {
         Attempt::Ok(funcs, methods) => {
+            // The strict grammar reads the enclosing function of `f()::A::g()` as a return type, and the function
+            // name starts with the global scope
+            let global = |f: &Func| matches!(f.name.segs.first(), Some(Seg::Name { name, .. }) if name.is_empty());
+            if ext
+                && funcs.iter().chain(methods.iter()).any(global)
+                && let Some(p) = super::ext::parse_ext(decl)
+            {
+                return p;
+            }
             // a later declaration replaces an earlier declaration with the same name
             let mut protos: Vec<Proto> = Vec::with_capacity(funcs.len() + methods.len());
             for f in funcs.iter().chain(methods.iter()) {
-                let mut p = func_out(f, false);
+                let mut p = func_out(f, retried);
                 p.is_static = is_static;
                 p.is_virtual = is_virtual;
                 p.is_thunk = is_thunk;
@@ -227,6 +259,9 @@ pub fn parse(decl: &str, ext: bool) -> Parsed {
                     None => protos.push(p),
                 }
             }
+            out.ret_specified = protos
+                .first()
+                .is_some_and(|p| p.ctor || p.dtor || (!op_hack && p.ret.is_some()));
             out.protos = Some(protos);
         }
         Attempt::Unsupported => out.unsupported = true,

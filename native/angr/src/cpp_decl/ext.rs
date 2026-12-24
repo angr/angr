@@ -2,7 +2,7 @@
 //!
 //! We only use the extended grammar for a declaration that the strict grammar rejects.
 
-use super::ast::{Func, Seg, Ty};
+use super::ast::{Func, Seg};
 use super::normalize::replace_ints;
 use super::proto::{Attempt, Parsed, Proto, func_out, two_attempts};
 
@@ -83,36 +83,8 @@ fn strip_requires(s: &str) -> &str {
     }
 }
 
-fn is_convention_type(t: &Ty) -> Option<String> {
-    if let Ty::Type {
-        name,
-        c: false,
-        v: false,
-    } = t
-        && name.segs.len() == 1
-        && name.classkey.is_none()
-        && let Seg::Name {
-            name: n,
-            spec: None,
-            ext: None,
-        } = &name.segs[0]
-        && matches!(
-            n.as_ref(),
-            "__cdecl" | "__clrcall" | "__stdcall" | "__fastcall" | "__thiscall" | "__vectorcall"
-        )
-    {
-        return Some(n.to_string());
-    }
-    None
-}
-
 fn func_out_ext(f: &Func, placeholder_ret: bool) -> Proto {
     let mut p = func_out(f, placeholder_ret);
-    // the parser reads the calling convention of a declaration without a return type as the return type
-    if let Some(conv) = f.ret.as_ref().and_then(is_convention_type) {
-        p.conv = Some(conv);
-        p.ret = None;
-    }
     let n = f.name.segs.len();
     let scoped = |s: &Seg| matches!(s, Seg::Name { ext: Some(e), .. } if e.scope.is_some());
     if n >= 2
@@ -126,55 +98,14 @@ fn func_out_ext(f: &Func, placeholder_ret: bool) -> Proto {
         && let (Seg::Name { name: cls, .. }, Seg::Name { name: last, .. }) =
             (&f.name.segs[n - 2], &f.name.segs[n - 1])
     {
+        // the constructor and the destructor of an Itanium closure type do not have names
         if cls.starts_with('\'') && last.is_empty() {
             p.ctor = true;
             p.ret = None;
         } else if cls.starts_with('\'') && last == "~" {
             p.dtor = true;
             p.ret = None;
-        }
-    }
-    if n >= 2
-        && !p.ctor
-        && !p.dtor
-        && let (
-            Seg::Name {
-                name: cls,
-                spec: cspec,
-                ..
-            },
-            Seg::Name {
-                name: last,
-                spec,
-                ext,
-            },
-        ) = (&f.name.segs[n - 2], &f.name.segs[n - 1])
-    {
-        // A constructor template repeats the template arguments of the class before its own template arguments
-        let fmt = |name: &str, spec: &Option<Vec<_>>| {
-            let mut s = String::new();
-            Seg::Name {
-                name: name.into(),
-                spec: spec.clone(),
-                ext: None,
-            }
-            .fmt(&mut s);
-            s
-        };
-        if ext
-            .as_ref()
-            .is_some_and(|e| e.spec2.is_some() && e.scope.is_none())
-        {
-            let (a, b) = (fmt(cls, cspec), fmt(last, spec));
-            if a == b {
-                p.ctor = true;
-                p.ret = None;
-            } else if b.strip_prefix('~') == Some(a.as_str()) {
-                p.dtor = true;
-                p.ret = None;
-            }
-        }
-        if last.contains("deleting dtor'") || last.contains("deleting destructor'") {
+        } else if last.contains("deleting dtor'") || last.contains("deleting destructor'") {
             p.dtor = true;
         }
     }
@@ -270,7 +201,7 @@ pub fn parse_ext(decl: &str) -> Option<Parsed> {
         p.is_thunk = is_thunk;
         p.suffix = suffix.map(String::from);
     }
-    let ret_specified = protos[0].ctor || protos[0].dtor || (!retried && protos[0].ret.is_some());
+    let ret_specified = protos[0].ctor || protos[0].dtor || protos[0].ret.is_some();
     Some(Parsed {
         protos: Some(protos),
         ret_specified,

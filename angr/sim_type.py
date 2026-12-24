@@ -4598,7 +4598,13 @@ def _cpp_type_to_simtype(ty: CppType) -> SimType:
 def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTypeFunction:
     is_method, func_name, arg_types, arg_names, ret, convention, ctor, dtor, _, _ = proto
     args = tuple(_cpp_type_to_simtype(arg) for arg in arg_types)
-    returnty = SimTypeBottom() if ret is None else _cpp_type_to_simtype(ret)
+    if ret is not None:
+        returnty = _cpp_type_to_simtype(ret)
+    elif ctor or dtor:
+        returnty = SimTypeBottom()
+    else:
+        # the declaration does not have a return type, so we use `void` as a placeholder
+        returnty = SimTypeBottom(label="void")
     if not is_method:
         return SimTypeFunction(args, returnty, label=func_name, arg_names=arg_names)
     # FIXME: We always assume that there is a "this" pointer but it is not the case for static methods.

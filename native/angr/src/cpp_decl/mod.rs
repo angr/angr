@@ -193,6 +193,32 @@ mod tests {
     }
 
     #[test]
+    fn constructors_and_conventions() {
+        let (parsed, p) = one(
+            "public: __cdecl ns::path::path<wchar_t[260], 0>(int)",
+            false,
+        );
+        assert!(p.ctor && p.ret.is_none() && parsed.ret_specified);
+        assert_eq!(p.conv.as_deref(), Some("__cdecl"));
+
+        let (_, p) = one("std::vector<int>::~vector()", false);
+        assert!(p.dtor && p.conv.is_none());
+
+        // a function with a return type is not a constructor
+        let (_, p) = one("void __cdecl ns::ns(int)", false);
+        assert!(!p.ctor && p.ret == Some(named("void")));
+
+        let (parsed, p) = one("public: __cdecl A::f(int) const", false);
+        assert!(!p.ctor && p.ret.is_none() && !parsed.ret_specified);
+        assert_eq!(p.conv.as_deref(), Some("__cdecl"));
+
+        // the strict grammar reads the enclosing function as a return type
+        let (parsed, p) = one("ns::f()::A::~A()", true);
+        assert!(parsed.extended && p.dtor);
+        assert_eq!(p.name, "ns::f()::A::~A");
+    }
+
+    #[test]
     fn demangler_only_names_need_the_extended_grammar() {
         let dtor = "public: virtual void * __cdecl A::`scalar deleting dtor'(unsigned int)";
         assert!(parse(dtor, false).protos.is_none());

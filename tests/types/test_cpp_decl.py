@@ -115,6 +115,34 @@ class TestCppDecl(unittest.TestCase):
             ["fn", ["SimTypeInt", True], [["ptr", ["bottom", "void"]]], [], None],
         ]
 
+    def test_constructors_and_destructors(self):
+        for decl, ctor, dtor in (
+            ("public: __cdecl A::A(void)", True, False),
+            ("public: __cdecl ns::path::path<wchar_t[260], 0>(wchar_t const (&)[260], enum ns::format)", True, False),
+            ("public: virtual __cdecl A<int>::~A<int>(void)", False, True),
+            ("std::vector<int, std::allocator<int>>::vector(unsigned long)", True, False),
+            ("std::vector<int, std::allocator<int>>::~vector()", False, True),
+            ("A::A<int, void>(int*)", True, False),
+            ("void __cdecl ns::ns(int)", False, False),
+        ):
+            parsed, _ = parse_cpp_file(decl)
+            assert parsed is not None, decl
+            (proto,) = parsed.values()
+            assert isinstance(proto, SimTypeCppFunction)
+            assert (proto.ctor, proto.dtor) == (ctor, dtor), decl
+            assert cpp_decl_specifies_return_type(decl)
+
+    def test_msvc_name_without_return_type(self):
+        decl = "public: __cdecl A::f(int) const"
+        parsed, _ = parse_cpp_file(decl)
+        assert parsed is not None
+        proto = parsed["A::f"]
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.convention == "__cdecl"
+        assert not proto.ctor
+        assert canonical_type(proto.returnty) == ["bottom", "void"]
+        assert not cpp_decl_specifies_return_type(decl)
+
     def test_msvc_deleting_destructor(self):
         parsed, _ = parse_cpp_file("public: virtual void * __cdecl A::`scalar deleting dtor'(unsigned int)")
         assert parsed is not None
