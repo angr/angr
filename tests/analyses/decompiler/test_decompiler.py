@@ -6127,6 +6127,23 @@ class TestDecompiler(unittest.TestCase):
         # 0x4a8a8b, which nothing else reaches. the loop must keep that edge rather than be reached by a goto
         assert "LABEL_4a8a8b" not in d.codegen.text
 
+    def test_decompiling_abnormal_switch_case_case2_extra_head_into_return(self, decompiler_options=None):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "bytecode_loop_rechecks_opcode")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x4011F9, expand_call_tree=False, run_ccc=False)
+        f = proj.kb.functions[0x4011F9]  # run
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+        # the jump table at 0x40121e has two heads that check the opcode: the entry, and the bottom of the loop at
+        # 0x401235, whose other successor 0x401241 returns -1 and is reached from nowhere else. that edge must stay:
+        # without it the loop's check jumps to labels that are never printed, and opcode 0, which returns the
+        # accumulator, returns -1 instead
+        printed_labels = set(re.findall(r"^\s*(LABEL_\w+):", text, re.MULTILINE))
+        assert set(re.findall(r"goto (LABEL_\w+);", text)) <= printed_labels
+        m = re.search(r"case 0:\s*return ([^;]+);", text)
+        assert m is not None and m.group(1) != "0xffffffffffffffff"
+
     def test_decompiling_abnormal_switch_case_within_a_loop_with_redundant_jump(self, decompiler_options=None):
         bin_path = os.path.join(
             test_location, "x86_64", "windows", "0a9bd4898d4c966cda1102952a74b3b829581c5b6bbeb4c4e6a09cefde8c0d26"
