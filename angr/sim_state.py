@@ -57,6 +57,20 @@ merge_counter = itertools.count()
 
 
 # pylint: disable=not-callable
+_SIM_INSPECTOR_CLS = None
+_inspect_attributes = frozenset()
+
+
+def _sim_inspector_cls():
+    global _SIM_INSPECTOR_CLS, _inspect_attributes  # pylint:disable=global-statement
+    if _SIM_INSPECTOR_CLS is None:
+        from angr.state_plugins.inspect import SimInspector, inspect_attributes  # pylint:disable=import-outside-toplevel
+
+        _inspect_attributes = inspect_attributes
+        _SIM_INSPECTOR_CLS = SimInspector
+    return _SIM_INSPECTOR_CLS
+
+
 class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
     """
     The SimState represents the state of a program, including its memory, registers, and so forth.
@@ -94,6 +108,31 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
     jni_references: SimStateJNIReferences
     scratch: SimStateScratch
     heap: SimHeapBase
+
+    # state option -> (name of the plugin in the plugin preset, extra arguments of the plugin constructor)
+    _memory_plugins_by_option: dict[str, tuple[str, dict[str, Any]]] = {}
+    _registers_plugins_by_option: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    @classmethod
+    def register_memory_option(cls, option: str, plugin_name: str, registers: bool = False, **plugin_kwargs):
+        """
+        Make a state option select the memory plugin of new states. Options that are registered earlier take
+        precedence, and all registered options take precedence over `ABSTRACT_MEMORY`, `FAST_MEMORY` and
+        `FAST_REGISTERS`.
+
+        :param option:          The state option.
+        :param plugin_name:     Name of the memory plugin in the plugin preset.
+        :param registers:       True if the option selects the registers plugin instead of the memory plugin.
+        :param plugin_kwargs:   Extra arguments of the plugin constructor.
+        """
+        registry = cls._registers_plugins_by_option if registers else cls._memory_plugins_by_option
+        registry[option] = (plugin_name, plugin_kwargs)
+
+    def _plugin_selected_by_options(self, registry: dict[str, tuple[str, dict[str, Any]]]):
+        for option, selected in registry.items():
+            if option in self.options:
+                return selected
+        return None
 
     def __init__(
         self,
@@ -183,6 +222,21 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
                 sim_memory_cls = self.plugin_preset.request_plugin("javavm_memory")
                 sim_memory = sim_memory_cls(memory_id="mem")
 
+            elif (selected := self._plugin_selected_by_options(self._memory_plugins_by_option)) is not None:
+                plugin_name, plugin_kwargs = selected
+                sim_memory_cls = self.plugin_preset.request_plugin(plugin_name)
+                sim_memory = sim_memory_cls(
+                    cle_memory_backer=cle_memory_backer,
+                    dict_memory_backer=dict_memory_backer,
+                    memory_id="mem",
+                    permissions_map=permissions_map,
+                    default_permissions=default_permissions,
+                    stack_perms=stack_perms,
+                    stack_end=stack_end,
+                    stack_size=stack_size,
+                    **plugin_kwargs,
+                )
+
             elif o.ABSTRACT_MEMORY in self.options:
                 # We use SimAbstractMemory in static mode.
                 # Convert memory_backer into 'global' region.
@@ -244,6 +298,11 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
             if self._is_java_project and not self._is_java_jni_project:
                 sim_registers_cls = self.plugin_preset.request_plugin("keyvalue_memory")
                 sim_registers = sim_registers_cls(memory_id="reg")
+
+            elif (selected := self._plugin_selected_by_options(self._registers_plugins_by_option)) is not None:
+                plugin_name, plugin_kwargs = selected
+                sim_registers_cls = self.plugin_preset.request_plugin(plugin_name)
+                sim_registers = sim_registers_cls(memory_id="reg", endness=register_endness, **plugin_kwargs)
 
             elif o.FAST_REGISTERS in self.options:
                 sim_registers_cls = self.plugin_preset.request_plugin("fast_memory")
@@ -418,9 +477,22 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
     # Plugin accessors
     #
 
-    def _inspect(self, *args, **kwargs):
+    def _inspect(self, event_type, when, **kwargs):
         if self.supports_inspect:
-            self.inspect.action(*args, **kwargs)
+            inspector = self.inspect
+            if type(inspector) is _sim_inspector_cls() and not inspector._breakpoints.get(event_type, True):
+                # we inline SimInspector.action when the event has no breakpoint
+                attrs = inspector.attrs
+                for k, v in kwargs.items():
+                    if k not in _inspect_attributes:
+                        raise ValueError(
+                            f"Invalid inspect attribute {k} passed in. Should be one of: {_inspect_attributes}"
+                        )
+                    setattr(attrs, k, v)
+                if inspector.action_attrs_set:
+                    object.__setattr__(inspector, "action_attrs_set", False)
+            else:
+                inspector.action(event_type, when, **kwargs)
 
     def _inspect_getattr[T](self, attr: str, default_value: T):
         if self.supports_inspect:
@@ -496,6 +568,9 @@ class SimState[IPTypeConc, IPTypeSym](PluginHub[SimStatePlugin]):
 
         You may pass in any number of symbolic booleans as variadic positional arguments.
         """
+        if o.DROP_FALSE_CONSTRAINTS in self.options:
+            constraints = tuple(c for c in constraints if not self.solver.is_false(c))
+
         return self.solver.add(*constraints)
 
     def satisfiable(self, **kwargs):

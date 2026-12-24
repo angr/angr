@@ -2,10 +2,14 @@ use std::{
     collections::BTreeSet,
     fmt::Debug,
     hash::{Hash, Hasher},
-    sync::{Arc, atomic::AtomicU64},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
+    },
 };
 
 use crate::{
+    algorithms::simplify::KnownSlot,
     ast::op::{AstOp, AstOpChildIter, AstType},
     context::structural_hash,
     prelude::*,
@@ -26,6 +30,12 @@ pub struct AstNode<'c> {
     pub(crate) has_blocking_annotations: bool,
     /// Hash of this node's simplified form (`0` = none), resolved via the AST cache.
     pub(crate) simplified: AtomicU64,
+    /// Whether computing `simplified` met a division by a zero constant.
+    pub(crate) simplified_dbz: AtomicBool,
+    /// Whether `simplified` was computed with linear simplification.
+    pub(crate) simplified_linear: AtomicBool,
+    /// The known bits. The simplifier computes the known bits on demand.
+    pub(crate) known: KnownSlot,
 }
 
 impl Debug for AstNode<'_> {
@@ -91,6 +101,9 @@ impl<'c> AstNode<'c> {
             simplifiable,
             has_blocking_annotations,
             simplified: AtomicU64::new(0),
+            simplified_dbz: AtomicBool::new(false),
+            simplified_linear: AtomicBool::new(false),
+            known: KnownSlot::default(),
         }
     }
 
@@ -138,11 +151,26 @@ impl<'c> AstNode<'c> {
             simplifiable,
             has_blocking_annotations,
             simplified: AtomicU64::new(0),
+            simplified_dbz: AtomicBool::new(false),
+            simplified_linear: AtomicBool::new(false),
+            known: KnownSlot::default(),
         })
     }
 
     pub fn hash(&self) -> u64 {
         self.hash
+    }
+
+    /// The structural hash this node would have with no annotations. Annotations are
+    /// part of [`hash`](Self::hash), so a replacement registered for `x` does not match
+    /// `x` carrying an annotation; callers that want annotation-insensitive lookup key on
+    /// this instead.
+    pub fn hash_without_annotations(&self) -> u64 {
+        if self.annotations.is_empty() {
+            self.hash
+        } else {
+            structural_hash(self.ast_type, &self.op, &BTreeSet::new())
+        }
     }
 
     pub fn symbolic(&self) -> bool {
@@ -281,6 +309,12 @@ impl<T: Clone> IntoOwned<T> for &T {
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
+
+    #[test]
+    fn test_node_size() {
+        // every AST node pays for a new field, so a change of this size must be deliberate
+        assert_eq!(size_of::<AstNode>(), 128);
+    }
 
     #[test]
     fn test_variables_shared_with_covering_child() -> Result<(), ClarirsError> {

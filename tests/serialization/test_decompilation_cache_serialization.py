@@ -784,6 +784,28 @@ class TestSerializerRegistration(unittest.TestCase):
         assert not unregistered, f"CConstruct subclasses missing from the serializer dispatch table: {unregistered}"
 
 
+class TestKeptCastSerialization(unittest.TestCase):
+    def test_codegen_roundtrip_renders_kept_casts(self):
+        # mov eax, edi; mul esi; shl rdx, 32; or rax, rdx; ret
+        proj = angr.load_shellcode(b"\x89\xf8\xf7\xe6\x48\xc1\xe2\x20\x48\x09\xd0\xc3", "amd64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x400000])
+        codegen = proj.analyses.Decompiler(proj.kb.functions[0x400000], cfg=cfg.model).codegen
+        assert "(unsigned long long)a0 * a1" in codegen.text
+
+        kept = []
+
+        class Walker(c_codegen.CStructuredCodeWalker):
+            def handle_CKeptCast(self, obj):
+                kept.append(obj)
+                return super().handle_CKeptCast(obj)
+
+        Walker().handle(codegen.cfunc)
+        assert kept, "the product no longer needs a kept cast"
+
+        back = type(codegen).parse(codegen.serialize(), project=proj, kb=proj.kb)
+        assert back.text == codegen.text
+
+
 class TestVectorConvertSerialization(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -7,6 +7,7 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import archinfo
@@ -96,7 +97,7 @@ class TestS390XDecompilation(unittest.TestCase):
         a3 = func.prototype.arg_names[3] if func.prototype.arg_names else "a3"
         # the 4th parameter stays full-width and reaches the call to sub_4084f8 unchanged, and the loop reads the
         # result of the call in r2
-        assert f"= sub_4084f8(&v23, &v28, v36, {a3});" in text
+        assert re.search(rf"= sub_4084f8\(&v\d+, &v\d+, v\d+, {a3}\);", text) is not None
         # the narrowed call argument is the low half of r5, i.e., a truncation (not a load at &a3 + 4)
         assert f"(unsigned int){a3}," in text
         assert f"&{a3} + 4" not in text

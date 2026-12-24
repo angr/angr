@@ -101,6 +101,11 @@ class InlinedStringCopySimplifierBase(OptimizationPass):
     Helpers shared by the passes that fold constant writes into inlined string copy calls.
     """
 
+    # we only fold writes to concrete global addresses
+    ONLY_GLOBAL_DESTINATIONS = False
+    # we only fold writes to concrete global addresses in devirtualized code
+    _fold_global_stores = False
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._vvar_value_uses: dict[int, int] | None = None

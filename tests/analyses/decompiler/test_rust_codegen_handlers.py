@@ -252,8 +252,12 @@ class TestRustCodegenHandlers(unittest.TestCase):
         text = dec.codegen.text
         assert re.search(r"vvar_\d+\{", text) is None
         assert "& -0x40" not in text
-        # a later dynamic adjustment of the stack pointer still leaves a register variable
-        assert re.search(r"rsp = &v\d+ - v\d+", text) is not None
+        # the later dynamic adjustment of the stack pointer is the destination of the rep movsb
+        m = re.search(r"\b(v\d+) = &v\d+(?: as &u8)? - (v\d+)", text)
+        assert m is not None
+        # the store goes through the destination, and the count goes down
+        assert re.search(rf"\*\({m[1]}(?: as &u8)?\) = ", text) is not None
+        assert re.search(rf"\b{m[2]} -= 1;", text) is not None
 
 
 class TestRustStoreWidth(unittest.TestCase):

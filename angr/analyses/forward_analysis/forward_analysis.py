@@ -50,6 +50,7 @@ class ForwardAnalysis[AnalysisState, NodeType, JobType, JobKey, SuccessorType]:
         self,
         order_jobs=False,
         allow_merging=False,
+        allow_state_merging=None,
         allow_widening=False,
         status_callback: Callable[[ForwardAnalysis], Any] | None = None,
         graph_visitor: GraphVisitor[NodeType] | None = None,
@@ -67,6 +68,9 @@ class ForwardAnalysis[AnalysisState, NodeType, JobType, JobKey, SuccessorType]:
 
         self._order_jobs = order_jobs
         self._allow_merging = allow_merging
+        # Merging the input states of a node with several predecessors is different from merging jobs.
+        # The VM-deobfuscation analyses merge states without merging jobs.
+        self._allow_state_merging = self._allow_merging if allow_state_merging is None else allow_state_merging
         self._allow_widening = allow_widening
         self._status_callback = status_callback
         self._graph_visitor = graph_visitor
@@ -372,7 +376,7 @@ class ForwardAnalysis[AnalysisState, NodeType, JobType, JobKey, SuccessorType]:
             return None
         if len(all_input_states) == 1:
             return all_input_states[0]
-        if self._allow_merging:
+        if self._allow_state_merging:
             merged_state, _ = self._merge_states(node, *all_input_states)
             return merged_state
         return all_input_states[0]
@@ -406,11 +410,12 @@ class ForwardAnalysis[AnalysisState, NodeType, JobType, JobKey, SuccessorType]:
             except AngrSkipJobNotice:
                 # consume and skip this job
                 self._job_info_queue.popleft()
-                self._job_map.pop(self._job_key(job_info.job), None)
+                self._job_map.pop(job_info.key, None)
                 continue
 
-            # remove the job info from the map
-            self._job_map.pop(self._job_key(job_info.job), None)
+            # We remove the job info from the map with the key that the job was inserted under, because
+            # `_pre_job_handling` may change the key of the job.
+            self._job_map.pop(job_info.key, None)
             self._job_info_queue.popleft()
 
             self._process_job_and_get_successors(job_info)

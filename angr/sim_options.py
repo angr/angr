@@ -58,6 +58,9 @@ ABSTRACT_MEMORY = "ABSTRACT_MEMORY"
 
 # This causes symbolic memory to avoid performing symbolic reads and writes. Unconstrained results
 # are returned instead, if these options are present.
+# With REPLACEMENT_SOLVER, an address that the replacements of the solver make concrete is not a symbolic address. A
+# write to such an address is stored. A read from an address that has one solution under the state plugin
+# `partial_symbolic_constraint_solver`, when the state has this plugin, loads from that address.
 AVOID_MULTIVALUED_READS = "AVOID_MULTIVALUED_READS"
 AVOID_MULTIVALUED_WRITES = "AVOID_MULTIVALUED_WRITES"
 
@@ -153,6 +156,12 @@ SUPER_FASTPATH = "SUPER_FASTPATH"
 # use FastMemory for memory
 FAST_MEMORY = "FAST_MEMORY"
 
+# use the memory class of VM deobfuscation, which merges values to TOP, for memory or for registers
+TOP_LIST_MEMORY_CONSTANT_PROP = "TOP_LIST_MEMORY_CONSTANT_PROP"
+TOP_LIST_REGISTERS_CONSTANT_PROP = "TOP_LIST_REGISTERS_CONSTANT_PROP"
+TOP_LIST_MEMORY_SYMBOLIZER = "TOP_LIST_MEMORY_SYMBOLIZER"
+TOP_LIST_REGISTERS_SYMBOLIZER = "TOP_LIST_REGISTERS_SYMBOLIZER"
+
 # use FastMemory for registers
 FAST_REGISTERS = "FAST_REGISTERS"
 
@@ -217,6 +226,40 @@ VALIDATE_APPROXIMATIONS = "VALIDATE_APPROXIMATIONS"
 
 # use an experimental replacement solver
 REPLACEMENT_SOLVER = "REPLACEMENT_SOLVER"
+
+# The replacement solver also applies a replacement to the expressions that only differ from the replaced expression
+# in annotations, and the expressions that the replacement solver rebuilds lose their annotations.
+REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS = "REPLACEMENT_SOLVER_IGNORE_ANNOTATIONS"
+
+# The solver of the state evaluates a single value on a fresh z3 solver. By default, a single value comes from the
+# model of the persistent z3 solver of the state. The two solvers can select different values for an expression with
+# several solutions.
+FRESH_SOLVER_FOR_SINGLE_EVAL = "FRESH_SOLVER_FOR_SINGLE_EVAL"
+
+# The solver of the state enumerates several values and several rows on a packed bitvector, see
+# `claripy.Solver.packed_batch_eval`. By default, the solver enumerates them with a blocking clause for each row.
+PACKED_BATCH_EVAL = "PACKED_BATCH_EVAL"
+
+# When states are merged, the merged replacement solver gets the replacements of every merged state. The replacement
+# of a later state overwrites the replacement of an earlier state for the same expression, so the caller must make
+# sure that the replacements are valid on every merged path.
+MERGE_SOLVER_REPLACEMENTS = "MERGE_SOLVER_REPLACEMENTS"
+
+# Do not add the constraints that are concretely false to the state. Without this option, a false constraint makes the
+# state unsatisfiable.
+DROP_FALSE_CONSTRAINTS = "DROP_FALSE_CONSTRAINTS"
+
+# Do not track calls and returns in the callstack of each successor.
+NO_CALLSTACK_MANAGEMENT = "NO_CALLSTACK_MANAGEMENT"
+
+# When a SimProcedure returns, store 0 to the caller-saved registers of its calling convention, except the register of
+# the return value.
+SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS = "SIMPROCEDURES_ZERO_CALLER_SAVED_REGISTERS"
+
+# When cc_op is symbolic, the x86 and amd64 flag helpers return an unconstrained value instead of concretizing cc_op.
+# The name of the unconstrained value includes `state.globals["cur_block_id"]`, and this option only applies to the
+# states with `cur_block_id` in their globals.
+SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP = "SYMBOLIZE_FLAGS_ON_SYMBOLIC_CC_OP"
 
 # use a cache-less solver in claripy
 CACHELESS_SOLVER = "CACHELESS_SOLVER"

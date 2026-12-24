@@ -10,6 +10,7 @@ from .cfg_base import CFGBase
 from .cfg_emulated import CFGEmulated
 from .cfg_fast import CFGFast
 from .cfg_fast_soot import CFGFastSoot
+from .cfg_vm_deobfuscation import CFGVMDeobfuscation
 
 __all__ = (
     "CFG",
@@ -19,4 +20,5 @@ __all__ = (
     "CFGEmulated",
     "CFGFast",
     "CFGFastSoot",
+    "CFGVMDeobfuscation",
 )

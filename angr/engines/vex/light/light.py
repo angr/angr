@@ -47,13 +47,34 @@ class VEXMixin(SimEngine):
         return pyvex.get_type_size(ty) // getattr(getattr(getattr(self, "state", None), "arch", None), "byte_width", 8)
 
     def _handle_vex_stmt(self, stmt: pyvex.stmt.IRStmt):
-        handler = self._vex_stmt_handlers[stmt.tag_int]
+        try:
+            handler = self._vex_stmt_handlers[stmt.tag_int]
+        except IndexError:
+            handler = self._base_class_handler(self._vex_stmt_handlers, stmt, "_handle_vex_stmt_")
         handler(stmt)
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
-        handler = self._vex_expr_handlers[expr.tag_int]
+        try:
+            handler = self._vex_expr_handlers[expr.tag_int]
+        except IndexError:
+            handler = self._base_class_handler(self._vex_expr_handlers, expr, "_handle_vex_expr_")
         result = handler(expr)
         return self._instrument_vex_expr(result)
+
+    def _base_class_handler(self, handlers: list, obj, prefix: str):
+        """
+        Find the handler of an expression or a statement whose class is defined outside pyvex with a new tag.
+        We use the handler of the nearest class in the MRO with a handler.
+        """
+        for cls in type(obj).__mro__:
+            handler = getattr(self, prefix + cls.__name__, None)
+            if handler is not None:
+                break
+        else:
+            raise IndexError(f"No handler for {type(obj).__name__}")
+        if obj.tag_int == len(handlers):
+            handlers.append(handler)
+        return handler
 
     def _instrument_vex_expr(self, result):
         return result

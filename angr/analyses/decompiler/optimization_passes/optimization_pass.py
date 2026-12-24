@@ -18,6 +18,7 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.counters import ControlFlowStructureCounter
 from angr.analyses.decompiler.goto_manager import Goto, GotoManager
+from angr.analyses.decompiler.simplification_options import DEFAULT_SIMPLIFICATION_OPTIONS, SimplificationOptions
 from angr.analyses.decompiler.structuring import RecursiveStructurer, SAILRStructurer
 from angr.analyses.decompiler.utils import add_labels, is_empty_node, remove_edges_in_ailgraph
 from angr.rustylib.ailment import BinaryOpKind
@@ -68,6 +69,8 @@ class OptimizationPassStage(Enum):
     BEFORE_REGION_IDENTIFICATION = 9
     DURING_REGION_IDENTIFICATION = 10
     AFTER_STRUCTURING = 11
+    AFTER_SSA_LEVEL0_TRANSFORMATION = 12
+    BEFORE_STACK_SSA = 13
 
 
 class BaseOptimizationPass:
@@ -132,6 +135,9 @@ class OptimizationPass(BaseOptimizationPass):
     # self._scratch[_STRUCTURABILITY_CACHE_KEY] = weakref(graph), params for applying the structurability result
     _STRUCTURABILITY_CACHE_KEY = "structurability_cache"
 
+    #: Whether Clinic takes `vvar_id_start` from this pass when the pass does not output a graph.
+    KEEP_VVAR_IDS_WITHOUT_OUT_GRAPH = False
+
     def __init__(
         self,
         func,
@@ -156,9 +162,13 @@ class OptimizationPass(BaseOptimizationPass):
         peephole_optimizations=None,
         stack_pointer_tracker=None,
         notes: dict | None = None,
+        vm_deobfuscation: bool = False,
+        simplification_options: SimplificationOptions | None = None,
         **kwargs,
     ):
         super().__init__(func, manager)
+        self._vm_deobfuscation = vm_deobfuscation
+        self._simplification_options = simplification_options or DEFAULT_SIMPLIFICATION_OPTIONS
         # self._blocks is just a cache
         self._blocks_by_addr: dict[int, set[ailment.Block]] = blocks_by_addr or {}
         self._blocks_by_addr_and_idx: dict[tuple[int, int], ailment.Block] = blocks_by_addr_and_idx or {}
@@ -385,7 +395,12 @@ class OptimizationPass(BaseOptimizationPass):
     def _get_peephole_bundle(self) -> PeepholeOptimizationBundle:
         bundle: PeepholeOptimizationBundle | None = self._scratch.get("peephole_bundle")
         if bundle is None or not bundle.matches(
-            self.project, self.manager, self._func.addr, None, None, self._peephole_optimizations
+            self.project,
+            self.manager,
+            self._func.addr,
+            None,
+            None,
+            self._peephole_optimizations,
         ):
             bundle = PeepholeOptimizationBundle(
                 self.project,
@@ -421,6 +436,7 @@ class OptimizationPass(BaseOptimizationPass):
             self._func.addr,
             cached_propagator=cached_prop,
             peephole_bundle=self._get_peephole_bundle(),
+            propagate_stack_addresses=self._simplification_options.propagate_stack_addresses,
         )
         # update the cache
         if cache is not None:
@@ -445,6 +461,7 @@ class OptimizationPass(BaseOptimizationPass):
                 use_callee_saved_regs_at_return=False,
                 gp=self._func.info.get("gp", None) if self.project.arch.name in {"MIPS32", "MIPS64"} else None,
                 avoid_vvar_ids=self._avoid_vvar_ids,
+                simplification_options=self._simplification_options,
             )
             if simp.simplified:
                 graph = simp.func_graph
@@ -475,8 +492,18 @@ class SequenceOptimizationPass(BaseOptimizationPass):
     The base class for any sequence node optimization pass.
     """
 
-    def __init__(self, func, manager, seq=None, **kwargs):
+    def __init__(
+        self,
+        func,
+        manager,
+        seq=None,
+        vm_deobfuscation: bool = False,
+        simplification_options: SimplificationOptions | None = None,
+        **kwargs,
+    ):
         super().__init__(func, manager)
+        self._vm_deobfuscation = vm_deobfuscation
+        self._simplification_options = simplification_options or DEFAULT_SIMPLIFICATION_OPTIONS
         self.seq = seq
         self.out_seq = None
 
@@ -720,6 +747,7 @@ class StructuringOptimizationPass(OptimizationPass):
                 ail_manager=self.manager,
                 func=self._func,
                 structurer_cls=SAILRStructurer,
+                flatten_guard_chains=self._simplification_options.flatten_guard_chains,
             )
         # pylint:disable=broad-except
         except Exception:

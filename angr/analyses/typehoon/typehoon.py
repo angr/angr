@@ -6,7 +6,16 @@ from typing import TYPE_CHECKING
 
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.errors import AngrRuntimeError
-from angr.sim_type import SimStruct, SimTypeArray, SimTypePointer
+from angr.sim_type import (
+    SimStruct,
+    SimTypeArray,
+    SimTypeBottom,
+    SimTypeChar,
+    SimTypeInt,
+    SimTypeLongLong,
+    SimTypePointer,
+    SimTypeShort,
+)
 from angr.sim_variable import SimMemoryVariable, SimRegisterVariable, SimStackVariable, SimVariable
 
 from .simple_solver import SimpleSolver
@@ -146,12 +155,28 @@ class Typehoon(Analysis):
                     the_type = type_candidates[0]
                 else:
                     max_size = max(types_by_size.keys())
-                    the_type = types_by_size[max_size][0]  # TODO: Sort it
+                    widest = types_by_size[max_size]
+                    # The declaration of the variable shows an array or a struct before a scalar, so a variable that
+                    # is as wide as the array or the struct at its stack offset takes that type.
+                    composite = [
+                        t for t in widest if isinstance(t, SimStruct) or (isinstance(t, SimTypeArray) and t.length != 1)
+                    ]
+                    the_type = composite[0] if composite else widest[0]
             else:
                 the_type = type_candidates[0]
 
             if func_addr != "global":
                 the_type = self._flatten_pointer_to_array(the_type, self.project.arch)
+                one_object = isinstance(the_type, SimTypeArray) and the_type.length == 1
+                if one_object:
+                    # C11 6.5.6p7 treats an object as an array of length one
+                    the_type = the_type.elem_type
+
+                the_type = self._at_least_variable_sized(var, the_type, self.project.arch)
+                var_bits = (var.size or 0) * self.project.arch.byte_width
+                if one_object and the_type.size and the_type.size < var_bits:
+                    # The object only covers the leading bytes of the variable, so the type of the variable is unknown
+                    the_type = SimTypeBottom().with_arch(self.project.arch)
 
             name = the_type.name if isinstance(the_type, SimStruct) else None
             if func_addr == "global" and isinstance(the_type, SimStruct) and isinstance(var, SimMemoryVariable):
@@ -190,6 +215,22 @@ class Typehoon(Analysis):
                 for tv in tvs:
                     sizes[tv] = symbol.size
         return sizes
+
+    @staticmethod
+    def _at_least_variable_sized(var: SimVariable, the_type: SimType, arch) -> SimType:
+        """
+        Widen a char type or a short type to the integer type of the size of the variable when the variable is wider.
+
+        We do not change wider integer types, because the ABI passes an int in a 64-bit register.
+        """
+        if not isinstance(the_type, (SimTypeChar, SimTypeShort)) or not var.size:
+            return the_type
+        if the_type.size is None or the_type.size >= var.size * arch.byte_width:
+            return the_type
+        wider = {16: SimTypeShort, 32: SimTypeInt, 64: SimTypeLongLong}.get(var.size * arch.byte_width)
+        if wider is None:
+            return the_type
+        return wider(signed=the_type.signed).with_arch(arch)
 
     def _variable_manager_for(self, func_addr: int | str, flavor: str | None) -> VariableManagerInternal:
         if func_addr == "global":

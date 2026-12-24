@@ -12,6 +12,7 @@ import networkx
 
 from angr import claripy
 from angr.ailment.block import Block
+from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     BinaryOp,
     BinaryOpKind,
@@ -20,8 +21,17 @@ from angr.ailment.expression import (
     MultiStatementExpression,
     UnaryOp,
     UnaryOpKind,
+    VirtualVariable,
 )
-from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label, Return, Statement
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    IncompleteSwitchCaseHeadStatement,
+    Jump,
+    Label,
+    Return,
+    Statement,
+)
 from angr.analyses.decompiler.counters.call_counter import AILCallCounter
 from angr.analyses.decompiler.node_replacer import NodeReplacer
 from angr.analyses.decompiler.region_overlay import RegionOverlay, RegionOverlayGraph
@@ -29,6 +39,8 @@ from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
     BaseNode,
     BreakNode,
+    CascadingConditionNode,
+    CodeNode,
     ConditionalBreakNode,
     ConditionNode,
     ContinueNode,
@@ -44,7 +56,9 @@ from angr.analyses.decompiler.utils import (
     find_dispatch_jump_target,
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
+    is_empty_node,
     is_empty_or_label_only_node,
+    is_statement_terminating,
     last_node,
     remove_last_statement,
     remove_last_statements,
@@ -100,6 +114,17 @@ class MultiStmtExprMode(StrEnum):
     MAX_ONE_CALL = "Only when less than one call"
 
 
+class _VVarCollector(AILBlockViewer):
+    """Collect the IDs of the virtual variables that an expression reads."""
+
+    def __init__(self):
+        super().__init__()
+        self.varids: set[int] = set()
+
+    def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.varids.add(expr.varid)
+
+
 class PhoenixStructurer(StructurerBase):
     """
     Structure a region using a structuring algorithm that is similar to the one in Phoenix decompiler (described in the
@@ -122,6 +147,7 @@ class PhoenixStructurer(StructurerBase):
         use_multistmtexprs: MultiStmtExprMode = MultiStmtExprMode.MAX_ONE_CALL,
         multistmtexpr_stmt_threshold: int = 5,
         is_debug: bool | None = None,
+        flatten_guard_chains: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -179,6 +205,9 @@ class PhoenixStructurer(StructurerBase):
         # to be as close to the original algorithm as possible. for best results, enable this flag.
         self._improve_algorithm = improve_algorithm
         self._edge_virtualization_hints = []
+        self._flatten_guard_chains = flatten_guard_chains
+        # shared exits of guard chains that `_match_acyclic_ite` flattens into gotos
+        self._flat_guard_exits: set = set()
 
         # for each region, we only convert a switch-case head into an IncompleteSwitchCaseNode once. this is to avoid
         # loops of creating and unpacking IncompleteSwitchCaseNode (when the entire switch-case construct is not yet
@@ -1152,14 +1181,22 @@ class PhoenixStructurer(StructurerBase):
                     # don't enter loops because we can't rewrite a goto edge as break if the jump to the loop head is
                     # inside another loop
                     _, _, src_block = self._find_node_going_to_dst(src, dst, enter_loops=False)
-                    if src_block is None:
-                        # we can't find the source block, which is probably because the source block is within another
-                        # loop. keep that goto and remove the edge anyway
+                    if not isinstance(src_block, (Block, MultiNode)):
+                        # The jump to the successor is in another loop or in a branch, or it has been structured into a
+                        # BreakNode or a ConditionalBreakNode. We keep the jump and remove the edge.
+                        # Control may also reach the successor through the end of src, where no jump can become a
+                        # break, so we add a jump there.
+                        falls_through = fullgraph.out_degree[src] == 1 and self._may_fall_through(src)
                         self._region.mark_edge(src, dst, cyclic_refinement_outgoing=True)
-                    elif not isinstance(src_block, (Block, MultiNode)):
-                        # it has probably been structured into BreakNode or ConditionalBreakNode
-                        # just remove the edge
-                        self._region.mark_edge(src, dst, cyclic_refinement_outgoing=True)
+                        if falls_through:
+                            new_src = self._append_jump(src, dst)
+                            self.replace_nodes_both(src, new_src)
+                            if src is loop_head:
+                                loop_head = new_src
+                            if src is continue_node:
+                                continue_node = new_src
+                            self._replace_node_in_edge_list(outgoing_edges, src, new_src)
+                            self._replace_node_in_edge_list(continue_edges, src, new_src)
                     elif isinstance(self.cond_proc.get_last_statement(src_block), IncompleteSwitchCaseHeadStatement):
                         # the exit is a case of a lowered switch-case: the case stays in the head statement and
                         # becomes a goto (then a break) once the switch-case is structured. appending a break here
@@ -2786,14 +2823,19 @@ class PhoenixStructurer(StructurerBase):
                 # goto statement later.
                 entry_node = None
             else:
-                entry_node = next(
-                    iter(
-                        nn
-                        for nn in node_a_successors
-                        if nn.addr == entry_addr and (not isinstance(nn, (Block, MultiNode)) or nn.idx == entry_idx)
-                    ),
-                    None,
-                )
+                entry_nodes = [
+                    nn
+                    for nn in node_a_successors
+                    if nn.addr == entry_addr and (not isinstance(nn, (Block, MultiNode)) or nn.idx == entry_idx)
+                ]
+                # A case node and the default node may share an address, and the first block of a sequence tells them
+                # apart. This block may also be a renumbered copy of the recorded block, so we fall back to a node with
+                # another index if the node is not the default node.
+                entry_node = next((nn for nn in entry_nodes if self._node_has_block_idx(nn, entry_idx)), None)
+                if entry_node is None:
+                    entry_node = next(
+                        (nn for nn in entry_nodes if nn is not node_default or node_b_idx in {..., entry_idx}), None
+                    )
             if entry_node is None:
                 # Missing entries. They are probably *after* the entire switch-case construct. Replace it with an empty
                 # Goto node.
@@ -3376,6 +3418,77 @@ class PhoenixStructurer(StructurerBase):
 
     # other acyclic schemas
 
+    def _is_flat_guard_exit(self, graph, start_node, target) -> bool:
+        """
+        Check whether the edge from `start_node` to `target` should become `if (c) goto target;` instead of an if-then.
+
+        We flatten the edge when `target` is a dead end and `start_node` is the third or later of consecutive guards
+        that all branch to `target`. The guards are on the single path into `start_node`, and each guard is separated
+        from the next guard by a statement that its condition cannot absorb.
+        Once a target is flattened, the guards above it on the chain are flattened too. The outermost guard stays an
+        if-then.
+        """
+        if any(True for _ in graph.successors(target)):
+            return False
+        earlier = self._earlier_guards_to(graph, start_node, target, 2)
+        if earlier >= 2 or (earlier == 1 and target in self._flat_guard_exits):
+            self._flat_guard_exits.add(target)
+            return True
+        return False
+
+    @staticmethod
+    def _has_code(node) -> bool:
+        """
+        Check whether a guard segment holds a statement that its condition cannot absorb. The condition can absorb
+        labels, jumps and assignments to the variables that the final condition reads.
+        """
+        if isinstance(node, Block):
+            blocks = [node]
+        elif isinstance(node, MultiNode) and all(isinstance(n, Block) for n in node.nodes):
+            blocks = node.nodes
+        else:
+            # this node is already structured
+            return True
+        stmts = [stmt for block in blocks for stmt in block.statements if not isinstance(stmt, (Label, Jump))]
+        cond_vvars = set()
+        if stmts and isinstance(stmts[-1], ConditionalJump):
+            viewer = _VVarCollector()
+            viewer.walk_expression(stmts.pop().condition)
+            cond_vvars = viewer.varids
+        return any(
+            not (
+                isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable) and stmt.dst.varid in cond_vvars
+            )
+            for stmt in stmts
+        )
+
+    @staticmethod
+    def _earlier_guards_to(graph, start_node, target, limit: int) -> int:
+        """
+        Count the consecutive conditional nodes on the single path into `start_node` that also branch to `target`.
+        Each node must be followed by code before the next guard. We count up to `limit` nodes and follow the path
+        through nodes with a single predecessor and a single successor.
+        """
+        count, node, seen = 0, start_node, {start_node}
+        code_below = PhoenixStructurer._has_code(start_node)
+        while count < limit:
+            preds = list(graph.predecessors(node))
+            if len(preds) != 1 or preds[0] in seen:
+                break
+            node = preds[0]
+            seen.add(node)
+            succs = list(graph.successors(node))
+            if len(succs) == 2 and target in succs:
+                if not code_below:
+                    break
+                count += 1
+                code_below = PhoenixStructurer._has_code(node)
+            elif len(succs) == 1:
+                code_below = code_below or PhoenixStructurer._has_code(node)
+            else:
+                break
+        return count
+
     def _has_pending_in_edge(self, full_graph_raw, node) -> bool:
         """
         Whether an edge into node is hidden by a cyclic-refinement mark: a loop was refined with node as its
@@ -3515,6 +3628,13 @@ class PhoenixStructurer(StructurerBase):
                     full_graph, left
                 ) and not self._is_node_unstructured_switch_case_head_or_dispatch_node(full_graph, right):
                     if self.cond_proc.have_opposite_edge_conditions(full_graph, start_node, left, right):
+                        if (
+                            self._flatten_guard_chains
+                            and self._is_flat_guard_exit(full_graph, start_node, right)
+                            and self._virtualize_edge(start_node, right)
+                        ):
+                            # we emit `if (c) goto right;` and put left in sequence
+                            return True
                         # c = !c
                         edge_cond_left = self.cond_proc.recover_edge_condition(full_graph, start_node, left)
                         last_if_jump = self._remove_last_statement_if_jump(start_node)
@@ -4434,6 +4554,94 @@ class PhoenixStructurer(StructurerBase):
             or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
             for stmt in last_stmts
         )
+
+    def _append_jump(self, node, dst) -> SequenceNode:
+        """Append a jump to dst to a node, and remove the jumps to dst at the ends of the branches of the node."""
+        dst_idx = dst.idx if isinstance(dst, (Block, MultiNode)) else 0
+        redundant = {}
+        for block in self._tail_blocks(node):
+            last_stmt = block.statements[-1] if block.statements else None
+            if (
+                isinstance(last_stmt, Jump)
+                and isinstance(last_stmt.target, Const)
+                and last_stmt.target.value == dst.addr
+                and (not isinstance(dst, (Block, MultiNode)) or last_stmt.target_idx == dst_idx)
+            ):
+                redundant[block] = self._copy_without_last_statement(block)
+        if redundant:
+            node = NodeReplacer(node, redundant).result
+        jump = Jump(
+            self.ail_manager.next_atom(),
+            Const(self.ail_manager.next_atom(), dst.addr, self.project.arch.bits),
+            target_idx=dst_idx,
+            ins_addr=node.addr,
+        )
+        return SequenceNode(node.addr, nodes=[node, Block(node.addr, None, statements=[jump])])
+
+    def _may_fall_through(self, node) -> bool:
+        """Check if control may leave a node through the end of the node, i.e., without a jump."""
+        if isinstance(node, (SequenceNode, MultiNode)):
+            last = next((n for n in reversed(node.nodes) if not is_empty_node(n)), None)
+            return last is None or self._may_fall_through(last)
+        if isinstance(node, Block):
+            if not node.statements:
+                return True
+            last_stmt = node.statements[-1]
+            return not (
+                isinstance(last_stmt, (Jump, ConditionalJump, IncompleteSwitchCaseHeadStatement))
+                or is_statement_terminating(last_stmt, self.kb.functions)
+            )
+        if isinstance(node, CodeNode):
+            return self._may_fall_through(node.node)
+        if isinstance(node, ConditionNode):
+            return any(n is None or self._may_fall_through(n) for n in (node.true_node, node.false_node))
+        if isinstance(node, CascadingConditionNode):
+            branches = [*(n for _, n in node.condition_and_nodes), node.else_node]
+            return any(n is None or self._may_fall_through(n) for n in branches)
+        if isinstance(node, LoopNode):
+            return not (node.sort == "while" and claripy.is_true(node.condition)) or self._has_break(node)
+        # A break in a switch-case leaves the switch-case, and the switch-case may not have a default case
+        return isinstance(node, (SwitchCaseNode, ConditionalBreakNode))
+
+    @staticmethod
+    def _tail_blocks(node) -> list[Block]:
+        """Get the blocks at the ends of the branches of a node. Loops and switch-cases do not have such blocks."""
+        if isinstance(node, Block):
+            return [node]
+        if isinstance(node, (SequenceNode, MultiNode)):
+            children = [next((n for n in reversed(node.nodes) if not is_empty_node(n)), None)]
+        elif isinstance(node, CodeNode):
+            children = [node.node]
+        elif isinstance(node, ConditionNode):
+            children = [node.true_node, node.false_node]
+        elif isinstance(node, CascadingConditionNode):
+            children = [*(n for _, n in node.condition_and_nodes), node.else_node]
+        else:
+            children = []
+        return [block for child in children if child is not None for block in PhoenixStructurer._tail_blocks(child)]
+
+    @staticmethod
+    def _has_break(loop: LoopNode) -> bool:
+        """Check if the body of a loop has a break that leaves this loop."""
+        found = False
+
+        def _handle_break(node, **kwargs):  # pylint:disable=unused-argument
+            nonlocal found
+            found = True
+
+        def _skip(node, **kwargs):  # pylint:disable=unused-argument
+            return None
+
+        SequenceWalker(
+            handlers={
+                BreakNode: _handle_break,
+                ConditionalBreakNode: _handle_break,
+                LoopNode: _skip,
+                SwitchCaseNode: _skip,
+            },
+            update_seqnode_in_place=False,
+        ).walk(loop.sequence_node)
+        return found
 
     def _should_use_multistmtexprs(self, node: Block | BaseNode) -> bool:
         """

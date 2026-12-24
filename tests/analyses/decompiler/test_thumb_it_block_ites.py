@@ -8,6 +8,9 @@ import os
 import re
 import unittest
 
+import angr
+from angr.ailment.expression import Const
+from angr.ailment.statement import Jump
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests", "armel")
@@ -16,6 +19,8 @@ SDRAM = os.path.join("decbench", "libopencm3_sdram_O2_noinline_stripped.elf")
 MSC = "decbench_libopencm3_msc_O2_noinline_stripped.elf"
 FREERTOS = "decbench_freertos_RTOSDemo_O2_noinline_stripped.out"
 RIOT = os.path.join("decbench", "riot-os_hello-world_O2_stripped.elf")
+NUCLEO = "Nucleo_read_hyperterminal.elf"
+I2C = "i2c_master_read-nucleol152re.elf"
 
 
 def decompile(binary: str, func_addr: int, window: int = 0x100) -> str:
@@ -71,6 +76,65 @@ class TestThumbITBlockITEs(unittest.TestCase):
             re.search(r"if \((v\d+) == \*\1\)\n\s+g_2000026c\[\w+\] = 0;\n\s+else\n\s+\*\1 = [^;?]+;", text) is not None
         )
         assert "?" not in text
+
+    def test_arms_at_the_same_address_keep_the_condition(self):
+        # us_ticker_set_interrupt: cmp r0, #0; ittt le; ldrle r2, [r3, #0x14]; orrle r2, #2; strle r2, [r3, #0x14]
+        # the two arms of the 2-byte ldrle only differ in the block index
+        text = decompile(NUCLEO, 0x80020ED)
+        assert re.search(r"if \(.* <= 0\)\n\s+(\w+) = \1 \| 2;", text) is not None
+
+    def test_condition_of_store_in_two_byte_it_block(self):
+        # HAL_I2C_EnableListen_IT in STM32Cube: lsls r2, r2, #0x1f; ittt pl; ldrpl r2, [r3]; orrpl r2, r2, #1;
+        # strpl r2, [r3]
+        text = decompile(I2C, 0x8001AC1)
+        assert re.search(r"if \(!\(\*(v\d+) & 1\)\)\n\s+\*\1 = \*\1 \| 1;", text) is not None
+
+    def test_block_after_an_it_block_keeps_its_jump(self):
+        # HAL_I2C_ER_IRQHandler: ittt eq; ldreq r2, [r3]; orreq r2, #0x200; streq r2, [r3] ends a block, and the next
+        # block already exists when the IT block becomes a diamond
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(test_location, I2C), 0x8002411, window=0x200, call_tree_depth=1
+        )
+        dec = proj.analyses.Decompiler(cfg.functions[0x8002411], cfg=cfg, fail_fast=True)
+        assert dec.clinic is not None and dec.clinic.cc_graph is not None
+        graph = dec.clinic.cc_graph
+        for block in graph:
+            succs = [succ.addr for succ in graph.successors(block)]
+            jump = block.statements[-1] if block.statements else None
+            if succs and isinstance(jump, Jump) and isinstance(jump.target, Const):
+                assert succs == [jump.target.value], block
+
+    def test_block_after_an_it_block_is_not_a_loop(self):
+        # I2C_ITError in STM32Cube: the IT block falls through to 0x8001c70, which is also the target of a branch
+        text = decompile(I2C, 0x8001C41, window=0x200)
+        assert re.search(r"!= 96 && .* >= 0\)\n\s+a0->field_3d = 32;\n\s+a0->field_30 = 0;", text) is not None
+        assert "LABEL_8001c71" not in text
+
+    def test_tail_call_after_conditional_vfp_load(self):
+        # cmp r0, #0; it gt; vldrgt s0, [r1]; adds r0, #1; b.w 0x1041
+        # LibVEX lifts vldrgt with a conditional exit that skips the load
+        code = bytes.fromhex("0028c8bf91ed000a013000f019b8").ljust(0x40, b"\0")
+        # 0x1041: str r0, [r1]; bx lr
+        code += bytes.fromhex("08607047").ljust(0x20, b"\0")
+        # 0x1061: push {r3, lr}; bl 0x1041; pop {r3, pc}
+        code += bytes.fromhex("08b5fff7edff08bd")
+        proj = angr.load_shellcode(code, "ARMCortexM", load_address=0x1000)
+        cfg = proj.analyses.CFGFast(normalize=True, function_starts=[0x1001, 0x1041, 0x1061], force_smart_scan=False)
+        dec = proj.analyses.Decompiler(cfg.functions[0x1001], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert re.search(r"\bsub_1041\(a0 \+ 1\b", dec.codegen.text) is not None
+
+    def test_two_it_blocks_on_one_condition(self):
+        # HAL_I2C_ER_IRQHandler in STM32Cube: lsls r0, r5, #0x17; itttt mi; ldrmi r2, [r4, #0x40]; orrmi r2, r2, #1;
+        # strmi r2, [r4, #0x40]; mvnmi r2, #0x100; it mi; strmi r2, [r3, #0x14]
+        text = decompile(I2C, 0x8002411, window=0x200)
+        assert re.search(r"a0->field_40 = a0->field_40 \| 1;\n\s+v\d+->field_14 = 0xfffffeff;\n\s+}", text) is not None
+
+    def test_flag_helper_conditions_in_two_arms(self):
+        # _vfprintf_r in RIOT: cmp r2, #0x6f; ite ne; movne.w lr, #0xa; moveq.w lr, #8
+        # LibVEX does not know the entry ITSTATE of this block and leaves both conditions as flag helpers
+        text = decompile(RIOT, 0x80025A5, window=0x400)
+        assert re.search(r"lr = \(\w+ != 111 \? 10 : 8\);", text) is not None
 
     def test_register_shift_stays_an_expression(self):
         # nvic_enable_irq in libopencm3: movs r2, #1; lsls r2, r0; str r2, [r3]

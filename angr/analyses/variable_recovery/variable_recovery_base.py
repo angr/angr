@@ -191,18 +191,31 @@ class VariableRecoveryBase(Analysis):
             assert entry_node_addr is not None
             if isinstance(entry_node_addr, int):
                 # assert T is CodeNode
-                func_entry = next(iter(node for node in self.func_graph if node.addr == entry_node_addr))
+                func_entry = next((node for node in self.func_graph if node.addr == entry_node_addr), None)
             elif isinstance(entry_node_addr, tuple):
                 # assert T is ailment.Block
                 func_entry = next(
-                    iter(
+                    (
                         node
                         for node in self.func_graph
                         if node.addr == entry_node_addr[0] and node.idx == entry_node_addr[1]  # type: ignore
-                    )
+                    ),
+                    None,
                 )
+                if func_entry is None:
+                    # a graph-rewriting pass may replace the entry block with a block of a different idx, so we fall
+                    # back to matching the address alone
+                    func_entry = next((node for node in self.func_graph if node.addr == entry_node_addr[0]), None)
             else:
                 raise TypeError(f"Unsupported entry node address type: {type(entry_node_addr)}")
+            if func_entry is None:
+                roots = [n for n in self.func_graph if self.func_graph.in_degree(n) == 0]
+                if len(roots) != 1:
+                    raise AngrRuntimeError(
+                        f"cannot locate entry node {entry_node_addr} in a "
+                        f"{len(self.func_graph)}-node graph with {len(roots)} roots"
+                    )
+                func_entry = roots[0]
             df: DominanceFrontier[CodeNode] | DominanceFrontier[ailment.Block] = DominanceFrontier(
                 self.function,
                 func_graph=cast("networkx.DiGraph[CodeNode | ailment.Block]", self.func_graph),
@@ -336,17 +349,22 @@ class VariableRecoveryBase(Analysis):
             # Remove default Int upper bounds that conflict with Float lower bounds or Float equivalences.
             # Collect variables that have Float lower bounds (Float <: tv) or are equivalent to Float (Float == tv).
             float_vars: set[TypeVariable] = set()
+            # values that are passed where a double is expected, with `tv <: Float`
+            passed_as_float: set[TypeVariable] = set()
             for constraint in func_constraints:
                 if isinstance(constraint, Subtype) and isinstance(constraint.sub_type, Float):
                     if isinstance(constraint.super_type, TypeVariable):
                         float_vars.add(constraint.super_type)
+                elif isinstance(constraint, Subtype) and isinstance(constraint.super_type, Float):
+                    if isinstance(constraint.sub_type, TypeVariable):
+                        passed_as_float.add(constraint.sub_type)
                 elif isinstance(constraint, Equivalence):
                     if isinstance(constraint.type_a, Float) and isinstance(constraint.type_b, TypeVariable):
                         float_vars.add(constraint.type_b)
                     elif isinstance(constraint.type_b, Float) and isinstance(constraint.type_a, TypeVariable):
                         float_vars.add(constraint.type_a)
 
-            if float_vars:
+            if float_vars or passed_as_float:
                 # A signed/unsigned integer upper bound only comes from an integer operation (a signed compare, a
                 # shift, a sign extension); the default bounds are unqualified. Such a variable reads the bits of any
                 # FP value copied into it, so it neither joins the float class through copies nor extends it.
@@ -355,6 +373,8 @@ class VariableRecoveryBase(Analysis):
                     for tv, cs in var_to_subtyping.items()
                     if any(isinstance(c.super_type, _QUALIFIED_INT_TYPES) for c in cs)
                 }
+                # a Float upper bound does not outweigh integer evidence, so we exclude these variables
+                float_vars |= passed_as_float - int_evidence_vars
                 # Expand float_vars through equivalence chains
                 changed = True
                 while changed:

@@ -22,6 +22,7 @@ from angr.ailment.expression import (
 )
 from angr.ailment.statement import Assignment, ConditionalJump, Return
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
 from angr.code_location import AILCodeLocation
 
@@ -67,6 +68,8 @@ def _cyclic_dead_vvars(
     edges: list[tuple[int, int]],
     model: SRDAModel | None = None,
     dead: set[int] | None = None,
+    refine: bool = False,
+    frame_reads: frozenset[int] = frozenset(),
 ) -> set[int]:
     graph = networkx.DiGraph()
     for src, dst in edges:
@@ -78,6 +81,8 @@ def _cyclic_dead_vvars(
     simplifier = AILSimplifier.__new__(AILSimplifier)
     simplifier.func_graph = graph
     simplifier._dirty_vvar_scan_cache = {}
+    simplifier._options = SimplificationOptions(refine_dead_cycles=refine)
+    simplifier._frame_read_vvar_ids = frozenset(frame_reads)
     result = simplifier._find_cyclic_dependent_phis_and_dirty_vvars(model, dead)
     # the Python implementation is the reference
     assert result == simplifier._find_cyclic_dependent_phis_and_dirty_vvars_py(model, dead)
@@ -257,6 +262,12 @@ class TestCyclicDeadAssignments(unittest.TestCase):
             callee = kwargs.pop("callee", "amd64g_dirtyhelper_CPUID")
             blocks = _last_blocks(lambda v2, c=callee, kw=kwargs: DirtyExpression(None, c, [v2], bits=32, **kw))
             assert _cyclic_dead_vvars(blocks, EDGES) == {1, 2, 3}
+
+    def test_cycle_with_a_frame_read_is_kept(self):
+        blocks = _loop_blocks([Return(None, [], ins_addr=EXIT)])
+        assert not _cyclic_dead_vvars(blocks, EDGES, refine=True, frame_reads=frozenset({3}))
+        assert _cyclic_dead_vvars(blocks, EDGES, refine=True) == {1, 2, 3}
+        assert _cyclic_dead_vvars(blocks, EDGES, refine=False, frame_reads=frozenset({3})) == {1, 2, 3}
 
 
 if __name__ == "__main__":

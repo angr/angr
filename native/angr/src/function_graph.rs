@@ -17,6 +17,9 @@ use crate::cfg::scan::signed_distance;
 use crate::shared_borrow::SharedBorrow;
 
 const FORMAT_VERSION: u8 = 2;
+/// Version 2 followed by the non-zero node discriminators. We only write this version when a graph has a
+/// non-zero discriminator. The high bit keeps this version apart from future upstream format versions.
+const FORMAT_VERSION_DISC: u8 = 0x80 | FORMAT_VERSION;
 
 /// Function graph edge attributes.
 pub const PRESENT_TYPE: u8 = 1;
@@ -183,7 +186,9 @@ impl EndpointKind {
     }
 }
 
-type NodeKey = (NodeKind, u64, u32, bool);
+/// `(kind, addr, size, thumb, disc)`. `disc` distinguishes nodes that share everything else, and is 0
+/// for every ordinary node. VM deobfuscation keeps one node per VM program-counter context.
+type NodeKey = (NodeKind, u64, u32, bool, u32);
 
 const NIL: u32 = u32::MAX;
 
@@ -211,6 +216,8 @@ struct Node {
     last_in: u32,
     /// The next node with the same address.
     next_at_addr: u32,
+    /// We serialize `disc` separately under FORMAT_VERSION_DISC so that version-2 blobs stay unchanged.
+    disc: u32,
     kind: NodeKind,
     /// `N_*`
     bits: u8,
@@ -220,7 +227,7 @@ struct Node {
 
 impl Node {
     fn key(&self) -> NodeKey {
-        (self.kind, self.addr, self.size, self.thumb())
+        (self.kind, self.addr, self.size, self.thumb(), self.disc)
     }
 
     fn thumb(&self) -> bool {
@@ -642,7 +649,15 @@ impl FunctionGraph {
         None
     }
 
-    fn new_entry(&mut self, kind: NodeKind, addr: u64, size: u32, thumb: bool, delta: i32) -> u32 {
+    fn new_entry(
+        &mut self,
+        kind: NodeKind,
+        addr: u64,
+        size: u32,
+        thumb: bool,
+        delta: i32,
+        disc: u32,
+    ) -> u32 {
         let idx = self.nodes.len() as u32;
         let r = self.addr_rec_or_new(addr);
         self.nodes.push(Node {
@@ -654,6 +669,7 @@ impl FunctionGraph {
             first_in: NIL,
             last_in: NIL,
             next_at_addr: self.addrs[r].head,
+            disc,
             kind,
             bits: if thumb { N_THUMB } else { 0 },
             flags: 0,
@@ -662,7 +678,7 @@ impl FunctionGraph {
         idx
     }
 
-    /// Node identity is `(kind, addr, size, thumb)`; `delta` is recorded only.
+    /// The identity of a node is `(kind, addr, size, thumb, disc)`. We only record `delta`.
     fn find_or_create(
         &mut self,
         kind: NodeKind,
@@ -670,10 +686,11 @@ impl FunctionGraph {
         size: u32,
         thumb: bool,
         delta: i32,
+        disc: u32,
     ) -> (u32, bool) {
-        match self.find_key((kind, addr, size, thumb)) {
+        match self.find_key((kind, addr, size, thumb, disc)) {
             Some(idx) => (idx, false),
-            None => (self.new_entry(kind, addr, size, thumb, delta), true),
+            None => (self.new_entry(kind, addr, size, thumb, delta, disc), true),
         }
     }
 
@@ -967,7 +984,13 @@ impl FunctionGraph {
         self.call_sites.iter().position(|c| c.0 == addr)
     }
 
+    #[cfg(test)]
     fn to_payload(&self) -> Payload {
+        self.to_payload_with_discs().0
+    }
+
+    /// Return the payload and `(remapped node id, disc)` for every kept node with a non-zero disc.
+    fn to_payload_with_discs(&self) -> (Payload, Vec<(u32, u32)>) {
         let mut keep = vec![false; self.nodes.len()];
         for (i, n) in self.nodes.iter().enumerate() {
             keep[i] = n.in_graph() || n.flags != 0;
@@ -986,9 +1009,13 @@ impl FunctionGraph {
         let mut remap = vec![u32::MAX; self.nodes.len()];
         let mut nodes = Vec::new();
         let mut node_bytes = Vec::new();
+        let mut discs = Vec::new();
         for (i, n) in self.nodes.iter().enumerate() {
             if keep[i] {
                 remap[i] = nodes.len() as u32;
+                if n.disc != 0 {
+                    discs.push((remap[i], n.disc));
+                }
                 nodes.push(NodeRec {
                     addr: n.addr,
                     size: n.size,
@@ -1021,7 +1048,7 @@ impl FunctionGraph {
             .map(|r| (r.addr, remap[r.block as usize]))
             .collect();
         addr_to_block.sort_unstable();
-        Payload {
+        let payload = Payload {
             func_addr: self.func_addr,
             nodes,
             edges,
@@ -1034,11 +1061,22 @@ impl FunctionGraph {
             block_sizes,
             call_sites: self.call_sites.clone(),
             node_bytes,
-        }
+        };
+        (payload, discs)
     }
 
     fn from_payload(p: Payload) -> PyResult<Self> {
+        Self::from_payload_with_discs(p, Vec::new())
+    }
+
+    fn from_payload_with_discs(p: Payload, discs: Vec<(u32, u32)>) -> PyResult<Self> {
         let n = p.nodes.len();
+        let mut disc_of = vec![0u32; n];
+        for (i, disc) in discs {
+            *disc_of.get_mut(i as usize).ok_or_else(|| {
+                PyValueError::new_err("corrupt FunctionGraph payload: node id out of range")
+            })? = disc;
+        }
         let check = |idx: u32| -> PyResult<u32> {
             if (idx as usize) < n {
                 Ok(idx)
@@ -1051,8 +1089,10 @@ impl FunctionGraph {
         let mut g = FunctionGraph::new(p.func_addr);
         g.nodes.reserve_exact(n);
         g.edges.reserve_exact(p.edges.len());
-        for node in &p.nodes {
-            let idx = g.new_entry(node.kind, node.addr, node.size, node.thumb, node.delta);
+        for (i, node) in p.nodes.iter().enumerate() {
+            let idx = g.new_entry(
+                node.kind, node.addr, node.size, node.thumb, node.delta, disc_of[i],
+            );
             let entry = &mut g.nodes[idx as usize];
             entry.set_in_graph(node.in_graph);
             entry.flags = node.flags;
@@ -1111,9 +1151,18 @@ impl FunctionGraph {
 
     /// The bytes of `to_bytes`.
     pub(crate) fn encode(&self) -> PyResult<Vec<u8>> {
-        let mut out = vec![FORMAT_VERSION];
-        postcard::to_io(&self.to_payload(), &mut out)
-            .map_err(|e| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}")))?;
+        let err = |e: postcard::Error| PyValueError::new_err(format!("FunctionGraph.to_bytes: {e}"));
+        let (payload, discs) = self.to_payload_with_discs();
+        let version = if discs.is_empty() {
+            FORMAT_VERSION
+        } else {
+            FORMAT_VERSION_DISC
+        };
+        let mut out = vec![version];
+        postcard::to_io(&payload, &mut out).map_err(err)?;
+        if !discs.is_empty() {
+            postcard::to_io(&discs, &mut out).map_err(err)?;
+        }
         Ok(out)
     }
 
@@ -1124,8 +1173,17 @@ impl FunctionGraph {
                     .map_err(|e| PyValueError::new_err(format!("FunctionGraph.from_bytes: {e}")))?;
                 Self::from_payload(payload)
             }
+            Some((&FORMAT_VERSION_DISC, rest)) => {
+                let err = |e: postcard::Error| {
+                    PyValueError::new_err(format!("FunctionGraph.from_bytes: {e}"))
+                };
+                let (payload, rest): (Payload, &[u8]) =
+                    postcard::take_from_bytes(rest).map_err(err)?;
+                let discs: Vec<(u32, u32)> = postcard::from_bytes(rest).map_err(err)?;
+                Self::from_payload_with_discs(payload, discs)
+            }
             Some((v, _)) => Err(PyValueError::new_err(format!(
-                "unsupported FunctionGraph blob format version {v}; only version {FORMAT_VERSION} is readable"
+                "unsupported FunctionGraph blob format version {v}; only versions {FORMAT_VERSION} and {FORMAT_VERSION_DISC} are readable"
             ))),
             None => Err(PyValueError::new_err("empty FunctionGraph payload")),
         }
@@ -1173,7 +1231,7 @@ impl FunctionGraph {
     }
 
     /// Insert a node into the graph (networkx `add_node`). Returns `(id, created)`.
-    #[pyo3(signature = (kind, addr, size, thumb, delta=0))]
+    #[pyo3(signature = (kind, addr, size, thumb, delta=0, disc=0))]
     pub fn add_node(
         &mut self,
         kind: NodeKind,
@@ -1181,8 +1239,9 @@ impl FunctionGraph {
         size: u32,
         thumb: bool,
         delta: i32,
+        disc: u32,
     ) -> (u32, bool) {
-        let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta);
+        let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta, disc);
         self.nodes[idx as usize].set_in_graph(true);
         (idx, created)
     }
@@ -1212,7 +1271,8 @@ impl FunctionGraph {
     /// Port of `Function._register_node`. Returns `(id, created, new_local, changed)`: `created` tells the
     /// caller that the id is fresh and it should keep the incoming CodeNode object as the canonical object for
     /// it; `changed` is False only on the early-return path (an equal local node was already registered).
-    #[pyo3(signature = (is_local, kind, addr, size, thumb, delta=0))]
+    #[pyo3(signature = (is_local, kind, addr, size, thumb, delta=0, disc=0))]
+    #[expect(clippy::too_many_arguments)]
     pub fn register_node(
         &mut self,
         is_local: bool,
@@ -1221,15 +1281,16 @@ impl FunctionGraph {
         size: u32,
         thumb: bool,
         delta: i32,
+        disc: u32,
     ) -> (u32, bool, bool, bool) {
-        let key = (kind, addr, size, thumb);
+        let key = (kind, addr, size, thumb, disc);
         if is_local
             && let Some(idx) = self.local_get(addr)
             && self.nodes[idx as usize].key() == key
         {
             return (idx, false, false, false);
         }
-        let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta);
+        let (idx, created) = self.find_or_create(kind, addr, size, thumb, delta, disc);
         // the node has this address, so its record exists
         let r = self.addr_rec_or_new(addr);
         if !self.addrs[r].has_size {
@@ -1260,8 +1321,16 @@ impl FunctionGraph {
         (idx, created, new_local, true)
     }
 
-    pub fn find_node(&self, kind: NodeKind, addr: u64, size: u32, thumb: bool) -> Option<u32> {
-        self.find_key((kind, addr, size, thumb))
+    #[pyo3(signature = (kind, addr, size, thumb, disc=0))]
+    pub fn find_node(
+        &self,
+        kind: NodeKind,
+        addr: u64,
+        size: u32,
+        thumb: bool,
+        disc: u32,
+    ) -> Option<u32> {
+        self.find_key((kind, addr, size, thumb, disc))
     }
 
     pub fn contains_node(&self, idx: u32) -> bool {
@@ -1287,6 +1356,15 @@ impl FunctionGraph {
 
     pub fn node_kind(&self, idx: u32) -> PyResult<NodeKind> {
         Ok(self.node_ref(idx)?.kind)
+    }
+
+    pub fn node_disc(&self, idx: u32) -> PyResult<u32> {
+        Ok(self.node_ref(idx)?.disc)
+    }
+
+    /// True if any node has a non-zero disc.
+    pub fn has_discs(&self) -> bool {
+        self.nodes.iter().any(|n| n.disc != 0)
     }
 
     /// IDs of all graph members, in insertion order.
@@ -1862,6 +1940,7 @@ impl FunctionGraph {
                 let n_addr = g.nodes[n as usize].addr;
                 let n_thumb = g.nodes[n as usize].thumb();
                 let n_delta = g.nodes[n as usize].delta;
+                let n_disc = g.nodes[n as usize].disc;
                 let new_size = signed_distance(real(g.nodes[smallest as usize].addr), real(n_addr));
                 if new_size <= 0 {
                     continue;
@@ -1870,15 +1949,21 @@ impl FunctionGraph {
                 let new_end = n_addr.wrapping_add(new_size as u64);
 
                 let existing = end_addresses.get(&new_end).and_then(|v| {
-                    v.iter()
-                        .copied()
-                        .find(|&i| g.nodes[i as usize].addr == n_addr)
+                    v.iter().copied().find(|&i| {
+                        g.nodes[i as usize].addr == n_addr && g.nodes[i as usize].disc == n_disc
+                    })
                 });
                 let new_node = match existing {
                     Some(i) => i,
                     None => {
-                        let (i, _) =
-                            g.find_or_create(NodeKind::Block, n_addr, new_size, n_thumb, n_delta);
+                        let (i, _) = g.find_or_create(
+                            NodeKind::Block,
+                            n_addr,
+                            new_size,
+                            n_thumb,
+                            n_delta,
+                            n_disc,
+                        );
                         if let Some(b) = g.bytes_of(n) {
                             let cut = b[..b.len().min(new_size as usize)].to_vec();
                             g.side_mut().node_bytes.insert(i, cut);
@@ -2046,7 +2131,7 @@ mod tests {
         let mut nodes = Vec::new();
         for (addr, size) in [(0, 0xc), (4, 8), (8, 4), (0xc, 4), (0x20, 4)] {
             nodes.push(
-                g.register_node(true, NodeKind::Block, addr, size, false, 0)
+                g.register_node(true, NodeKind::Block, addr, size, false, 0, 0)
                     .0,
             );
         }
@@ -2099,9 +2184,9 @@ mod tests {
     #[test]
     fn round_trip_keeps_nodes_edges_and_maps() {
         let mut g = FunctionGraph::new(0x1000);
-        let (a, _, _, _) = g.register_node(true, NodeKind::Block, 0x1000, 8, false, 0);
-        let (b, _, _, _) = g.register_node(true, NodeKind::Block, 0x1008, 4, false, 0);
-        let (f, _) = g.add_node(NodeKind::Func, 0x2000, 0, false, 0);
+        let (a, _, _, _) = g.register_node(true, NodeKind::Block, 0x1000, 8, false, 0, 0);
+        let (b, _, _, _) = g.register_node(true, NodeKind::Block, 0x1008, 4, false, 0, 0);
+        let (f, _) = g.add_node(NodeKind::Func, 0x2000, 0, false, 0, 0);
         g.add_edge(
             a,
             b,
@@ -2149,9 +2234,9 @@ mod tests {
     fn normalize_splits_a_block_across_2_63() {
         const BASE: u64 = (1 << 63) - 8;
         let mut g = FunctionGraph::new(BASE);
-        let (big, _, _, _) = g.register_node(true, NodeKind::Block, BASE, 0x10, false, 0);
-        let (small, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 8, 8, false, 0);
-        let (tail, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 0x10, 4, false, 0);
+        let (big, _, _, _) = g.register_node(true, NodeKind::Block, BASE, 0x10, false, 0, 0);
+        let (small, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 8, 8, false, 0, 0);
+        let (tail, _, _, _) = g.register_node(true, NodeKind::Block, BASE + 0x10, 4, false, 0, 0);
         for src in [big, small] {
             g.add_edge(
                 src,
@@ -2185,10 +2270,10 @@ mod tests {
     fn reached_nodes_stop_at_return_sites_of_nonreturning_callees() {
         let mut g = FunctionGraph::new(0);
         for addr in 0..4 {
-            g.register_node(true, NodeKind::Block, addr, 1, false, 0);
+            g.register_node(true, NodeKind::Block, addr, 1, false, 0, 0);
         }
-        g.register_node(false, NodeKind::Func, 10, 0, false, 0);
-        g.register_node(false, NodeKind::Func, 11, 0, false, 0);
+        g.register_node(false, NodeKind::Func, 10, 0, false, 0, 0);
+        g.register_node(false, NodeKind::Func, 11, 0, false, 0, 0);
         // Block 0 calls function 10, block 1 calls function 11, and block 2 jumps out of the function
         for (u, v, kind, outside) in [
             (0, 4, EdgeKind::Call, false),
@@ -2239,9 +2324,9 @@ mod tests {
     fn local_dependencies_follow_one_reverse_postorder_pass() {
         let mut g = FunctionGraph::new(0);
         for addr in 0..7 {
-            g.register_node(true, NodeKind::Block, addr, 1, false, 0);
+            g.register_node(true, NodeKind::Block, addr, 1, false, 0, 0);
         }
-        g.register_node(false, NodeKind::Func, 7, 0, false, 0);
+        g.register_node(false, NodeKind::Func, 7, 0, false, 0, 0);
         // Diamond with a back edge, a side exit, an unreachable predecessor, and an outside edge.
         for (u, v, kind, outside) in [
             (0, 1, EdgeKind::Transition, false),
@@ -2287,8 +2372,8 @@ mod tests {
     #[test]
     fn add_edge_merges_like_networkx() {
         let mut g = FunctionGraph::new(0);
-        let (a, _) = g.add_node(NodeKind::Block, 0, 1, false, 0);
-        let (b, _) = g.add_node(NodeKind::Block, 1, 1, false, 0);
+        let (a, _) = g.add_node(NodeKind::Block, 0, 1, false, 0, 0);
+        let (b, _) = g.add_node(NodeKind::Block, 1, 1, false, 0, 0);
         g.add_edge(
             a,
             b,
@@ -2324,7 +2409,7 @@ mod tests {
         let mut g = FunctionGraph::new(0x10);
         let mut prev = None;
         for i in 0..20u64 {
-            let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x10 + i, 1, false, 0);
+            let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x10 + i, 1, false, 0, 0);
             if let Some(p) = prev {
                 g.add_edge(
                     p,
@@ -2347,7 +2432,7 @@ mod tests {
         assert_eq!(g.edges.capacity(), g.edges.len());
         assert_eq!(postcard::to_stdvec(&g.to_payload()).unwrap(), before);
         // the graph grows again after a shrink
-        let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x100, 1, false, 0);
+        let (n, _, _, _) = g.register_node(true, NodeKind::Block, 0x100, 1, false, 0, 0);
         g.add_edge(
             prev.unwrap(),
             n,
@@ -2364,10 +2449,46 @@ mod tests {
     }
 
     #[test]
+    fn disc_separates_nodes_and_round_trips() {
+        let mut g = FunctionGraph::new(0x10);
+        let (a, _, _, _) = g.register_node(true, NodeKind::Block, 0x10, 4, false, 0, 1);
+        let (b, created, new_local, _) =
+            g.register_node(true, NodeKind::Block, 0x10, 4, false, 0, 2);
+        assert_ne!(a, b);
+        assert!(created);
+        assert!(!new_local);
+        g.add_edge(
+            a,
+            b,
+            EdgeKind::Transition,
+            PRESENT_TYPE,
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(g.find_node(NodeKind::Block, 0x10, 4, false, 0), None);
+        assert_eq!(g.find_node(NodeKind::Block, 0x10, 4, false, 2), Some(b));
+
+        let bytes = g.encode().unwrap();
+        assert_eq!(bytes[0], FORMAT_VERSION_DISC);
+        let back = FunctionGraph::decode(&bytes).unwrap();
+        assert_eq!(back.node_disc(a).unwrap(), 1);
+        assert_eq!(back.node_disc(b).unwrap(), 2);
+        assert_eq!(back.find_node(NodeKind::Block, 0x10, 4, false, 2), Some(b));
+        assert_eq!(back.edges(), vec![(a, b)]);
+
+        let mut plain = FunctionGraph::new(0x10);
+        plain.register_node(true, NodeKind::Block, 0x10, 4, false, 0, 0);
+        assert_eq!(plain.encode().unwrap()[0], FORMAT_VERSION);
+    }
+
+    #[test]
     fn remove_node_keeps_maps() {
         let mut g = FunctionGraph::new(0x10);
-        let (a, _, _, _) = g.register_node(true, NodeKind::Block, 0x10, 2, false, 0);
-        let (b, _, _, _) = g.register_node(true, NodeKind::Block, 0x12, 2, false, 0);
+        let (a, _, _, _) = g.register_node(true, NodeKind::Block, 0x10, 2, false, 0, 0);
+        let (b, _, _, _) = g.register_node(true, NodeKind::Block, 0x12, 2, false, 0, 0);
         g.add_edge(
             a,
             b,

@@ -105,6 +105,166 @@ fn is_false(expr: Bool) -> Result<bool, ClaripyError> {
     Ok(expr.inner.simplify()?.is_false())
 }
 
+/// Whether linear simplification is enabled.
+#[pyfunction]
+fn get_linear_simplification() -> bool {
+    ast::GLOBAL_CONTEXT.linear_simplification()
+}
+
+/// Enable or disable linear simplification for every AST of the process, and return the previous setting.
+/// Linear simplification is disabled by default.
+///
+/// Linear simplification changes two rewrites of the simplifier.
+///
+/// - Linear term cancellation. The simplifier flattens a chain of additions, subtractions, negations and
+///   multiplications by a constant into a sum of terms with coefficients and merges equal terms, so `x + x`
+///   becomes `x * 2` and `(k - (c + y)) + y + c` becomes `k`.
+/// - Wide arithmetic under an extract. Without linear simplification, `(a + b)[n:0]` always becomes
+///   `a[n:0] + b[n:0]`. With linear simplification, the simplifier keeps the wide sum unless every operand
+///   is a leaf or a zero or sign extension.
+///
+/// Expressions that were built under the other setting keep their structure until they are simplified again.
+#[pyfunction]
+fn set_linear_simplification(enabled: bool) -> bool {
+    ast::GLOBAL_CONTEXT.set_linear_simplification(enabled)
+}
+
+/// A context manager that sets linear simplification to `enabled`, and restores the previous setting on
+/// exit. See `set_linear_simplification`.
+#[pyclass(name = "linear_simplification", module = "angr.rustylib.claripy")]
+struct LinearSimplification {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl LinearSimplification {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(ast::GLOBAL_CONTEXT.set_linear_simplification(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            ast::GLOBAL_CONTEXT.set_linear_simplification(previous);
+        }
+        false
+    }
+}
+
+/// Whether single values are evaluated on a fresh z3 solver in the whole process.
+#[pyfunction]
+fn get_fresh_solver_for_single_eval() -> bool {
+    clarirs_z3::fresh_solver_for_single_eval()
+}
+
+/// Turn the evaluation of single values on a fresh z3 solver on or off for the whole process, and return the
+/// previous setting. The setting is off by default.
+///
+/// While the setting is on, `eval(expr, 1)` of every solver solves on a fresh z3 solver, whatever the
+/// `fresh_solver_for_single_eval` flag of the solver is. Every solver that is created or unpickled during this
+/// time gets the flag, so the solver keeps this behavior after the setting is turned off.
+#[pyfunction]
+fn set_fresh_solver_for_single_eval(enabled: bool) -> bool {
+    clarirs_z3::set_fresh_solver_for_single_eval(enabled)
+}
+
+/// A context manager that sets the process-wide evaluation of single values on a fresh z3 solver to `enabled`,
+/// and restores the previous setting on exit. See `set_fresh_solver_for_single_eval`.
+#[pyclass(
+    name = "fresh_solver_for_single_eval",
+    module = "angr.rustylib.claripy"
+)]
+struct FreshSolverForSingleEval {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl FreshSolverForSingleEval {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(clarirs_z3::set_fresh_solver_for_single_eval(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            clarirs_z3::set_fresh_solver_for_single_eval(previous);
+        }
+        false
+    }
+}
+
+/// Whether every solver of the process enumerates several values on a packed bitvector.
+#[pyfunction]
+fn get_packed_batch_eval() -> bool {
+    clarirs_z3::packed_batch_eval()
+}
+
+/// Turn the packed enumeration of several values on or off for the whole process, and return the previous
+/// setting. The setting is off by default.
+///
+/// While the setting is on, every solver evaluates as a solver with the `packed_batch_eval` flag does, whatever
+/// the flag of the solver is. See `Solver.packed_batch_eval`. Every solver that is created or unpickled during
+/// this time gets the flag, so the solver keeps this behavior after the setting is turned off.
+#[pyfunction]
+fn set_packed_batch_eval(enabled: bool) -> bool {
+    clarirs_z3::set_packed_batch_eval(enabled)
+}
+
+/// A context manager that sets the process-wide packed enumeration of several values to `enabled`, and
+/// restores the previous setting on exit. See `set_packed_batch_eval`.
+#[pyclass(name = "packed_batch_eval", module = "angr.rustylib.claripy")]
+struct PackedBatchEval {
+    enabled: bool,
+    previous: Vec<bool>,
+}
+
+#[pymethods]
+impl PackedBatchEval {
+    #[new]
+    #[pyo3(signature = (enabled = true))]
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous: Vec::new(),
+        }
+    }
+
+    fn __enter__(&mut self) {
+        self.previous
+            .push(clarirs_z3::set_packed_batch_eval(self.enabled));
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&mut self, _args: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        if let Some(previous) = self.previous.pop() {
+            clarirs_z3::set_packed_batch_eval(previous);
+        }
+        false
+    }
+}
+
 /// Populate the `claripy` module. Its canonical home is
 /// `angr.rustylib.claripy` (pickled objects reference these paths);
 /// `angr/__init__.py` additionally aliases it as `angr.claripy`. There is
@@ -273,6 +433,15 @@ pub fn claripy(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_minimize_boolean, m)?)?;
     m.add_function(wrap_pyfunction!(is_true, m)?)?;
     m.add_function(wrap_pyfunction!(is_false, m)?)?;
+    m.add_function(wrap_pyfunction!(get_linear_simplification, m)?)?;
+    m.add_function(wrap_pyfunction!(set_linear_simplification, m)?)?;
+    m.add_class::<LinearSimplification>()?;
+    m.add_function(wrap_pyfunction!(get_fresh_solver_for_single_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(set_fresh_solver_for_single_eval, m)?)?;
+    m.add_class::<FreshSolverForSingleEval>()?;
+    m.add_function(wrap_pyfunction!(get_packed_batch_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(set_packed_batch_eval, m)?)?;
+    m.add_class::<PackedBatchEval>()?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::reverse_ite_cases, m)?)?;
     m.add_function(wrap_pyfunction!(ast::bool::ite_dict, m)?)?;

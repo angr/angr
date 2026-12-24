@@ -84,8 +84,10 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         return None
 
     def _optimize_single_stmt(self, stmt, stmt_idx, statements):
-        if self._is_global_store(stmt):
+        if self._fold_global_stores and self._is_global_store(stmt):
             return self._optimize_global_store(stmt, stmt_idx, statements)
+        if self.ONLY_GLOBAL_DESTINATIONS:
+            return None
         if (
             isinstance(stmt, Assignment)
             and isinstance(stmt.dst, VirtualVariable)
@@ -258,7 +260,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         for i, stmt in enumerate(statements):
             if self._is_inlined_wide_copy(stmt):
                 assert isinstance(stmt, SideEffectStatement) and stmt.expr.args is not None
-                base, off = self._parse_addr(stmt.expr.args[0])
+                base, off = self._parse_addr(stmt.expr.args[0], self._fold_global_stores)
                 copied = self._copied_bytes(stmt)
                 if copied is None:
                     return None
@@ -266,7 +268,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                 if off is not None:
                     candidates.append((i, base, off, store_size, stmt))
             elif isinstance(stmt, Store) and isinstance(stmt.data, Const):
-                base, off = self._parse_addr(stmt.addr)
+                base, off = self._parse_addr(stmt.addr, self._fold_global_stores)
                 if off is not None:
                     candidates.append((i, base, off, stmt.size, stmt))
             elif (
@@ -275,7 +277,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                 and stmt.dst.was_stack
                 and isinstance(stmt.src, Const)
             ):
-                base, off = self._parse_addr(stmt.dst)
+                base, off = self._parse_addr(stmt.dst, self._fold_global_stores)
                 if off is not None:
                     candidates.append((i, base, off, stmt.dst.size, stmt))
             elif not self._is_unrelated_stmt(stmt):
@@ -351,7 +353,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                     merged = self._optimize_pair(stmt0, stmt1)
                     if merged is not None and len(merged) == 1:
                         merged_stmt = merged[0]
-                        new_base, new_off = self._parse_addr(merged_stmt.expr.args[0])
+                        new_base, new_off = self._parse_addr(merged_stmt.expr.args[0], self._fold_global_stores)
                         merged_bytes = self._copied_bytes(merged_stmt)
                         new_sz = len(merged_bytes) if merged_bytes is not None else sz0 + sz1
                         new_item = idx0, new_base, new_off, new_sz, merged_stmt
@@ -393,7 +395,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                 return None
             wcsncpy_addr = stmt.expr.args[0]
             wcsncpy_size = len(copied)
-            delta = self._get_delta(store_addr, wcsncpy_addr)
+            delta = self._get_delta(store_addr, wcsncpy_addr, self._fold_global_stores)
             if delta is not None:
                 if (0 <= delta <= store_size) or (delta < 0 and -delta <= wcsncpy_size):
                     pass  # they overlap, do not switch
@@ -404,7 +406,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         if self._is_inlined_wide_copy(last_stmt) and self._is_inlined_wide_copy(stmt):
             assert isinstance(last_stmt, SideEffectStatement) and isinstance(stmt, SideEffectStatement)
             assert last_stmt.expr.args is not None and stmt.expr.args is not None
-            delta = self._get_delta(last_stmt.expr.args[0], stmt.expr.args[0])
+            delta = self._get_delta(last_stmt.expr.args[0], stmt.expr.args[0], self._fold_global_stores)
             if delta is not None and delta < 0:
                 last_stmt, stmt = stmt, last_stmt
 
@@ -420,12 +422,12 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
             if self._is_inlined_wide_copy(stmt):
                 s_curr = self._copied_bytes(stmt)
                 addr_curr = stmt.expr.args[0]
-                delta = self._get_delta(addr_last, addr_curr)
+                delta = self._get_delta(addr_last, addr_curr, self._fold_global_stores)
                 if s_curr is not None and delta is not None and delta == len(s_last):
                     new_str = s_last + s_curr
             elif isinstance(stmt, Store) and isinstance(stmt.data, Const) and isinstance(stmt.data.value, int):
                 addr_curr = stmt.addr
-                delta = self._get_delta(addr_last, addr_curr)
+                delta = self._get_delta(addr_last, addr_curr, self._fold_global_stores)
                 if delta is not None and delta == len(s_last):
                     if stmt.size == 2 and stmt.data.value == 0:
                         r, s = True, b"\x00\x00"
@@ -446,7 +448,7 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
                 and isinstance(stmt.src.value, int)
             ):
                 addr_curr = stmt.dst
-                delta = self._get_delta(addr_last, addr_curr)
+                delta = self._get_delta(addr_last, addr_curr, self._fold_global_stores)
                 if delta is not None and delta == len(s_last):
                     r, s = self.is_integer_likely_a_wide_string(
                         stmt.src.value,
@@ -649,8 +651,8 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         )
 
     @staticmethod
-    def _parse_addr(addr):
-        if isinstance(addr, Const) and addr.is_int:
+    def _parse_addr(addr, global_addrs: bool = False):
+        if global_addrs and isinstance(addr, Const) and addr.is_int:
             return Const(-1, 0, addr.bits), addr.value_int
         if isinstance(addr, VirtualVariable) and addr.was_stack:
             return StackBaseOffset(-1, 64, 0), addr.stack_offset
@@ -667,17 +669,17 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
             return StackBaseOffset(-1, 64, 0), addr.operand.stack_offset
         if isinstance(addr, BinaryOp):
             if addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
-                base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0])
+                base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0], global_addrs)
                 return base_0, offset_0 + addr.operands[1].value_int
             if addr.op == BinaryOpKind.Sub and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
-                base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0])
+                base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr.operands[0], global_addrs)
                 return base_0, offset_0 - addr.operands[1].value_int
         return addr, 0
 
     @staticmethod
-    def _get_delta(addr_0, addr_1):
-        base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr_0)
-        base_1, offset_1 = InlinedWcscpySimplifier._parse_addr(addr_1)
+    def _get_delta(addr_0, addr_1, global_addrs: bool = False):
+        base_0, offset_0 = InlinedWcscpySimplifier._parse_addr(addr_0, global_addrs)
+        base_1, offset_1 = InlinedWcscpySimplifier._parse_addr(addr_1, global_addrs)
         if base_0.likes(base_1):
             return offset_1 - offset_0
         return None

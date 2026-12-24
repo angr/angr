@@ -462,7 +462,10 @@ class CFGModel(Serializable):
 
         # Keep the original order for overlapping blocks and multiple contexts. A block key carries
         # the size, so we can reject unrelated blocks without deserializing them from the spill store.
-        min_start = max(addr - VEX_IRSB_MAX_SIZE, 0)
+        project = self.project
+        engine = project.factory.default_engine_factory if project is not None else None
+        max_size = getattr(engine, "irsb_max_size", VEX_IRSB_MAX_SIZE)
+        min_start = max(addr - max_size, 0)
         keys = None
         if isinstance(self.graph, SpillingCFG):
             keys = self.graph.first_keys_containing(addr, min_start, self.is_arm, anyaddr)

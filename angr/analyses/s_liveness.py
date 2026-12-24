@@ -11,6 +11,7 @@ from angr.analyses.analysis import Analysis, register_analysis
 from angr.knowledge_plugins.functions.function import Function
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
 from angr.utils.ssa import VVarUsesCollector, clobber_def_ids, phi_assignment_get_src
+from angr.utils.ssa.vvar_uses_collector import VVarValueUsesCollector
 from angr.utils.vvar_set import VVarSet
 
 
@@ -42,7 +43,12 @@ class SLivenessAnalysis(Analysis):
         entry: Block | None = None,
         func_addr: int | None = None,
         arg_vvars: list[VirtualVariable] | None = None,
+        references_are_uses: bool = True,
     ):
+        """
+        :param references_are_uses: Whether taking the address of a stack vvar keeps that vvar live. When False, only
+                                    reads of the value keep the vvar live.
+        """
         self.func = func
         self.func_addr = func_addr if func_addr is not None else func.addr
         self.func_graph = func_graph
@@ -52,6 +58,7 @@ class SLivenessAnalysis(Analysis):
             else next(bb for bb in self.func_graph if bb.addr == self.func_addr and bb.idx == 0)
         )
         self.arg_vvars = arg_vvars or []
+        self._collector_cls = VVarUsesCollector if references_are_uses else VVarValueUsesCollector
 
         self.model = SLivenessModel()
 
@@ -62,7 +69,7 @@ class SLivenessAnalysis(Analysis):
         entry = self.entry
 
         # a single collector is reused for every statement (reset before each walk)
-        vvar_use_collector = VVarUsesCollector()
+        vvar_use_collector = self._collector_cls()
 
         # initialize the live_in and live_out sets
         live_ins: dict[Address, VVarSet] = {}
@@ -122,6 +129,7 @@ class SLivenessAnalysis(Analysis):
                 stmts = block.statements
 
             live_in_by_pred: dict[Address, VVarSet] = {}
+            phi_uses_by_pred: dict[Address, set[int]] = {}
             for i, stmt in enumerate(reversed(stmts)):
                 # handle assignments: a defined vvar is not live before the assignment
                 if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
@@ -144,10 +152,11 @@ class SLivenessAnalysis(Analysis):
 
                         if src not in live_in_by_pred:
                             live_in_by_pred[src] = live.copy()
+                        # The phis of a block are parallel. A source stays live on its edge even when the source
+                        # is the destination of a phi in this block.
+                        live_in_by_pred[src].discard(stmt.dst.varid)
                         if vvar is not None:
-                            live_in_by_pred[src].add(vvar.varid)
-                        if isinstance(stmt.dst, VirtualVariable):
-                            live_in_by_pred[src].discard(stmt.dst.varid)
+                            phi_uses_by_pred.setdefault(src, set()).add(vvar.varid)
 
                 # handle the statement: add used vvars to the live set
                 if head_controlled_loop and is_phi_assignment(stmt):
@@ -172,6 +181,7 @@ class SLivenessAnalysis(Analysis):
                 changed = True
 
             for pred_addr, live in live_in_by_pred.items():
+                live.update(phi_uses_by_pred.get(pred_addr, ()))
                 key = pred_addr, block_key
                 if key not in live_on_edges or live_on_edges[key] != live:
                     live_on_edges[key] = live
@@ -203,7 +213,7 @@ class SLivenessAnalysis(Analysis):
         vvar_filter = None if vvar_ids is None else VVarSet(vvar_ids)
 
         # a single collector is reused for every statement (reset before each walk)
-        vvar_use_collector = VVarUsesCollector()
+        vvar_use_collector = self._collector_cls()
 
         for block in self.func_graph.nodes():
             live = self.model.live_outs[(block.addr, block.idx)].copy()
@@ -261,7 +271,7 @@ class SLivenessAnalysis(Analysis):
         live_vars = defaultdict(dict)
 
         # a single collector is reused for every statement (reset before each walk)
-        vvar_use_collector = VVarUsesCollector()
+        vvar_use_collector = self._collector_cls()
 
         for block in self.func_graph.nodes():
             live = self.model.live_outs[(block.addr, block.idx)].copy()

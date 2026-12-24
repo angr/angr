@@ -4,6 +4,7 @@ use clarirs_core::solver_mixins::{
 };
 use clarirs_vsa::VSASolver;
 use clarirs_z3::Z3Solver;
+use std::collections::HashMap;
 
 // Type aliases for the wrapped solvers with mixins.
 //
@@ -156,6 +157,161 @@ impl DynSolver {
             )),
         }
     }
+
+    fn replacement_solver(&self) -> Result<&WrappedReplacementSolver<'static>, ClarirsError> {
+        match self {
+            DynSolver::Replacement(solver) => Ok(solver),
+            _ => Err(ClarirsError::UnsupportedOperation(
+                "replacements are only supported for Replacement solver".to_string(),
+            )),
+        }
+    }
+
+    /// Apply the registered replacements to `ast` (only Replacement solver).
+    pub(crate) fn apply_replacements(
+        &self,
+        ast: &AstRef<'static>,
+    ) -> Result<AstRef<'static>, ClarirsError> {
+        self.replacement_solver()?.apply_replacements(ast)
+    }
+
+    /// The replacement registered for `ast`, if any (only Replacement solver).
+    pub(crate) fn get_replacement(
+        &self,
+        ast: &AstRef<'static>,
+    ) -> Result<Option<AstRef<'static>>, ClarirsError> {
+        Ok(self.replacement_solver()?.get_replacement(ast))
+    }
+
+    /// The replacement map, hash -> replacement (only Replacement solver).
+    pub(crate) fn replacements(&self) -> Result<&HashMap<u64, AstRef<'static>>, ClarirsError> {
+        Ok(self.replacement_solver()?.replacements())
+    }
+
+    /// Return `(constraints hash, replacements hash)`. Only the Replacement solver supports this.
+    pub(crate) fn signature(&self) -> Result<(u64, u64), ClarirsError> {
+        Ok(self.replacement_solver()?.signature())
+    }
+
+    /// Copy `other`'s replacements into this solver (only Replacement solver).
+    pub(crate) fn import_replacements(&mut self, other: &DynSolver) -> Result<(), ClarirsError> {
+        match (self, other) {
+            (DynSolver::Replacement(solver), DynSolver::Replacement(other)) => {
+                solver.import_replacements(other)
+            }
+            _ => Err(ClarirsError::UnsupportedOperation(
+                "import_replacements is only supported for Replacement solver".to_string(),
+            )),
+        }
+    }
+
+    /// Whether replacements ignore annotations. Other solvers than the Replacement solver report `false`.
+    pub(crate) fn ignore_annotations(&self) -> bool {
+        match self {
+            DynSolver::Replacement(solver) => solver.ignore_annotations(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn set_ignore_annotations(
+        &mut self,
+        ignore_annotations: bool,
+    ) -> Result<(), ClarirsError> {
+        match self {
+            DynSolver::Replacement(solver) => solver.set_ignore_annotations(ignore_annotations),
+            _ => Err(ClarirsError::UnsupportedOperation(
+                "ignore_annotations is only supported for Replacement solver".to_string(),
+            )),
+        }
+    }
+
+    /// Whether single values are evaluated on a fresh z3 solver. See
+    /// [`Z3Solver::set_fresh_solver_for_single_eval`]. Solvers without a z3 backend report `false`.
+    pub(crate) fn fresh_solver_for_single_eval(&self) -> bool {
+        // SimplificationMixin -> ConcreteEarlyResolutionMixin -> ModelCacheMixin -> Z3Solver
+        let of = |solver: &WrappedZ3Solver<'static>| {
+            solver
+                .inner()
+                .inner()
+                .inner()
+                .fresh_solver_for_single_eval()
+        };
+        match self {
+            DynSolver::Z3(solver) => of(solver),
+            DynSolver::Z3Cacheless(solver) => solver.inner().inner().fresh_solver_for_single_eval(),
+            DynSolver::Hybrid(solver) => of(solver.inner().inner().exact()),
+            DynSolver::Replacement(solver) => of(solver.inner()),
+            DynSolver::Composite(solver) => of(solver.template()),
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => false,
+        }
+    }
+
+    /// Set the flag on every z3 solver of this solver, including the children of a Composite solver and the
+    /// template of its later children. Solvers without a z3 backend ignore the flag.
+    pub(crate) fn set_fresh_solver_for_single_eval(&mut self, enabled: bool) {
+        let set = |solver: &mut WrappedZ3Solver<'static>| {
+            solver
+                .inner_mut()
+                .inner_mut()
+                .inner_mut()
+                .set_fresh_solver_for_single_eval(enabled)
+        };
+        match self {
+            DynSolver::Z3(solver) => set(solver),
+            DynSolver::Z3Cacheless(solver) => solver
+                .inner_mut()
+                .inner_mut()
+                .set_fresh_solver_for_single_eval(enabled),
+            DynSolver::Hybrid(solver) => set(solver.inner_mut().inner_mut().exact_mut()),
+            DynSolver::Replacement(solver) => set(solver.inner_mut()),
+            DynSolver::Composite(solver) => {
+                set(solver.template_mut());
+                solver.children_mut().for_each(set);
+            }
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => {}
+        }
+    }
+
+    /// Whether the z3 solver has the `packed_batch_eval` flag. See [`Z3Solver::set_packed_batch_eval`].
+    /// Solvers without a z3 backend report `false`.
+    pub(crate) fn packed_batch_eval(&self) -> bool {
+        let of =
+            |solver: &WrappedZ3Solver<'static>| solver.inner().inner().inner().packed_batch_eval();
+        match self {
+            DynSolver::Z3(solver) => of(solver),
+            DynSolver::Z3Cacheless(solver) => solver.inner().inner().packed_batch_eval(),
+            DynSolver::Hybrid(solver) => of(solver.inner().inner().exact()),
+            DynSolver::Replacement(solver) => of(solver.inner()),
+            DynSolver::Composite(solver) => of(solver.template()),
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => false,
+        }
+    }
+
+    /// Set the flag on every z3 solver of this solver, including the children of a Composite solver and the
+    /// template of its later children. Solvers without a z3 backend ignore the flag.
+    pub(crate) fn set_packed_batch_eval(&mut self, enabled: bool) {
+        let set = |solver: &mut WrappedZ3Solver<'static>| {
+            solver
+                .inner_mut()
+                .inner_mut()
+                .inner_mut()
+                .set_packed_batch_eval(enabled)
+        };
+        match self {
+            DynSolver::Z3(solver) => set(solver),
+            DynSolver::Z3Cacheless(solver) => solver
+                .inner_mut()
+                .inner_mut()
+                .set_packed_batch_eval(enabled),
+            DynSolver::Hybrid(solver) => set(solver.inner_mut().inner_mut().exact_mut()),
+            DynSolver::Replacement(solver) => set(solver.inner_mut()),
+            DynSolver::Composite(solver) => {
+                set(solver.template_mut());
+                solver.children_mut().for_each(set);
+            }
+            DynSolver::Concrete(..) | DynSolver::Vsa(..) => {}
+        }
+    }
 }
 
 macro_rules! dispatch {
@@ -203,6 +359,22 @@ impl Solver<'static> for DynSolver {
         n: u32,
     ) -> Result<Vec<Vec<AstRef<'static>>>, ClarirsError> {
         dispatch!(self, batch_eval_n, exprs, n)
+    }
+
+    fn eval_n(
+        &mut self,
+        expr: &AstRef<'static>,
+        n: u32,
+    ) -> Result<Vec<AstRef<'static>>, ClarirsError> {
+        dispatch!(self, eval_n, expr, n)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        dispatch!(self, packed_evaluation)
+    }
+
+    fn eval_unique(&mut self, expr: &AstRef<'static>) -> Result<Vec<AstRef<'static>>, ClarirsError> {
+        dispatch!(self, eval_unique, expr)
     }
 
     fn is_true(&mut self, expr: &AstRef<'static>) -> Result<bool, ClarirsError> {

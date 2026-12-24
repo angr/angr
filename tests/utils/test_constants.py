@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from angr.utils.constants import should_use_hex
+from angr.utils.constants import is_alignment_mask, should_use_hex
 
 
 class TestShouldUseHex(unittest.TestCase):
@@ -28,6 +28,10 @@ class TestShouldUseHex(unittest.TestCase):
     def test_alignment_masks(self):
         self._assert_hex(0xFFFFFFF0, 0xFFFFFFE0, 0xFFFFFFFC, 0xFFFFFFF8)
         self._assert_hex(0xFFFFFFFFFFFFFFF0, bits=64)
+
+    def test_byte_mask_is_not_an_alignment_mask(self):
+        assert is_alignment_mask(0xFFFFFFF0)
+        assert not is_alignment_mask(0xF0)
 
     def test_consecutive_ones(self):
         # >= 8 consecutive 1 bits in a sub-word mask
@@ -96,6 +100,14 @@ class TestShouldUseHex(unittest.TestCase):
         # 0xc0000005 should be displayed as hex
         self._assert_hex(0xC0000005, bits=32)
         self._assert_hex(0xC0000005, bits=64)
+
+    def test_bitwise_operands(self):
+        for v in (260, 1301, 8200, 16386, 2363394):
+            assert should_use_hex(v, 32) is False
+            assert should_use_hex(v, 32, bitwise=True) is True
+        # values below 256 and the decimal rules are not affected
+        for v in (10, 100, 254, 5000, 10000, 111112):
+            assert should_use_hex(v, 32, bitwise=True) is False
 
 
 if __name__ == "__main__":

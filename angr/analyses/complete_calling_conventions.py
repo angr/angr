@@ -81,6 +81,8 @@ class CompleteCallingConventionsAnalysis(Analysis):
         target_functions: set[int] | None = None,
         flavor: str | None = None,
         clear_func_graphs: bool = True,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         """
 
@@ -100,8 +102,10 @@ class CompleteCallingConventionsAnalysis(Analysis):
         :param flavor:              The decompilation flavor whose prototypes the analysis reads and writes (None:
                                     the default flavor).
         :param clear_func_graphs:   Clear the function graphs after calling convention analysis to reduce memory usage.
+        :param vm_deobfuscation:    The functions under analysis are devirtualized VM code.
         """
         self._flavor = flavor
+        self._vm_deobfuscation = vm_deobfuscation
 
         self.mode = mode
         self._recover_variables = recover_variables
@@ -462,6 +466,7 @@ class CompleteCallingConventionsAnalysis(Analysis):
             collect_facts_arg_uses=self.mode == CallingConventionAnalysisMode.FASTISH,
             collect_facts_arg_passthru=self.mode == CallingConventionAnalysisMode.FASTISH,
             flavor=self._flavor,
+            vm_deobfuscation=self._vm_deobfuscation,
         )
         if self._clear_func_graphs:
             # drop transition graphs that are just generated to reduce GC pressure

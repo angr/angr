@@ -481,7 +481,8 @@ class Sketch:
             and not isinstance(supertype, BottomType)
         ):
             basetype = supertype
-            if not isinstance(basetype, (TopType, BottomType)):
+            # an array pointee already has its extent, so we only size a scalar pointee by its stack slot
+            if not isinstance(basetype, (TopType, BottomType, Array)):
                 assert basetype.size is not None
                 if (
                     max_size not in {0, None}
@@ -981,9 +982,23 @@ class SimpleSolver:
 
         for tv, tv_eq in self._equivalence.items():
             if tv not in self.solution and tv_eq in self.solution:
-                self.solution[tv] = self.solution[tv_eq]
+                self.solution[tv] = self._fit_stack_slot(self.solution[tv_eq], tv)
         # The sketches refer to this solver.
         self._mirrored_node_groups_cache.clear()
+
+    def _fit_stack_slot(self, sol: TypeConstant, tv: TypeVariable) -> TypeConstant:
+        """
+        Shorten an array to the stack slot of the variable that the type variable stands for. Equivalent stack
+        variables share the array type, but each variable ends where the next stack variable begins.
+        """
+        max_size = self.stackvar_max_sizes.get(tv)
+        if not max_size or not isinstance(sol, Array) or sol.count is None or not self._is_scalar(sol.element):
+            return sol
+        size = sol.element.size
+        if not size or max_size // size >= sol.count:
+            return sol
+        count = max_size // size
+        return Array(sol.element, count=count) if count > 1 else sol.element
 
     def get_tv_max_stack_size(self, tv: TypeVariable) -> int | None:
         """
@@ -1261,7 +1276,7 @@ class SimpleSolver:
         # set solutions for non-representative type variables
         for tv, reptv in equiv_classes.items():
             if reptv in self.solution and tv not in self.solution:
-                self.solution[tv] = self.solution[reptv]
+                self.solution[tv] = self._fit_stack_slot(self.solution[reptv], tv)
         for tv, rebuilt in rebased.items():
             if rebuilt in self.solution:
                 self.solution[tv] = self.solution[rebuilt]
@@ -2391,6 +2406,10 @@ class SimpleSolver:
                 new_base = replacements.get(old_tv.type_var, old_tv.type_var)
                 if not isinstance(new_base, TypeVariable):
                     continue
+                if isinstance(new_tv, TypeConstant):
+                    new_tv = SimpleSolver._type_constant_of_field(old_tv, new_tv)
+                    if new_tv is None:
+                        continue
                 dtv = (
                     old_tv if new_base is old_tv.type_var else DerivedTypeVariable(new_base, None, labels=old_tv.labels)
                 )
@@ -2406,6 +2425,24 @@ class SimpleSolver:
         # pprint.pprint(constraints)
 
         return constraints, replacements
+
+    @staticmethod
+    def _type_constant_of_field(dtv: DerivedTypeVariable, tc: TypeConstant) -> TypeConstant | None:
+        """
+        Return `tc` if it is as wide as the field that a derived type variable accesses. For an integer of another width,
+        return an integer that is as wide as the field. The widths differ when a constant is compared with values of
+        different widths.
+        """
+        label = dtv.labels[-1]
+        if (
+            not isinstance(label, HasField)
+            or label.bits == MAX_POINTSTO_BITS
+            or isinstance(tc, (TopType, BottomType))
+            or not tc.SIZE
+            or label.bits == tc.SIZE * 8
+        ):
+            return tc
+        return int_type(label.bits) if isinstance(tc, Int) else None
 
     @staticmethod
     def _rewrite_typeconstant_with_replacements(
@@ -3113,7 +3150,7 @@ class SimpleSolver:
         if len(solution) >= len(self._equivalence):
             for tv, representative in self._equivalence.items():
                 if tv not in solution and representative in solution:
-                    solution[tv] = solution[representative]
+                    solution[tv] = self._fit_stack_slot(solution[representative], tv)
             return
 
         if self._aliases is None:
@@ -3129,7 +3166,7 @@ class SimpleSolver:
             i, tv = heappop(pending)
             if tv in solution:
                 continue
-            solution[tv] = solution[self._equivalence[tv]]
+            solution[tv] = self._fit_stack_slot(solution[self._equivalence[tv]], tv)
             for item in self._aliases.get(tv, ()):
                 if item[0] > i:
                     heappush(pending, item)

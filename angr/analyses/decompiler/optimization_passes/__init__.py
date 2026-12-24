@@ -19,6 +19,11 @@ from .deadblock_remover import DeadblockRemover
 from .defortify_calls import DefortifyCalls
 from .determine_load_sizes import DetermineLoadSizes
 from .div_simplifier import DivSimplifier
+from .duplicate_branch_merger import (
+    DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
+    DuplicateBranchMerger,
+    merge_duplicate_branches,
+)
 from .duplication_reverter import DuplicationReverter
 from .eager_std_string_concatenation import EagerStdStringConcatenationPass
 from .eager_std_string_eval import EagerStdStringEvalPass
@@ -60,6 +65,10 @@ from .static_vvar_rewriter import StaticVVarRewriter
 from .switch_default_case_duplicator import SwitchDefaultCaseDuplicator
 from .switch_reused_entry_rewriter import SwitchReusedEntryRewriter
 from .tag_slicer import TagSlicer
+from .vm_context_passes import VMContextGlobalForwarder, VMContextStackSlotPromoter, VMLockWordCollector
+from .vm_equivalent_definition_sinker import EquivalenceAwareCodeMotionOptimization
+from .vm_inlined_global_string_simplifiers import InlinedGlobalStrcpySimplifier, InlinedGlobalWcscpySimplifier
+from .vm_stack_select_load_folder import StackSelectLoadFolder
 from .win_stack_canary_simplifier import WinStackCanarySimplifier
 from .x86_gcc_getpc_simplifier import X86GccGetPcSimplifier
 from .x87_fprem_loop import X87FpremLoopSimplifier
@@ -134,6 +143,21 @@ ALL_OPTIMIZATION_PASSES = [
     InsertExtractReverter,
 ]
 
+# passes for devirtualized VM bodies, which only run under `vm_deobfuscation`
+VM_OPTIMIZATION_PASSES = [
+    EquivalenceAwareCodeMotionOptimization,
+    InlinedGlobalStrcpySimplifier,
+    InlinedGlobalWcscpySimplifier,
+]
+
+# VM passes that run before the other passes of their stages
+VM_FIRST_OPTIMIZATION_PASSES = [
+    StackSelectLoadFolder,
+    VMLockWordCollector,
+    VMContextGlobalForwarder,
+    VMContextStackSlotPromoter,
+]
+
 # these passes may duplicate code to remove gotos or improve the structure of the graph
 DUPLICATING_OPTS = [ReturnDuplicatorLow, ReturnDuplicatorHigh, CrossJumpReverter]
 # these passes may destroy blocks by merging them into semantically equivalent blocks
@@ -175,7 +199,10 @@ def register_optimization_pass(opt_pass, *, presets: list[str | DecompilationPre
 __all__ = (
     "ALL_OPTIMIZATION_PASSES",
     "CONDENSING_OPTS",
+    "DEFAULT_MAX_DUPLICATED_BRANCH_STMTS",
     "DUPLICATING_OPTS",
+    "VM_FIRST_OPTIMIZATION_PASSES",
+    "VM_OPTIMIZATION_PASSES",
     "BasePointerSaveSimplifier",
     "CallStatementRewriter",
     "CmpFValueLowering",
@@ -187,8 +214,10 @@ __all__ = (
     "DeadblockRemover",
     "DefortifyCalls",
     "DivSimplifier",
+    "DuplicateBranchMerger",
     "DuplicationReverter",
     "EagerStdStringConcatenationPass",
+    "EquivalenceAwareCodeMotionOptimization",
     "ExclusiveAccessLoopSimplifier",
     "ExprOpSwapper",
     "FlipBooleanCmp",
@@ -198,6 +227,8 @@ __all__ = (
     "ITEExprConverter",
     "ITERegionConverter",
     "ITESimplifier",
+    "InlinedGlobalStrcpySimplifier",
+    "InlinedGlobalWcscpySimplifier",
     "InlinedMemcpySimplifier",
     "InlinedMemcpySimplifierLate",
     "InlinedMemsetSimplifier",
@@ -226,14 +257,19 @@ __all__ = (
     "ReturnDuplicatorHigh",
     "ReturnDuplicatorLow",
     "StackCanarySimplifier",
+    "StackSelectLoadFolder",
     "StaticVVarRewriter",
     "SwitchDefaultCaseDuplicator",
     "SwitchReusedEntryRewriter",
     "TagSlicer",
+    "VMContextGlobalForwarder",
+    "VMContextStackSlotPromoter",
+    "VMLockWordCollector",
     "WinStackCanarySimplifier",
     "X86GccGetPcSimplifier",
     "X87FpremLoopSimplifier",
     "X87StatusWordSimplifier",
     "get_optimization_passes",
+    "merge_duplicate_branches",
     "register_optimization_pass",
 )

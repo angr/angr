@@ -137,6 +137,9 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                     opt_level=opt_level,
                     strict_block_end=strict_block_end,
                 )
+                irsb = self._post_lift(
+                    irsb, addr, insn_bytes, thumb, size, num_inst, extra_stop_points, opt_level, strict_block_end
+                )
 
             if (
                 irsb.jumpkind == "Ijk_NoDecode"
@@ -352,6 +355,14 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
             result = concrete_value
 
         return super()._instrument_vex_expr(result)
+
+    def _post_lift(  # pylint:disable=unused-argument
+        self, irsb, addr, insn_bytes, thumb, size, num_inst, extra_stop_points, opt_level, strict_block_end
+    ):
+        """
+        Replace the block that `process_successors` lifted.
+        """
+        return irsb
 
     def _perform_vex_expr_Load(self, addr, ty, endness, **kwargs):
         result = super()._perform_vex_expr_Load(addr, ty, endness, **kwargs)

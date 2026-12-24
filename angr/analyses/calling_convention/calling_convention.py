@@ -73,7 +73,12 @@ from angr.utils.vex import block_branch_ins_addr
 from angr.utils.x87 import X87StackModel
 
 from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData
-from .utils import is_sane_register_variable, merge_overlapping_register_spans, reg_arg_from_span
+from .utils import (
+    CALLSITE_PASSTHROUGH_LABEL,
+    is_sane_register_variable,
+    merge_overlapping_register_spans,
+    reg_arg_from_span,
+)
 
 if TYPE_CHECKING:
     from angr.knowledge_plugins.cfg import CFGModel
@@ -87,6 +92,37 @@ ARITHMETIC_VEX_OPS = re.compile(
 )
 
 
+def _contains_call(expr) -> bool:
+    if isinstance(expr, ailment.Expr.Call):
+        return True
+    if isinstance(expr, ailment.Expr.Convert):
+        return _contains_call(expr.operand)
+    if isinstance(expr, ailment.Expr.Insert):
+        return _contains_call(expr.value) or _contains_call(expr.base)
+    if isinstance(expr, ailment.Expr.Extract):
+        return _contains_call(expr.base)
+    return False
+
+
+class _RegReads(ailment.AILBlockViewer):
+    def __init__(self, reg_offset: int, size: int):
+        super().__init__()
+        self.lo, self.hi = reg_offset, reg_offset + size
+        self.found = False
+
+    def _handle_Register(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.found |= expr.reg_offset < self.hi and self.lo < expr.reg_offset + expr.size
+
+    def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.found |= expr.was_reg and expr.reg_offset < self.hi and self.lo < expr.reg_offset + expr.size
+
+
+def _reads_reg(expr, reg_offset: int, size: int) -> bool:
+    walker = _RegReads(reg_offset, size)
+    walker.walk_expression(expr)
+    return walker.found
+
+
 class CallSiteFact:
     """
     Store facts about each call site.
@@ -96,6 +132,10 @@ class CallSiteFact:
         self.return_value_used: bool = return_value_used
         self.return_fp_size: int | None = None  # 4=float, 8=double; None=integer/unknown
         self.args = []
+        # the index of the first argument that the caller passes through
+        self.passthrough_from: int | None = None
+        # register arguments whose value the call block also uses for itself
+        self.kept_args: set[SimRegArg] = set()
 
 
 class UpdateArgumentsOption:
@@ -106,6 +146,8 @@ class UpdateArgumentsOption:
     DoNotUpdate = 0
     AlwaysUpdate = 1
     UpdateWhenCCHasNoArgs = 2
+    # also append the arguments that every caller passes beyond the ones the function reads
+    ExtendWithCallerArgs = 3
 
 
 class CallingConventionAnalysis(Analysis):
@@ -146,14 +188,19 @@ class CallingConventionAnalysis(Analysis):
         collect_facts_arg_uses: bool = False,
         collect_facts_arg_passthru: bool = False,
         flavor: str | None = None,
+        callsite_passthrough_args: bool = True,
+        *,
+        vm_deobfuscation: bool = False,
     ):
         """
         :param flavor:  The decompilation flavor whose callee prototypes are consulted (None: the default flavor).
+        :param vm_deobfuscation:    The functions under analysis are devirtualized VM code.
         """
         if func is not None and not isinstance(func, Function):
             func = self.kb.functions[func]
         self._function = func
         self._flavor = flavor
+        self._vm_deobfuscation = vm_deobfuscation
         self._variable_manager = self.kb.variables
         self._cfg = cfg
         self.analyze_callsites = analyze_callsites
@@ -194,6 +241,10 @@ class CallingConventionAnalysis(Analysis):
         self.prototype_libname: str | None = None
         self.proto_from_symbol: bool = False
         self.prototype_source: PrototypeSource | None = None
+        self._block_reg_write_cache: dict[tuple, bool] = {}
+        self._first_reg_access_cache: dict[tuple, str | None] = {}
+        # whether a register that the call block does not write may be a passed-through argument
+        self._callsite_passthrough_args = callsite_passthrough_args
 
         if self._cfg is None and "CFGFast" in self.kb.cfgs:
             self._cfg = self.kb.cfgs["CFGFast"]
@@ -344,6 +395,7 @@ class CallingConventionAnalysis(Analysis):
                 track_arg_uses=self._collect_facts_arg_uses,
                 track_arg_passthru=self._collect_facts_arg_passthru or self.project.arch.name == "X86",
                 flavor=self._flavor,
+                vm_deobfuscation=self._vm_deobfuscation,
             )
             self._facts = facts
             self._input_args = facts.input_args
@@ -390,11 +442,13 @@ class CallingConventionAnalysis(Analysis):
                         returnty = SimTypeBottom(label="void")
             if self.analyze_callsites:
                 # only take the first 3 because running reaching definition analysis on all functions is costly
-                callsite_facts = self._extract_and_analyze_callsites(max_analyzing_callsites=3)
+                # the function body reads no argument register, so we do not accept passed-through arguments
+                callsite_facts = self._extract_and_analyze_callsites(max_analyzing_callsites=3, passthrough_args=False)
+                update_arguments = UpdateArgumentsOption.UpdateWhenCCHasNoArgs
+                if prototype is not None and prototype.args and self._hands_off_to_unseen_callee():
+                    update_arguments = UpdateArgumentsOption.ExtendWithCallerArgs
                 prototype = (
-                    self._adjust_prototype(
-                        prototype, callsite_facts, update_arguments=UpdateArgumentsOption.UpdateWhenCCHasNoArgs
-                    )
+                    self._adjust_prototype(prototype, callsite_facts, update_arguments=update_arguments)
                     if prototype is not None
                     else None
                 )
@@ -463,6 +517,7 @@ class CallingConventionAnalysis(Analysis):
                 self.callsite_block_addr,
                 self.callsite_insn_addr,
                 include_preds=include_callsite_preds,
+                passthrough_args=self._callsite_passthrough_args,
             )
             if fact is None:
                 continue
@@ -723,6 +778,12 @@ class CallingConventionAnalysis(Analysis):
 
         # guess the type of the return value -- it's going to be a wild guess...
         ret_type = self._guess_retval_type(cc, retval_size)
+        if (
+            not isinstance(ret_type, (SimTypeBottom, SimTypeFloat, SimTypeDouble, SimTypeLongDouble))
+            and not self._returns_hidden_result_pointer
+            and self._returns_leftover_of_void_call(cc)
+        ):
+            ret_type = SimTypeBottom(label="void")
         if self._function.name == "main" and self.project.arch.bits == 64 and isinstance(ret_type, SimTypeLongLong):
             # hack - main must return an int even in 64-bit binaries
             ret_type = SimTypeInt()
@@ -751,6 +812,7 @@ class CallingConventionAnalysis(Analysis):
         caller_block_addr: int,
         call_insn_addr: int,
         include_preds: bool = False,
+        passthrough_args: bool = True,
     ) -> CallSiteFact | None:
         func = self.kb.functions[caller_addr]
         subgraph = self._generate_callsite_subgraph(func, caller_block_addr, include_preds=include_preds)
@@ -779,9 +841,19 @@ class CallingConventionAnalysis(Analysis):
             func_graph=subgraph,
             observation_points=observation_points,
             flavor=self._flavor,
+            vm_deobfuscation=self._vm_deobfuscation,
         )
         # rda_model: Optional[ReachingDefinitionsModel] = self.kb.defs.get_model(caller.addr)
-        return self._collect_callsite_fact(caller_block, args_observation_point, rda.model, call_pred_addrs)
+        # we do not detect passed-through arguments when predecessors are included
+        return self._collect_callsite_fact(
+            caller_block,
+            args_observation_point,
+            rda.model,
+            call_pred_addrs,
+            call_insn_addr,
+            caller=func if passthrough_args and not include_preds else None,
+            return_site=return_site_block,
+        )
 
     def _callsite_args_observation_point(
         self, caller_block: BlockNode | ailment.Block, call_insn_addr: int
@@ -802,6 +874,7 @@ class CallingConventionAnalysis(Analysis):
         self,
         max_analyzing_callsites: int = 3,
         include_callsite_preds: bool = False,
+        passthrough_args: bool = True,
     ) -> list[CallSiteFact]:  # pylint:disable=no-self-use
         """
         Analyze all call sites of the function and determine the possible number of arguments and if the function
@@ -867,6 +940,7 @@ class CallingConventionAnalysis(Analysis):
                     caller_block_addr,
                     call_insn_addr,
                     include_preds=include_callsite_preds,
+                    passthrough_args=passthrough_args,
                 )
                 if fact is None:
                     continue
@@ -933,6 +1007,9 @@ class CallingConventionAnalysis(Analysis):
         args_observation_point: ObservationPoint,
         rda: ReachingDefinitionsModel,
         call_pred_addrs: set[int],
+        call_insn_addr: int,
+        caller: Function | None = None,
+        return_site=None,
     ) -> CallSiteFact:
         fact = CallSiteFact(
             True,  # by default we treat all return values as used
@@ -942,7 +1019,17 @@ class CallingConventionAnalysis(Analysis):
         if default_cc_cls is not None:
             cc: SimCC = default_cc_cls(self.project.arch)
             self._analyze_callsite_return_value_uses(cc, caller_block.addr, rda, fact)
-            self._analyze_callsite_arguments(cc, caller_block, args_observation_point, rda, fact, call_pred_addrs)
+            self._analyze_callsite_arguments(
+                cc,
+                caller_block,
+                args_observation_point,
+                rda,
+                fact,
+                call_pred_addrs,
+                call_insn_addr,
+                caller=caller,
+                return_site=return_site,
+            )
 
         return fact
 
@@ -1014,6 +1101,9 @@ class CallingConventionAnalysis(Analysis):
         rda: ReachingDefinitionsModel,
         fact: CallSiteFact,
         call_pred_addrs: set[int],
+        call_insn_addr: int,
+        caller: Function | None = None,
+        return_site=None,
     ) -> None:
         # determine if potential register and stack arguments are set
         state = rda.observed_results.get(args_observation_point)
@@ -1093,12 +1183,58 @@ class CallingConventionAnalysis(Analysis):
             else:
                 break
 
+        # the callee defines the return registers
+        callee_defined = ret_reg_offsets
+
+        # An unset register argument before an argument that is set up for this call is an incoming argument of the
+        # caller that is passed through. The incoming value must reach the call.
+        setup = (
+            [
+                i
+                for i, a in enumerate(temp_args)
+                if isinstance(a, SimRegArg)
+                and self._is_set_up_for_call(
+                    a, defs_by_reg_offset, rda, caller, caller_block, call_insn_addr, return_site, callee_defined
+                )
+            ]
+            if caller is not None and None in temp_args
+            else []
+        )
+        for last_set in reversed(setup):
+            gaps = [i for i in range(last_set) if temp_args[i] is None]
+            if not gaps:
+                break
+            if any(temp_args[i] is not None and i not in setup for i in range(last_set)):
+                # an earlier register holds a value that is not an argument
+                continue
+            reg_offset, reg_size = self.project.arch.registers[temp_args[last_set].reg_name]
+            value = state.get_one_value(Register(reg_offset, reg_size), strip_annotations=True)
+            if value is not None and value.concrete and value.concrete_value == 0:
+                # a cleared register alone does not indicate an argument, so we skip it
+                continue
+            if all(
+                isinstance(expected_args[i], SimRegArg)
+                and self._incoming_arg_reaches_callsite(
+                    caller, caller_block, *self.project.arch.registers[expected_args[i].reg_name]
+                )
+                for i in gaps
+            ):
+                for i in gaps:
+                    temp_args[i] = expected_args[i]
+                fact.passthrough_from = gaps[0]
+                # we drop the arguments above this argument, which are cleared registers or stack slots written here
+                temp_args = temp_args[: last_set + 1]
+                break
+
         if None in temp_args:
             # we be very conservative here and ignore all arguments starting from the first missing one
             first_none_idx = temp_args.index(None)
             fact.args = temp_args[:first_none_idx]
         else:
             fact.args = temp_args
+
+        if isinstance(caller_block, BlockNode):
+            fact.kept_args = self._args_kept_by_caller(caller_block, fact.args, defs_by_reg_offset)
 
         if len(fact.args) == 1 and isinstance(fact.args[0], SimRegArg) and isinstance(caller_block, BlockNode):
             # A sole register argument whose value is used in an arithmetic operation before the call is likely a
@@ -1117,6 +1253,228 @@ class CallingConventionAnalysis(Analysis):
                     for d in defs
                 ):
                     fact.args = []
+
+    def _is_set_up_for_call(  # pylint:disable=too-many-positional-arguments
+        self,
+        arg: SimRegArg,
+        defs_by_reg_offset,
+        rda,
+        caller,
+        caller_block,
+        call_insn_addr: int,
+        return_site,
+        callee_defined: set[int],
+    ) -> bool:
+        """
+        Check whether the call block sets up an argument register for the callee.
+
+        Only the call uses the definition, the definition is the main result of its instruction, and the caller does
+        not read the register after the call.
+        """
+        reg_offset, size = self.project.arch.registers[arg.reg_name]
+        defs = defs_by_reg_offset[reg_offset]
+        uses_by_def = rda.all_uses._uses_by_definition  # pylint:disable=protected-access
+        for d in defs:
+            if any(
+                self._reads_before_call(loc, caller_block, call_insn_addr, reg_offset, size)
+                for loc in rda.all_uses.get_uses(d)
+            ):
+                return False
+            # another result of the same instruction is read, so the definition is a by-product
+            for other in uses_by_def:
+                if (
+                    other is not d
+                    and isinstance(other.atom, Register)
+                    and other.codeloc.ins_addr == d.codeloc.ins_addr
+                    and other.codeloc.block_addr == d.codeloc.block_addr
+                    and other.atom.reg_offset in self._result_reg_offsets
+                    and not (
+                        other.atom.reg_offset < reg_offset + size
+                        and reg_offset < other.atom.reg_offset + other.atom.size
+                    )
+                    and any(
+                        self._reads_before_call(
+                            loc, caller_block, call_insn_addr, other.atom.reg_offset, other.atom.size
+                        )
+                        for loc in rda.all_uses.get_uses(other)
+                    )
+                ):
+                    return False
+        return reg_offset in callee_defined or not self._read_after_call(caller, return_site, reg_offset, size)
+
+    @property
+    def _result_reg_offsets(self) -> set[int]:
+        """Offsets of general-purpose registers and flags without stack, frame, link and instruction pointers."""
+        arch = self.project.arch
+        special = {arch.sp_offset, arch.ip_offset, arch.bp_offset, arch.lr_offset}
+        offsets = {r.vex_offset for r in arch.register_list if r.general_purpose and r.vex_offset not in special}
+        offsets.update(arch.registers[name][0] for name in ("cc_op", "cc_dep1", "cc_dep2") if name in arch.registers)
+        return offsets
+
+    def _read_after_call(self, caller: Function | None, return_site, reg_offset: int, size: int) -> bool:
+        """
+        Check whether a path from the return site of the call reads the register before writing it or making a call.
+        """
+        if caller is None or return_site is None:
+            return False
+        graph = self._func_graph if self._func_graph is not None else caller.graph
+        if return_site not in graph:
+            return False
+        seen = {return_site}
+        queue = [return_site]
+        while queue:
+            block = queue.pop()
+            access = self._first_reg_access(block, reg_offset, size)
+            if access == "read":
+                return True
+            if access is None:
+                for succ in graph.successors(block):
+                    if succ not in seen:
+                        seen.add(succ)
+                        queue.append(succ)
+        return False
+
+    def _first_reg_access(self, block, reg_offset: int, size: int) -> str | None:
+        """Get the first access of the block to the register, which is "read", "write" or None. A call is a write."""
+        key = block, reg_offset, size
+        if key not in self._first_reg_access_cache:
+            self._first_reg_access_cache[key] = self._first_reg_access_core(block, reg_offset, size)
+        return self._first_reg_access_cache[key]
+
+    def _first_reg_access_core(self, block, reg_offset: int, size: int) -> str | None:
+        def _overlaps(off: int, sz: int) -> bool:
+            return off < reg_offset + size and reg_offset < off + sz
+
+        if isinstance(block, ailment.Block):
+            for stmt in block.statements:
+                walker = _RegReads(reg_offset, size)
+                if isinstance(stmt, ailment.Stmt.Assignment):
+                    walker.walk_expression(stmt.src)
+                    if walker.found:
+                        return "read"
+                    dst = stmt.dst
+                    if (isinstance(dst, ailment.Expr.Register) and _overlaps(dst.reg_offset, dst.size)) or (
+                        isinstance(dst, ailment.Expr.VirtualVariable)
+                        and dst.was_reg
+                        and _overlaps(dst.reg_offset, dst.size)
+                    ):
+                        return "write"
+                    if _contains_call(stmt.src):
+                        return "write"
+                else:
+                    walker.walk_statement(stmt)
+                    if walker.found:
+                        return "read"
+                    if isinstance(stmt, (ailment.Stmt.SideEffectStatement, ailment.Stmt.DirtyStatement)):
+                        return "write"
+            return None
+
+        block_size = getattr(block, "size", None)
+        if getattr(block, "is_hook", False) or not block_size:
+            return "write"
+        try:
+            vex_block = self.project.factory.block(block.addr, size=block_size).vex
+        except SimTranslationError:
+            return "write"
+        for stmt in vex_block.statements:
+            for expr in stmt.expressions:
+                if isinstance(expr, Get) and _overlaps(
+                    expr.offset, expr.result_size(vex_block.tyenv) // self.project.arch.byte_width
+                ):
+                    return "read"
+            if isinstance(stmt, Put):
+                if _overlaps(stmt.offset, stmt.data.result_size(vex_block.tyenv) // self.project.arch.byte_width):
+                    return "write"
+            elif stmt.tag == "Ist_Dirty":
+                return "write"
+        return None if vex_block.jumpkind == "Ijk_Boring" else "write"
+
+    @staticmethod
+    def _reads_before_call(loc, caller_block, call_insn_addr: int, reg_offset: int, size: int) -> bool:
+        """
+        Check whether the use at `loc` is not the call taking the register as an argument. Computing the call target
+        is such a use.
+        """
+        if loc.ins_addr != call_insn_addr:
+            return True
+        if not isinstance(caller_block, ailment.Block):
+            # in VEX, the call uses its arguments at the exit of the block
+            return loc.stmt_idx != DEFAULT_STATEMENT
+        if loc.stmt_idx != len(caller_block.statements) - 1:
+            return True
+        stmt = caller_block.statements[-1]
+        call = stmt.expr if isinstance(stmt, ailment.Stmt.SideEffectStatement) else getattr(stmt, "src", None)
+        target = getattr(call, "target", None)
+        return isinstance(target, ailment.Expr.Expression) and _reads_reg(target, reg_offset, size)
+
+    def _incoming_arg_reaches_callsite(self, caller: Function | None, caller_block, reg_offset: int, size: int) -> bool:
+        """
+        Check whether the register holds the incoming value of the caller at the call in `caller_block`.
+
+        The block must be reachable from the function entry, and no block on a path from the entry to the call may
+        write the register or make a call.
+        """
+        if caller is None:
+            return False
+        graph = self._func_graph if self._func_graph is not None else caller.graph
+        if caller_block not in graph:
+            return False
+        before = networkx.ancestors(graph, caller_block)
+        if caller_block.addr != caller.addr and not any(block.addr == caller.addr for block in before):
+            # the block is not reachable from the entry
+            return False
+        if any(succ is caller_block or succ in before for succ in graph.successors(caller_block)):
+            # the call is in a loop
+            return False
+        return not any(self._block_writes_reg_or_calls(block, reg_offset, size) for block in before)
+
+    def _block_writes_reg_or_calls(self, block, reg_offset: int, size: int) -> bool:
+        key = block, reg_offset, size
+        r = self._block_reg_write_cache.get(key)
+        if r is None:
+            r = self._block_reg_write_cache[key] = self._block_writes_reg_or_calls_core(block, reg_offset, size)
+        return r
+
+    def _block_writes_reg_or_calls_core(self, block, reg_offset: int, size: int) -> bool:
+        def _overlaps(off: int, sz: int) -> bool:
+            return off < reg_offset + size and reg_offset < off + sz
+
+        if isinstance(block, ailment.Block):
+            for stmt in block.statements:
+                if isinstance(stmt, (ailment.Stmt.SideEffectStatement, ailment.Stmt.DirtyStatement)):
+                    return True
+                if isinstance(stmt, ailment.Stmt.Assignment):
+                    dst = stmt.dst
+                    if isinstance(dst, ailment.Expr.Register) and _overlaps(dst.reg_offset, dst.size):
+                        return True
+                    if (
+                        isinstance(dst, ailment.Expr.VirtualVariable)
+                        and dst.was_reg
+                        and _overlaps(dst.reg_offset, dst.size)
+                    ):
+                        return True
+                    if _contains_call(stmt.src):
+                        return True
+            return False
+
+        # a VEX block node
+        block_size = getattr(block, "size", None)
+        if getattr(block, "is_hook", False) or not block_size:
+            return True
+        try:
+            vex_block = self.project.factory.block(block.addr, size=block_size).vex
+        except SimTranslationError:
+            return True
+        if vex_block.jumpkind not in {"Ijk_Boring", "Ijk_Ret"}:
+            # calls, syscalls, and anything unusual
+            return True
+        for stmt in vex_block.statements:
+            if isinstance(stmt, Put):
+                if _overlaps(stmt.offset, stmt.data.result_size(vex_block.tyenv) // self.project.arch.byte_width):
+                    return True
+            elif stmt.tag == "Ist_Dirty":
+                return True
+        return False
 
     def _adjust_prototype(
         self,
@@ -1155,15 +1513,91 @@ class CallingConventionAnalysis(Analysis):
 
         if (
             update_arguments == UpdateArgumentsOption.AlwaysUpdate
-            or (update_arguments == UpdateArgumentsOption.UpdateWhenCCHasNoArgs and not proto.args)
+            or (
+                update_arguments
+                in (UpdateArgumentsOption.UpdateWhenCCHasNoArgs, UpdateArgumentsOption.ExtendWithCallerArgs)
+                and not proto.args
+            )
         ) and len({len(fact.args) for fact in facts}) == 1:
             fact = next(iter(facts))
-            proto.args = tuple(
+            arg_types = [
                 self._guess_arg_type(arg) if arg is not None else SimTypeInt().with_arch(self.project.arch)
                 for arg in fact.args
-            )
+            ]
+            if fact.passthrough_from is not None:
+                # the call site gives no evidence for the types of passed-through arguments, so we label them
+                for ty in arg_types[fact.passthrough_from :]:
+                    ty.label = CALLSITE_PASSTHROUGH_LABEL
+            proto.args = tuple(arg_types)
+        elif (
+            update_arguments == UpdateArgumentsOption.ExtendWithCallerArgs
+            and facts
+            and len({len(fact.args) for fact in facts}) == 1
+            and len(facts[0].args) > len(proto.args)
+            and not proto.arg_names
+        ):
+            extra = facts[0].args[len(proto.args) :]
+            if all(
+                isinstance(arg, SimRegArg)
+                and not self._writes_register(arg)
+                and not any(arg in fact.kept_args for fact in facts)
+                for arg in extra
+            ):
+                proto.args = tuple(proto.args) + tuple(self._guess_arg_type(arg) for arg in extra)
 
         return proto
+
+    def _hands_off_to_unseen_callee(self) -> bool:
+        """
+        Check if the function ends in a jump to code whose arguments FactCollector cannot see: an indirect jump out of
+        the function or a tail jump to a function without a prototype. A register that the function leaves alone may
+        reach that code as an argument.
+        """
+        func = self._function
+        if func is None:
+            return False
+        for node in func.graph.nodes:
+            if not isinstance(node, BlockNode) or node.size == 0:
+                continue
+            for _, dst, data in func.transition_graph.out_edges(node, data=True):
+                if data.get("type") == "transition" and data.get("outside", False):
+                    if not self.kb.functions.contains_addr(dst.addr):
+                        return True
+                    callee = self.kb.functions.get_by_addr(dst.addr)
+                    if callee.get_prototype(self._flavor) is None and not callee.is_simprocedure:
+                        return True
+            if func.graph.out_degree[node] != 0:
+                continue
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                continue
+            if vex.jumpkind == "Ijk_Boring" and not isinstance(vex.next, VexConst):
+                return True
+        return False
+
+    def _writes_register(self, arg: SimRegArg) -> bool:
+        """
+        Check if any block of the function writes to an argument register.
+        """
+        func = self._function
+        assert func is not None
+        lo, size = self.project.arch.registers[arg.reg_name]
+        for node in func.graph.nodes:
+            if not isinstance(node, BlockNode) or node.size == 0:
+                continue
+            try:
+                vex = self.project.factory.block(node.addr, size=node.size).vex
+            except SimTranslationError:
+                continue
+            for stmt in vex.statements:
+                if (
+                    isinstance(stmt, Put)
+                    and stmt.offset < lo + size
+                    and lo < stmt.offset + stmt.data.result_size(vex.tyenv) // self.project.arch.byte_width
+                ):
+                    return True
+        return False
 
     def _args_from_vars(self, variables: list, var_manager: VariableManagerInternal):
         """
@@ -2040,10 +2474,49 @@ class CallingConventionAnalysis(Analysis):
             self._retval_incidental = (
                 self._function is not None
                 and self.project.analyses[FactCollector]
-                .prep(kb=self.kb)(self._function, flavor=self._flavor)
+                .prep(kb=self.kb)(self._function, flavor=self._flavor, vm_deobfuscation=self._vm_deobfuscation)
                 .retval_incidental
             )
         return self._retval_incidental
+
+    def _returns_leftover_of_void_call(self, cc: SimCC) -> bool:
+        """
+        Check if the function returns nothing because a path returns right after a call to a known void function, no
+        path returns right after a call to another function, every write of the return register is a leftover, and no
+        caller reads the return register after a call to the function.
+        """
+        assert self._function is not None
+        if self._cfg is None or not isinstance(cc.RETURN_VAL, SimRegArg):
+            return False
+        if cc.RETURN_VAL.reg_name not in self.project.arch.registers:
+            return False
+        if self._facts is None:
+            self._facts = self.project.analyses[FactCollector].prep(kb=self.kb)(self._function, flavor=self._flavor)
+        if not self._facts.retval_after_void_call or not self._is_retval_incidental():
+            return False
+        reg_offset = self.project.arch.registers[cc.RETURN_VAL.reg_name][0]
+        return not self._callers_read_return_value(reg_offset)
+
+    def _callers_read_return_value(self, reg_offset: int, max_depth: int = 3) -> bool:
+        """
+        Check if a caller uses the return value of a call to the function. A caller that returns right after the call
+        passes the value on, so its own callers are checked too.
+        """
+        assert self._function is not None
+        seen = {self._function.addr}
+        todo = [self._function.addr]
+        for _ in range(max_depth):
+            passers: set[int] = set()
+            for func_addr in todo:
+                if any(
+                    self._callsite_return_value_uses(reg_offset, max_callsites=8, func_addr=func_addr, passers=passers)
+                ):
+                    return True
+            todo = sorted(passers - seen)
+            if not todo:
+                break
+            seen.update(todo)
+        return False
 
     def _shows_return_value(self, cc: SimCC, prototype: SimTypeFunction) -> bool | None:
         """
@@ -2067,24 +2540,34 @@ class CallingConventionAnalysis(Analysis):
         uses = self._callsite_return_value_uses(reg_offset)
         return any(uses) if uses else None
 
-    def _callsite_return_value_uses(self, reg_offset: int, max_callsites: int = 3) -> list[bool]:
+    def _callsite_return_value_uses(
+        self,
+        reg_offset: int,
+        max_callsites: int = 3,
+        func_addr: int | None = None,
+        passers: set[int] | None = None,
+    ) -> list[bool]:
         """
         Check if callers use the return value of a call to the function, or of a call to a function such as a PLT stub
         that jumps to the function at its end.
 
         :param reg_offset:  The offset of the return register.
+        :param func_addr:   The address of the called function. The function under analysis by default.
+        :param passers:     A set that collects the callers that return the value right after the call.
         :return:            Whether each analyzed call site uses the return value. A caller that returns the value
                             right after the call is not counted.
         """
         assert self._function is not None
         if self._cfg is None:
             return []
-        node = self._cfg.get_any_node(self._function.addr)
+        if func_addr is None:
+            func_addr = self._function.addr
+        node = self._cfg.get_any_node(func_addr)
         if node is None:
             return []
         targets = [node]
         for src, _, data in self._cfg.graph.in_edges(node, data=True):
-            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, self._function.addr}:
+            if data.get("jumpkind") == "Ijk_Boring" and src.function_address not in {None, func_addr}:
                 jumper = self._cfg.get_any_node(src.function_address)
                 if jumper is not None:
                     targets.append(jumper)
@@ -2111,6 +2594,8 @@ class CallingConventionAnalysis(Analysis):
                 continue
             if fact.return_value_used or not self._returns_after_call(block_addr, reg_offset):
                 uses.append(fact.return_value_used)
+            elif passers is not None:
+                passers.add(caller_addr)
         return uses
 
     def _returns_after_call(self, call_block_addr: int, reg_offset: int, max_blocks: int = 2) -> bool:
@@ -2247,7 +2732,10 @@ class CallingConventionAnalysis(Analysis):
                 # stack cleanup + ret.  We check both x87 PutI and vector register Put.
                 if not fpretval_updated:
                     # First pass: direct predecessors (most common case + callee call detection)
-                    for pred in self._function.graph.predecessors(ret_block):
+                    local_graph = self._function.graph
+                    # VM deobfuscation marks callee Function objects as return sites, which have no local predecessors
+                    ret_preds = local_graph.predecessors(ret_block) if ret_block in local_graph else ()
+                    for pred in ret_preds:
                         try:
                             pred_irsb = self.project.factory.block(pred.addr, size=pred.size).vex
                         except SimTranslationError:
@@ -2608,6 +3096,53 @@ class CallingConventionAnalysis(Analysis):
                                 has_f64_roundtrip = True
 
         return has_loadF80le and not has_f64_roundtrip
+
+    def _args_kept_by_caller(
+        self, caller_block: BlockNode, args: list, defs_by_reg_offset: dict[int, list[Definition]]
+    ) -> set[SimRegArg]:
+        """
+        Find the register arguments that the call block defines and then reads again itself, or whose value it also
+        stores or copies to another register. Such a value has a purpose of its own in the caller and is likely not
+        meant for the callee.
+        """
+        try:
+            vex_block = self.project.factory.block(
+                caller_block.addr, caller_block.size, opt_level=1, cross_insn_opt=False
+            ).vex
+        except SimTranslationError:
+            return set()
+        kept = set()
+        for arg in args:
+            if not isinstance(arg, SimRegArg):
+                continue
+            reg_offset, reg_size = self.project.arch.registers[arg.reg_name]
+            defs = defs_by_reg_offset.get(reg_offset, [])
+            if not defs or not all(
+                d.codeloc.block_addr == caller_block.addr and d.codeloc.stmt_idx is not None for d in defs
+            ):
+                continue
+            for d in defs:
+                if not 0 <= d.codeloc.stmt_idx < len(vex_block.statements):
+                    continue
+                def_stmt = vex_block.statements[d.codeloc.stmt_idx]
+                tmp = def_stmt.data.tmp if isinstance(def_stmt, Put) and isinstance(def_stmt.data, RdTmp) else None
+                for stmt in vex_block.statements[d.codeloc.stmt_idx + 1 :]:
+                    if (
+                        isinstance(stmt, WrTmp)
+                        and isinstance(stmt.data, Get)
+                        and stmt.data.offset < reg_offset + reg_size
+                        and reg_offset
+                        < stmt.data.offset + stmt.data.result_size(vex_block.tyenv) // self.project.arch.byte_width
+                    ) or (
+                        tmp is not None
+                        and isinstance(stmt, (Store, Put))
+                        and isinstance(stmt.data, RdTmp)
+                        and stmt.data.tmp == tmp
+                        and not (isinstance(stmt, Put) and stmt.offset == self.project.arch.ip_offset)
+                    ):
+                        kept.add(arg)
+                        break
+        return kept
 
     def _is_register_used_in_arithmetic(self, vex_block, reg_offset: int, reg_size: int, def_stmt_idx: int) -> bool:
         """

@@ -2,7 +2,10 @@ mod astext;
 mod rc;
 mod solver;
 
-pub use solver::Z3Solver;
+pub use solver::{
+    Z3Solver, fresh_solver_for_single_eval, packed_batch_eval, set_fresh_solver_for_single_eval,
+    set_packed_batch_eval,
+};
 
 use std::cell::Cell;
 

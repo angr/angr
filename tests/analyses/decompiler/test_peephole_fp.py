@@ -16,6 +16,7 @@ import unittest
 import angr
 from angr.ailment.block import Block
 from angr.ailment.expression import (
+    FLOAT_OPS,
     ITE,
     BinaryOp,
     BinaryOpKind,
@@ -347,6 +348,21 @@ class TestSSEScalarLowering(unittest.TestCase):
             result = self._opt(Extract(5, 64, unop, Const(4, 0, 64), "Iend_LE"))
             assert isinstance(result, UnaryOp) and result.op == op, op
             assert result.operand == x and result.bits == 64
+
+    def test_extract_bitwise_neg_stays_integer(self):
+        """
+        `Extract(BitwiseNeg(x64), 32@0)` becomes `BitwiseNeg(Extract(x64, 32@0))`, which stays an integer operation.
+        """
+        x = VirtualVariable(1, 7, 64, VirtualVariableCategory.REGISTER, oident=16)
+        neg = UnaryOp(2, UnaryOpKind.BitwiseNeg, x, bits=64)
+        result = self._opt(Extract(3, 32, neg, Const(4, 0, 64), "Iend_LE"))
+        assert isinstance(result, UnaryOp)
+        assert result.op == UnaryOpKind.BitwiseNeg
+        assert result.bits == 32
+        assert result.op not in FLOAT_OPS
+        assert isinstance(result.operand, Extract)
+        assert result.operand.base.likes(x)
+        assert result.operand.bits == 32
 
     def test_extract_lane_wise_convert(self):
         """Extract(ConvV(I32StoF32x4, Conv(32->128, x)), 32@0) -> Convert(I32->F32, x)."""

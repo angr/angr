@@ -900,7 +900,7 @@ impl FuncOps<'_> {
         let (kind, addr, size, thumb) = spec;
         let (idx, _created, new_local, changed) =
             self.g
-                .register_node(is_local, kind, addr, size, thumb, delta_of(spec));
+                .register_node(is_local, kind, addr, size, thumb, delta_of(spec), 0);
         if !changed {
             return idx;
         }
@@ -918,7 +918,7 @@ impl FuncOps<'_> {
     /// `Function._graph_node`
     pub(crate) fn graph_node(&mut self, spec: NodeSpec) -> u32 {
         let (kind, addr, size, thumb) = spec;
-        let (idx, created) = self.g.add_node(kind, addr, size, thumb, delta_of(spec));
+        let (idx, created) = self.g.add_node(kind, addr, size, thumb, delta_of(spec), 0);
         self.rec.log(LOG_GRAPH_NODE, idx, created as u32);
         idx
     }
@@ -1071,8 +1071,8 @@ impl FuncOps<'_> {
     /// `Function.remove_edge`; returns False when the edge does not exist.
     pub(crate) fn remove_edge(&mut self, from: NodeSpec, to: NodeSpec) -> bool {
         let (Some(s), Some(d)) = (
-            self.g.find_node(from.0, from.1, from.2, from.3),
-            self.g.find_node(to.0, to.1, to.2, to.3),
+            self.g.find_node(from.0, from.1, from.2, from.3, 0),
+            self.g.find_node(to.0, to.1, to.2, to.3, 0),
         ) else {
             return false;
         };

@@ -177,6 +177,9 @@ EXPR_OPTS: list[type[PeepholeOptimizationExprBase]] = [
     v for v in ALL_PEEPHOLE_OPTS if issubclass(v, PeepholeOptimizationExprBase)
 ]
 
+# the peepholes for devirtualized VM bodies
+from .vm import *  # pylint:disable=wildcard-import,wrong-import-position
+
 __all__ = (
     "EXPR_OPTS",
     "MULTI_STMT_OPTS",

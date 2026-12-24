@@ -30,6 +30,10 @@ from angr.analyses.decompiler.optimization_passes.inlined_wcscpy_simplifier impo
     InlinedWcscpySimplifier,
     InlinedWcscpySimplifierLate,
 )
+from angr.analyses.decompiler.optimization_passes.vm_inlined_global_string_simplifiers import (
+    InlinedGlobalStrcpySimplifier,
+    InlinedGlobalWcscpySimplifier,
+)
 from angr.analyses.decompiler.variable_map import variable_map_of
 
 
@@ -755,8 +759,11 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
 
 
 class TestGlobalDestinations(unittest.TestCase):
-    def _run(self, cls, statements):
+    def _run(self, cls, statements, vm_deobfuscation: bool = True):
         simplifier = _simplifier(cls)
+        if vm_deobfuscation:
+            # the passes set this attribute under VM deobfuscation
+            simplifier._fold_global_stores = True
         block = simplifier._process_block(Block(0, 0, statements=statements))
         return simplifier, block.statements if block is not None else statements
 
@@ -812,6 +819,33 @@ class TestGlobalDestinations(unittest.TestCase):
             for data in (b"eliF", b"eliF\x00\x00\x00\x00", "Ex".encode("utf-16le") + b"\x00" * 4):
                 _, out = self._run(cls, _global_stores(0, 0x1000, data, interleave=False))
                 assert not any(isinstance(s, SideEffectStatement) for s in out)
+
+    def test_stock_runs_do_not_fold_global_stores_across_stack_writes(self):
+        stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
+        _, out = self._run(InlinedStrcpySimplifier, stmts, vm_deobfuscation=False)
+        assert not self._global_calls(out)
+        stmts = _global_stores(0, 0x68D98, "Explorer.exe".encode("utf-16le") + b"\x00" * 4)
+        _, out = self._run(InlinedWcscpySimplifier, stmts, vm_deobfuscation=False)
+        # each call copies the two characters of one store
+        assert all(call.expr.args[2].value_int == 2 for call in self._global_calls(out))
+
+    def test_global_variants_fold_only_global_destinations(self):
+        stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
+        simplifier, out = self._run(InlinedGlobalStrcpySimplifier, stmts)
+        (call,) = (s for s in out if isinstance(s, SideEffectStatement))
+        assert simplifier._copied_bytes(call) == b"dispatchdrv.integrate.updrv.com\x00"
+        # the stack writes stay
+        assert len(out) == 1 + 2 * 8
+        stmts = _global_stores(0, 0x68D98, "Explorer.exe".encode("utf-16le") + b"\x00" * 4)
+        _, out = self._run(InlinedGlobalWcscpySimplifier, stmts)
+        assert len(out) == 1 + 2 * 7
+        assert sum(isinstance(s, SideEffectStatement) for s in out) == 1
+        stack = [
+            Store(i, StackBaseOffset(i, 64, -32 + 4 * i), Const(i, 0x64636261, 32), 4, "Iend_LE") for i in range(2)
+        ]
+        for cls in (InlinedGlobalStrcpySimplifier, InlinedGlobalWcscpySimplifier):
+            _, out = self._run(cls, list(stack))
+            assert not any(isinstance(s, SideEffectStatement) for s in out)
 
 
 if __name__ == "__main__":

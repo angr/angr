@@ -22,6 +22,8 @@ from angr.ailment.expression import (
     Const,
     DirtyExpression,
     Phi,
+    UnaryOp,
+    UnaryOpKind,
     VirtualVariable,
     VirtualVariableCategory,
 )
@@ -29,6 +31,7 @@ from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Return, Store
 from angr.analyses.decompiler.ail_simplifier import AILSimplifier
 from angr.analyses.decompiler.clinic import Clinic
+from angr.analyses.decompiler.simplification_options import SimplificationOptions
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
 from angr.code_location import AILCodeLocation
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
@@ -43,7 +46,7 @@ def _vvar(varid: int) -> VirtualVariable:
     return VirtualVariable(varid, varid, 32, VirtualVariableCategory.REGISTER, oident=16)
 
 
-def _find_dead_vvars(statements):
+def _find_dead_vvars(statements, retpoints=()):
     """
     Run AILSimplifier._find_dead_vvars over a single block made of ``statements``.
     """
@@ -56,8 +59,9 @@ def _find_dead_vvars(statements):
     simplifier._propagator_dead_vvar_ids = set()
     simplifier._remove_dead_memdefs = False
     simplifier._stackarg_offset_manager = None
+    simplifier._avoid_vvar_ids = set()
 
-    to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_vvars(model, blocks, set())
+    to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_vvars(model, blocks, set(retpoints))
     return to_remove[BLOCK_KEY], to_keep[BLOCK_KEY], dead_vvar_ids
 
 
@@ -93,6 +97,9 @@ def _find_dead_statements(
     simplifier._propagator_dead_vvar_ids = set()
     simplifier._remove_dead_memdefs = remove_dead_memdefs
     simplifier._stackarg_offset_manager = None
+    simplifier._avoid_vvar_ids = set()
+    simplifier._options = SimplificationOptions()
+    simplifier._frame_read_vvar_ids = frozenset()
 
     to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_statements(model, blocks, retpoints or set())
     expected = simplifier._find_dead_statements_py(model, blocks, retpoints or set())
@@ -203,6 +210,19 @@ class TestFindDeadStatements(unittest.TestCase):
         assert dead_vvar_ids == {2, 9}
 
 
+def _extra_def_block(src_of):
+    """
+    v1 = v0; v2 = src_of(v1, &stack_v3), which also defines stack_v3; return stack_v3. v2 is never read.
+    """
+    stack_v3 = VirtualVariable(30, 3, 32, VirtualVariableCategory.STACK, oident=-16)
+    ref = UnaryOp(31, UnaryOpKind.Reference, stack_v3, bits=32, extra_def=True)
+    return [
+        Assignment(0, _vvar(1), _vvar(0), ins_addr=BLOCK_ADDR),
+        Assignment(1, _vvar(2), src_of(_vvar(1), ref), ins_addr=BLOCK_ADDR + 1, extra_defs=[3]),
+        Return(2, [stack_v3], ins_addr=BLOCK_ADDR + 2),
+    ]
+
+
 class TestDeadAssignmentRemoval(unittest.TestCase):
     def test_dead_copy_chain_is_removed_in_linear_time(self):
         # issue #6968: deadness propagates backwards along use-def edges, so the old re-scan fixed point retired only
@@ -248,8 +268,49 @@ class TestDeadAssignmentRemoval(unittest.TestCase):
         assert to_keep == {0}
         assert dead_vvar_ids == {2}
 
+    def test_dead_destination_with_a_live_extra_def(self):
+        # We keep the statement because the statement also defines a stack variable. The statement used to keep its
+        # whole source while we removed the definition of v1, which left a read of an undefined variable.
+        statements = _extra_def_block(lambda v1, ref: BinaryOp(10, BinaryOpKind.Xor, [v1, ref], False, bits=32))
+        blocks = {BLOCK_KEY: Block(BLOCK_ADDR, 1, statements=statements, idx=0)}
+        model = SRDAModel(None, None, archinfo.ArchAMD64())
+        populate_model(model, blocks, None)
 
-def _loop_carried_cycle(middle_src):
+        simplifier = AILSimplifier.__new__(AILSimplifier)
+        simplifier._removed_vvar_ids = set()
+        simplifier._propagator_dead_vvar_ids = set()
+        simplifier._remove_dead_memdefs = False
+        simplifier._stackarg_offset_manager = None
+        simplifier._avoid_vvar_ids = set()
+        to_remove, to_keep, dead_vvar_ids = simplifier._find_dead_vvars(model, blocks, {BLOCK_KEY})
+
+        assert to_keep[BLOCK_KEY] == {1}
+        assert dead_vvar_ids == {0, 1, 2}
+        assert to_remove[BLOCK_KEY] == {0, 1}
+        # the surviving statement no longer reads v1
+        carrier = simplifier._dead_dst_carriers[(*BLOCK_KEY, 1)]
+        assert carrier.op == UnaryOpKind.Reference and carrier.operand.varid == 3 and carrier.tags["extra_def"]
+
+    def test_dead_destination_with_a_live_extra_def_and_a_call(self):
+        # we cannot reduce a call source, so every variable that the source reads stays defined
+        statements = _extra_def_block(
+            lambda v1, ref: Call(100, Const(101, 0x400500, 64), args=[v1, ref], bits=32, ins_addr=BLOCK_ADDR + 1)
+        )
+        to_remove, to_keep, dead_vvar_ids = _find_dead_vvars(statements, {BLOCK_KEY})
+        assert to_remove == {1}
+        assert to_keep == {0, 1}
+        assert dead_vvar_ids == {2}
+
+    def test_dead_destination_with_an_extra_def_that_is_not_a_candidate(self):
+        # the stack variable is not a removal candidate, so nothing keeps the statement
+        statements = _extra_def_block(lambda v1, ref: ref)
+        to_remove, to_keep, dead_vvar_ids = _find_dead_vvars(statements)
+        assert to_remove == {0, 1}
+        assert to_keep == set()
+        assert dead_vvar_ids == {0, 1, 2}
+
+
+def _loop_carried_cycle(middle_src, refine_dead_cycles=True):
     """
     entry: rax0 = 0; rbx0 = 0
     loop:  rax1 = phi(rax0, rax3); rbx1 = phi(rbx0, rbx2); rdi = (rax1 & 0xff) | 1; rax3 = middle_src(rdi);
@@ -324,7 +385,13 @@ def _loop_carried_cycle(middle_src):
     graph.add_edge(blocks[0], blocks[1])
     graph.add_edge(blocks[1], blocks[1])
     graph.add_edge(blocks[1], blocks[2])
-    simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=Manager(), fold_expressions=False)
+    simp = proj.analyses.AILSimplifier(
+        func,
+        func_graph=graph,
+        ail_manager=Manager(),
+        fold_expressions=False,
+        simplification_options=SimplificationOptions(refine_dead_cycles=refine_dead_cycles),
+    )
     loop_block = next(b for b in simp.func_graph if b.addr == loop)
     return loop_block.statements
 
@@ -363,11 +430,15 @@ class TestDeadCycleRemoval(unittest.TestCase):
         assert len(re.findall(rf"\b{call.group(1)} = ", text)) == 2, text
 
     def test_a_cycle_without_a_call_is_removed(self):
-        stmts = _loop_carried_cycle(lambda t: BinaryOp(None, BinaryOpKind.Add, [t, Const(None, 3, 32)], False, bits=32))
-        rax_defs = {1, 2, 3}
-        assert not any(
-            isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable) and s.dst.varid in rax_defs for s in stmts
-        )
+        for refine in (True, False):
+            stmts = _loop_carried_cycle(
+                lambda t: BinaryOp(None, BinaryOpKind.Add, [t, Const(None, 3, 32)], False, bits=32), refine
+            )
+            rax_defs = {1, 2, 3}
+            assert not any(
+                isinstance(s, Assignment) and isinstance(s.dst, VirtualVariable) and s.dst.varid in rax_defs
+                for s in stmts
+            )
 
 
 def _loop_carried_cycle_through_a_temporary(extra_loop_stmts=()):
@@ -463,6 +534,35 @@ class TestDeadCycleThroughTemporary(unittest.TestCase):
         store = Store(6, Const(None, 0x601000, 64), t2, 4, "Iend_LE", ins_addr=0x400017)
         stmts = _loop_carried_cycle_through_a_temporary([store])
         assert {1, 2, 3} <= _assigned_varids(stmts)
+
+
+class TestStoreClobberKept(unittest.TestCase):
+    def test_a_store_whose_frame_versions_are_dead_stays(self):
+        # s16 = 1; *(&s48 + idx) = 7, which may write s16 (a version nothing reads); return
+        entry = 0x400000
+        proj = angr.load_shellcode(b"\x90" * 0x10 + b"\xc3", arch="amd64", load_address=entry)
+        proj.analyses.CFGFast(normalize=True, cross_references=False, function_starts=[entry])
+        func = proj.kb.functions[entry]
+        s16 = VirtualVariable(1, 1, 64, VirtualVariableCategory.STACK, oident=-16)
+        s48 = VirtualVariable(2, 2, 64, VirtualVariableCategory.STACK, oident=-48)
+        idx = VirtualVariable(3, 3, 64, VirtualVariableCategory.REGISTER, oident=72)
+        addr = BinaryOp(4, BinaryOpKind.Add, [UnaryOp(5, UnaryOpKind.Reference, s48, bits=64), idx], False, bits=64)
+        store = Store(6, addr, Const(7, 7, 64), 8, "Iend_LE", ins_addr=entry + 4, clobber_stack_defs=[9, -16, 64])
+        block = Block(
+            entry,
+            0x11,
+            idx=0,
+            statements=[
+                Assignment(8, s16, Const(None, 1, 64), ins_addr=entry),
+                store,
+                Return(10, [], ins_addr=entry + 0x10),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_node(block)
+        simp = proj.analyses.AILSimplifier(func, func_graph=graph, ail_manager=Manager(), fold_expressions=False)
+        stmts = next(iter(simp.func_graph)).statements
+        assert any(isinstance(s, Store) for s in stmts), stmts
 
 
 class TestPackerFillerDecompilation(unittest.TestCase):

@@ -11,7 +11,6 @@ from angr import claripy
 from angr import sim_options as o
 from angr.engines.engine import SimEngine
 from angr.errors import SimEngineError, SimError, SimTranslationError
-from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE, NO_OVERRIDE
 
 l = logging.getLogger(__name__)
@@ -23,7 +22,11 @@ VEX_IRSB_MAX_INST = 99
 class VEXLifter(SimEngine):
     """
     Implements the VEX lifter engine mixin.
+
+    :cvar irsb_max_size:    The maximum size of a lifted block in bytes.
     """
+
+    irsb_max_size = VEX_IRSB_MAX_SIZE
 
     def __init__(
         self,
@@ -142,9 +145,9 @@ class VEXLifter(SimEngine):
         if addr is None:
             addr = state.solver.eval(state._ip)
         if size is not None:
-            size = min(size, VEX_IRSB_MAX_SIZE)
+            size = min(size, self.irsb_max_size)
         if size is None:
-            size = VEX_IRSB_MAX_SIZE
+            size = self.irsb_max_size
         if num_inst is not None:
             num_inst = min(num_inst, VEX_IRSB_MAX_INST)
         if num_inst is None and self._single_step:
@@ -153,17 +156,11 @@ class VEXLifter(SimEngine):
             opt_level = 1 if state and o.OPTIMIZE_IR in state.options else self._default_opt_level
         if cross_insn_opt is None:
             cross_insn_opt = not (state and o.NO_CROSS_INSN_OPT in state.options)
+        if self.selfmodifying_code:
+            # An instruction may overwrite a later instruction of the same block
+            cross_insn_opt = False
         if strict_block_end is None:
             strict_block_end = self.default_strict_block_end
-        if self.selfmodifying_code and opt_level > 0:
-            if once("vex-engine-smc-opt-warning"):
-                l.warning(
-                    "Self-modifying code is not always correctly optimized by PyVEX. "
-                    "To guarantee correctness, VEX optimizations have been disabled."
-                )
-            opt_level = 0
-            if state and o.OPTIMIZE_IR in state.options:
-                state.options.remove(o.OPTIMIZE_IR)
         if skip_stmts is not True:
             skip_stmts = False
         if offset is None:
@@ -171,7 +168,6 @@ class VEXLifter(SimEngine):
 
         have_patches = self.project and self.project.kb.patches.items()
 
-        # FIXME: cache ignores provided state
         use_cache = self._use_cache and not (skip_stmts or collect_data_refs or have_patches or const_prop)
 
         # phase 2: thumb normalization
@@ -185,9 +181,11 @@ class VEXLifter(SimEngine):
             l.error("thumb=True passed on non-arm architecture!")
             thumb = 0
 
-        # phase 3: check cache
+        # phase 3: check the cache by address
+        # code bytes may change under self-modifying code, so we use the bytes as the key of the cache
+        cache_by_bytes = self.selfmodifying_code
         cache_key = None
-        if use_cache:
+        if use_cache and not cache_by_bytes:
             cache_key = (addr, insn_bytes, size, num_inst, thumb, opt_level, strict_block_end, cross_insn_opt, cr0)
             if cache_key in self._block_cache:
                 self._block_cache_hits += 1
@@ -208,7 +206,7 @@ class VEXLifter(SimEngine):
                 tmp_cache_key = (
                     addr,
                     insn_bytes,
-                    VEX_IRSB_MAX_SIZE,
+                    self.irsb_max_size,
                     num_inst,
                     thumb,
                     opt_level,
@@ -224,7 +222,8 @@ class VEXLifter(SimEngine):
                 except KeyError:
                     self._block_cache_misses += 1
 
-        # vex_lift breakpoints only triggered when the cache isn't used
+        # phase 4: get bytes
+        # vex_lift breakpoints are not triggered when the address cache hits
         buff = NO_OVERRIDE
         if state:
             state._inspect("vex_lift", BP_BEFORE, vex_lift_addr=addr, vex_lift_size=size, vex_lift_buff=NO_OVERRIDE)
@@ -232,7 +231,6 @@ class VEXLifter(SimEngine):
             addr = state._inspect_getattr("vex_lift_addr", addr)
             size = state._inspect_getattr("vex_lift_size", size)
 
-        # phase 4: get bytes
         if buff is NO_OVERRIDE:
             if insn_bytes is not None:
                 buff, size = insn_bytes, len(insn_bytes)
@@ -243,10 +241,61 @@ class VEXLifter(SimEngine):
         if isinstance(buff, claripy.ast.BV):  # pylint:disable=isinstance-second-argument-not-valid-type
             if len(buff) == 0:
                 raise SimEngineError(f"No bytes in memory for block starting at {addr:#x}.")
+            if cache_by_bytes:
+                use_cache = False
         elif not buff:
             raise SimEngineError(f"No bytes in memory for block starting at {addr:#x}.")
 
-        # phase 5: call into pyvex
+        # phase 5: check the cache by bytes
+        if use_cache and cache_by_bytes:
+            window, lookback = self._lift_window(buff, offset, size)
+            cache_key = (
+                addr,
+                window,
+                lookback,
+                size,
+                num_inst,
+                thumb,
+                opt_level,
+                strict_block_end,
+                cross_insn_opt,
+                cr0,
+                arch.name,
+                arch.memory_endness,
+                load_from_ro_regions,
+            )
+            irsb = self._block_cache.get(cache_key)
+            if irsb is not None:
+                self._block_cache_hits += 1
+                l.debug("Cache hit IRSB of %s at %#x", arch, addr)
+                stop_point = self._first_stoppoint(irsb, extra_stop_points)
+                if stop_point is None:
+                    return irsb
+                size = stop_point - addr
+                # check the cache again
+                window, lookback = self._lift_window(buff, offset, size)
+                cache_key = (
+                    addr,
+                    window,
+                    lookback,
+                    size,
+                    num_inst,
+                    thumb,
+                    opt_level,
+                    strict_block_end,
+                    cross_insn_opt,
+                    cr0,
+                    arch.name,
+                    arch.memory_endness,
+                    load_from_ro_regions,
+                )
+                irsb = self._block_cache.get(cache_key)
+                if irsb is not None:
+                    self._block_cache_hits += 1
+                    return irsb
+            self._block_cache_misses += 1
+
+        # phase 6: call into pyvex
         buff: bytes | claripy.ast.BV
         l.debug("Creating IRSB of %s at %#x", arch, addr)
         try:
@@ -287,6 +336,58 @@ class VEXLifter(SimEngine):
             l.debug("VEX translation error at %#x", addr)
             l.debug("Using bytes: %r", buff[offset : offset + size])
             raise SimTranslationError("Unable to translate bytecode") from e
+
+    # The bytes that libVEX may read around the lift window. libVEX decodes an instruction that starts
+    # inside the window, and rolls the instruction back if the instruction crosses the end. On thumb,
+    # libVEX inspects the 9 halfwords before the block to decide whether the block can start inside an
+    # IT block. libVEX only does this when at least 18 bytes precede the block in the buffer.
+    _LIFT_LOOKAHEAD = 32
+    _LIFT_LOOKBEHIND = 18
+
+    @classmethod
+    def _lift_window(cls, buff, offset: int, size: int) -> tuple[bytes, bool]:
+        lookback = offset >= cls._LIFT_LOOKBEHIND
+        start = offset - cls._LIFT_LOOKBEHIND if lookback else offset
+        end = offset + size + cls._LIFT_LOOKAHEAD
+        # clemory backers are plain buffers with the nanobind pyvex
+        return bytes(memoryview(buff)[start:end]), lookback
+
+    def _clemory_has_lookbehind(self, addr: int) -> bool:
+        # The loader memory path only gives libVEX the bytes before a block when the backer holds them.
+        # We follow the same rule so that both paths lift the same IR.
+        if self.project is None:
+            return False
+        try:
+            start, _ = next(self.project.loader.memory.backers(addr))
+        except StopIteration:
+            return False
+        return start + self._LIFT_LOOKBEHIND <= addr
+
+    def _load_state_bytes(self, state, addr: int, max_size: int):
+        """
+        Load the bytes of the block from the state, together with the surrounding bytes that libVEX may
+        inspect. A lift from the state then gets the same IR and cache key as a lift from the loader memory.
+        We only load the surrounding bytes when the cache uses the bytes as the key.
+        """
+        if not self.selfmodifying_code:
+            if state.memory.SUPPORTS_CONCRETE_LOAD:
+                buff = state.memory.concrete_load(addr, max_size)
+            else:
+                buff = state.solver.eval(state.memory.load(addr, max_size, inspect=False), cast_to=bytes)
+            return buff, len(buff), 0
+        lb = self._LIFT_LOOKBEHIND if self._clemory_has_lookbehind(addr) else 0
+        for lookbehind in (lb, 0) if lb else (0,):
+            n = lookbehind + max_size + self._LIFT_LOOKAHEAD
+            try:
+                if state.memory.SUPPORTS_CONCRETE_LOAD:
+                    buff = state.memory.concrete_load(addr - lookbehind, n)
+                else:
+                    buff = state.solver.eval(state.memory.load(addr - lookbehind, n, inspect=False), cast_to=bytes)
+            except SimError:
+                continue
+            if len(buff) > lookbehind:
+                return buff, min(max_size, len(buff) - lookbehind), lookbehind
+        return b"", 0, 0
 
     def _load_bytes(
         self, addr, max_size, state=None, clemory: cle.Clemory | cle.ClemoryReadOnlyView | None = None
@@ -330,21 +431,14 @@ class VEXLifter(SimEngine):
                         else:
                             raise TypeError(f"Unsupported backer type {type(backer)}.")
             elif state:
-                if state.memory.SUPPORTS_CONCRETE_LOAD:
-                    buff = state.memory.concrete_load(addr, max_size)
-                else:
-                    buff = state.solver.eval(state.memory.load(addr, max_size, inspect=False), cast_to=bytes)
-                size = len(buff)
+                buff, size, offset = self._load_state_bytes(state, addr, max_size)
 
         # If that didn't work and if load_from_state is enabled, try to load from the state
         if load_from_state and state and size == 0:
-            if state.memory.SUPPORTS_CONCRETE_LOAD:
-                buff = state.memory.concrete_load(addr, max_size)
-            else:
-                buff = state.solver.eval(state.memory.load(addr, max_size, inspect=False), cast_to=bytes)
-            size = len(buff)
+            buff, size, offset = self._load_state_bytes(state, addr, max_size)
             if self.selfmodifying_code and size < min(max_size, 10):  # arbitrary metric for doing the slow path
                 l.debug("SMC slow path")
+                offset = 0
                 buff_lst = []
                 symbolic_warned = False
                 for i in range(max_size):

@@ -43,3 +43,35 @@ class TestAddSubConstantFolding(unittest.TestCase):
             s = claripy.Solver()
             s.add(x == 4)
             self.assertEqual(list(s.eval(expr, 1)), [9])
+
+
+class TestNestedIf(unittest.TestCase):
+    """`If()` drops the inner branch of a nested If on the same condition, as the `If()` of claripy did."""
+
+    def test_bv(self):
+        c = claripy.BoolS("c")
+        a, b, d = claripy.BVS("a", 64), claripy.BVS("b", 64), claripy.BVS("d", 64)
+        self.assertIs(claripy.If(c, claripy.If(c, a, b), d), claripy.If(c, a, d))
+        self.assertIs(claripy.If(c, d, claripy.If(c, a, b)), claripy.If(c, d, b))
+        self.assertIs(claripy.If(c, claripy.If(claripy.Not(c), a, b), d), claripy.If(c, b, d))
+        # a two-slot select of a two-slot conditional store reads back the stored value
+        self.assertIs(claripy.If(c, claripy.If(c, a, b), claripy.If(c, d, a)), a)
+
+    def test_bool(self):
+        c, a, b, d = (claripy.BoolS(n) for n in "cabd")
+        self.assertIs(claripy.If(c, claripy.If(c, a, b), d), claripy.If(c, a, d))
+
+
+class TestDivisionByZeroCache(unittest.TestCase):
+    """An operator raises on a division by a zero constant, even when `simplify()` cached a form of the operand."""
+
+    def test_operator_raises_after_simplify(self):
+        y, w = claripy.BVS("y", 32), claripy.BVS("w", 32)
+        zero = claripy.BVV(0, 32)
+        e = claripy.ast.BV("__and__", (claripy.ast.BV("__floordiv__", (y, zero)), zero))
+        # `simplify()` keeps divisions by zero
+        self.assertIs(claripy.simplify(e), zero)
+        with self.assertRaises(ZeroDivisionError):
+            _ = e | w
+        with self.assertRaises(ZeroDivisionError):
+            _ = e.args[0] + w

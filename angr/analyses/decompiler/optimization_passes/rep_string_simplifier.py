@@ -3,8 +3,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from angr.ailment import BinaryOpKind, Block
-from angr.ailment.expression import BinaryOp, Call, Const, Expression, Load, Phi, VirtualVariable
+from angr.ailment import BinaryOpKind, Block, UnaryOpKind
+from angr.ailment.expression import (
+    BinaryOp,
+    Call,
+    Const,
+    Expression,
+    Load,
+    Phi,
+    StackBaseOffset,
+    UnaryOp,
+    VirtualVariable,
+)
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Statement, Store
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.procedures import SIM_LIBRARIES
@@ -204,6 +214,8 @@ class RepStringSimplifier(OptimizationPass):
         if src_varid is not None:
             func_name = "memcpy"
             src_var, src, _ = phis[src_varid]
+            if self._buffers_overlap(block, dst, src, count.value * size):
+                return None
         else:
             func_name = "memset"
             value = store.data
@@ -229,6 +241,50 @@ class RepStringSimplifier(OptimizationPass):
             cond_jump.true_target,
             cond_jump.true_target_idx,
         )
+
+    def _buffers_overlap(self, block: Block, dst: VirtualVariable, src: VirtualVariable, size: int) -> bool:
+        """
+        Check if the two buffers of a `rep movs` instruction are known to overlap. Such an instruction may read the bytes
+        that it has just stored, and memcpy does not support overlapping buffers.
+        """
+        dst_base, dst_offset = self._split_pointer(block, dst)
+        src_base, src_offset = self._split_pointer(block, src)
+        if dst_base != src_base:
+            return False
+        modulus = 1 << dst.bits
+        distance = (dst_offset - src_offset) % modulus
+        return min(distance, modulus - distance) < size
+
+    def _split_pointer(self, block: Block, ptr: VirtualVariable) -> tuple[int | str, int]:
+        """
+        Split a pointer from outside the loop into its base and a constant offset.
+
+        :return: The base and the offset. The base is "stack", "constant", or the ID of a virtual variable.
+        """
+        expr = self._outer_definition(block, ptr)
+        offset = 0
+        while (
+            isinstance(expr, BinaryOp)
+            and expr.op in {BinaryOpKind.Add, BinaryOpKind.Sub}
+            and isinstance(expr.operands[1], Const)
+        ):
+            value = expr.operands[1].value_int
+            offset += value if expr.op == BinaryOpKind.Add else -value
+            expr = expr.operands[0]
+        if isinstance(expr, VirtualVariable):
+            return expr.varid, offset
+        if isinstance(expr, Const):
+            return "constant", offset + expr.value_int
+        if isinstance(expr, StackBaseOffset):
+            return "stack", offset + expr.offset
+        if (
+            isinstance(expr, UnaryOp)
+            and expr.op == UnaryOpKind.Reference
+            and isinstance(expr.operand, VirtualVariable)
+            and expr.operand.was_stack
+        ):
+            return "stack", offset + expr.operand.stack_offset
+        return ptr.varid, 0
 
     def _outer_definition(self, block: Block, vvar: VirtualVariable) -> Expression | None:
         """

@@ -103,10 +103,31 @@ def _node_key(node: CodeNode) -> tuple[NodeKind, int, int, bool]:
         elif isinstance(node, FuncNode):
             kind = NodeKind.FUNC
         else:
-            raise TypeError(f"{node!r} is not a CodeNode")
+            return _foreign_node_key(node)
     size = node.size
     # hook nodes that are built from CFGNodes may have size=None
     return kind, node.addr, 0 if size is None else size, bool(node.thumb)
+
+
+def _foreign_node_key(node) -> tuple[NodeKind, int, int, bool]:
+    """
+    VM deobfuscation registers CFGENodes and callee Function objects directly. A CFGENode has the
+    deobfuscated `.irsb`.
+    """
+    from angr.knowledge_plugins.cfg.cfg_node import CFGNode  # pylint:disable=import-outside-toplevel
+
+    if isinstance(node, CFGNode):
+        if node.is_syscall:
+            kind = NodeKind.SYSCALL
+        elif node.is_simprocedure:
+            kind = NodeKind.HOOK
+        else:
+            kind = NodeKind.BLOCK
+        size = node.size
+        return kind, node.addr, 0 if size is None else size, bool(node.thumb)
+    if isinstance(node, Function):
+        return NodeKind.FUNC, node.addr, 0, False
+    raise TypeError(f"{node!r} is not a CodeNode")
 
 
 _UNSET = object()
@@ -339,6 +360,8 @@ class Function(FunctionCore, Serializable):
         "_argument_registers",
         "_argument_stack_variables",
         "_block_addrs_cache",
+        "_block_discs",
+        "_block_ids",
         "_block_ranges",
         "_calling_convention",
         "_function_manager",
@@ -567,6 +590,10 @@ class Function(FunctionCore, Serializable):
         self._transition_graph: TransitionGraph | None = None
         # CodeNode objects, created on demand
         self._node_objs = None
+        # Interned block IDs of nodes for VM deobfuscation. The disc of a node is 0 if its `block_id` is None.
+        # Otherwise the disc is the 1-based index of its `block_id` in `_block_ids`.
+        self._block_discs: dict[Any, int] | None = None
+        self._block_ids: list[Any] | None = None
         self._block_addrs_cache: set[int] | None = None
         self._block_ranges: tuple[list[tuple[int, int, int, int]], list[int]] | None = None
         self._local_transition_graph = None
@@ -1050,15 +1077,33 @@ class Function(FunctionCore, Serializable):
             graph = self._graph
             kind, addr, size, thumb = graph.node(idx)
             project = self.project
+            extra = {}
+            if self._block_ids is not None:
+                disc = graph.node_disc(idx)
+                if disc:
+                    extra["block_id"] = self._block_ids[disc - 1]
             if kind == NodeKind.BLOCK:
-                obj = BlockNode(addr, size, bytestr=graph.node_bytes(idx), thumb=thumb, delta=graph.node_delta(idx))
+                obj = BlockNode(
+                    addr,
+                    size,
+                    bytestr=graph.node_bytes(idx),
+                    thumb=thumb,
+                    delta=graph.node_delta(idx),
+                    **extra,
+                )
             elif kind == NodeKind.FUNC:
-                obj = FuncNode(addr)
+                obj = FuncNode(addr, **extra)
             elif kind == NodeKind.HOOK:
-                obj = HookNode(addr, size, project.hooked_by(addr) if project is not None else None, thumb=thumb)
+                obj = HookNode(
+                    addr, size, project.hooked_by(addr) if project is not None else None, thumb=thumb, **extra
+                )
             else:
                 obj = SyscallNode(
-                    addr, size, project.simos.syscall_from_addr(addr) if project is not None else None, thumb=thumb
+                    addr,
+                    size,
+                    project.simos.syscall_from_addr(addr) if project is not None else None,
+                    thumb=thumb,
+                    **extra,
                 )
             obj.set_owner(self)
             if node_objs is None:
@@ -1080,13 +1125,35 @@ class Function(FunctionCore, Serializable):
             out.append(self._node_obj(i) if obj is None else obj)
         return out
 
+    def _node_disc(self, node, create: bool = True) -> int | None:
+        """
+        Get the discriminator of a node, which is 0 if the node has no block ID.
+        We return None if the block ID is unknown and `create` is False.
+        """
+        block_id = getattr(node, "block_id", None)
+        if block_id is None:
+            return 0
+        discs = self._block_discs
+        if discs is None:
+            if not create:
+                return None
+            discs = self._block_discs = {}
+            self._block_ids = []
+        disc = discs.get(block_id)
+        if disc is None and create:
+            assert self._block_ids is not None
+            self._block_ids.append(block_id)
+            disc = discs[block_id] = len(self._block_ids)
+        return disc
+
     def _graph_node(self, node: CodeNode) -> int:
         """
         Add a node to the graph if necessary. Return the ID of the node.
         """
         kind, addr, size, thumb = _node_key(node)
-        idx, created = self._graph.add_node(kind, addr, size, thumb, _node_delta(node))
-        node.set_owner(self)
+        idx, created = self._graph.add_node(kind, addr, size, thumb, _node_delta(node), self._node_disc(node))
+        if isinstance(node, CodeNode):
+            node.set_owner(self)
         if created:
             self._store_manual_bytes(idx, node)
         node_objs = self._node_objs
@@ -1099,7 +1166,12 @@ class Function(FunctionCore, Serializable):
         return idx
 
     def _find_node(self, node: CodeNode) -> int | None:
-        return None if addr_overflow(node.addr) else self._graph.find_node(*_node_key(node))
+        if addr_overflow(node.addr):
+            return None
+        disc = self._node_disc(node, create=False)
+        if disc is None:
+            return None
+        return self._graph.find_node(*_node_key(node), disc)
 
     def _add_edge(self, src: int, dst: int, kind: EdgeKind, present: int, **data) -> None:
         self._graph.add_edge(src, dst, kind, present, **data)
@@ -1488,9 +1560,8 @@ class Function(FunctionCore, Serializable):
         idx = None if addr_overflow(addr) else self._graph.block_node_at(addr)
         if idx is None:
             return None
-        node = self._node_obj(idx)
-        assert isinstance(node, BlockNode)
-        return node
+        # this is a BlockNode, or a CFGENode that VM deobfuscation registered
+        return self._node_obj(idx)  # type: ignore[return-value]
 
     @property
     def has_unresolved_jumps(self):
@@ -1745,6 +1816,9 @@ class Function(FunctionCore, Serializable):
         if "_graph" not in state:
             self._set_legacy_state(state)
         else:
+            # this state was pickled before block IDs were interned
+            self._block_discs = None
+            self._block_ids = None
             for k, v in state.items():
                 setattr(self, k, v)
         info = self._info
@@ -1778,6 +1852,8 @@ class Function(FunctionCore, Serializable):
         self._node_objs = None
         self._block_addrs_cache = None
         self._local_transition_graph = None
+        self._block_discs = None
+        self._block_ids = None
         for node in state["_local_blocks"].values():
             self.register(True, node, update_func_block_count=False)
         old_graph = state["transition_graph"]
@@ -2061,6 +2137,8 @@ class Function(FunctionCore, Serializable):
         self._graph = FunctionGraph(self.addr)
         self._transition_graph = None
         self._node_objs = None
+        self._block_discs = None
+        self._block_ids = None
         self._block_addrs_cache = None
         self._block_ranges = None
         self._local_transition_graph = None
@@ -2236,8 +2314,17 @@ class Function(FunctionCore, Serializable):
             self._check_writable()
         kind, addr, size, thumb = _node_key(node)
         graph = self._graph
-        idx, created, new_local, changed = graph.register_node(is_local, kind, addr, size, thumb, _node_delta(node))
-        node.set_owner(self)
+        prev_startpoint = graph.startpoint
+        delta, disc = _node_delta(node), self._node_disc(node)
+        idx, created, new_local, changed = graph.register_node(is_local, kind, addr, size, thumb, delta, disc)
+        if created and disc:
+            # In VM deobfuscation each context of a block is a node of the graph
+            graph.add_node(kind, addr, size, thumb, delta, disc)
+        if disc and prev_startpoint is not None and graph.startpoint != prev_startpoint:
+            # in VM deobfuscation the entry block may be a hook, so we keep the chosen startpoint
+            graph.startpoint = prev_startpoint
+        if isinstance(node, CodeNode):
+            node.set_owner(self)
         if created:
             self._store_manual_bytes(idx, node)
         if not changed:
@@ -2277,6 +2364,13 @@ class Function(FunctionCore, Serializable):
         # A return site must be an endpoint of the function - you cannot continue execution of the current function
         # after returning
         graph.add_endpoint(idx, EndpointKind.RETURN)
+
+    @dirty_func
+    def mark_ret_site(self, node: CodeNode) -> None:
+        """
+        Flag a node as a return site without registering it as a local block or making it an endpoint.
+        """
+        self._graph.add_site(self._graph_node(node), SiteKind.RET)
 
     @dirty_func
     def add_call_site(self, call_site_addr, call_target_addr, retn_addr):
@@ -3083,6 +3177,9 @@ class Function(FunctionCore, Serializable):
         graph = self._graph.copy()
         func = Function(self._function_manager, self.addr, name=self.name, syscall=self.is_syscall)
         func._graph = graph
+        if self._block_ids is not None:
+            func._block_ids = list(self._block_ids)
+            func._block_discs = dict(self._block_discs)  # type: ignore[arg-type]
         func.normalized = self.normalized
         func._project = self._project
         func.previous_names = list(self.previous_names)

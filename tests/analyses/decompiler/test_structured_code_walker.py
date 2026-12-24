@@ -9,16 +9,25 @@ import unittest
 
 import angr
 from angr.analyses.decompiler.structured_codegen.c import (
+    CBinaryOp,
+    CConstant,
+    CFunctionCall,
+    CReturn,
+    CStatements,
     CStructuredCodeWalker,
     CTypeCast,
+    CVariable,
     CVectorConvert,
     CVEXCCallExpression,
+    PointerArithmeticFixer,
     qualifies_for_implicit_cast,
 )
 from angr.analyses.decompiler.structured_codegen.rust import (
     RustStructuredCodeWalker,
     RustVectorConvert,
 )
+from angr.sim_type import SimTypeLongLong, SimTypePointer
+from angr.sim_variable import SimRegisterVariable
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -50,6 +59,24 @@ def _walk(codegen):
     walker = _CCollector()
     walker.handle(codegen.cfunc)
     return walker.visited
+
+
+class TestPointerArithmeticFixer(unittest.TestCase):
+    def test_shared_nodes_are_fixed_once(self):
+        # statements that hold the same AIL expression share its C node; scaling the offset of p + 8 twice used to print
+        # (char *)p + 1 instead of p + 1
+        proj = angr.load_shellcode(b"\xc3", arch="amd64", load_address=0x400000)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        codegen = proj.analyses.Decompiler(proj.kb.functions[0x400000], cfg=cfg.model).codegen
+        assert codegen is not None
+
+        ptr_type = SimTypePointer(SimTypeLongLong()).with_arch(proj.arch)
+        ptr = CVariable(SimRegisterVariable(72, 8, name="p"), variable_type=ptr_type, codegen=codegen)
+        add = CBinaryOp("Add", ptr, CConstant(8, SimTypeLongLong(), codegen=codegen), codegen=codegen)
+        call = CFunctionCall("f", None, [add], codegen=codegen)
+        returns = [CReturn(call, codegen=codegen) for _ in range(2)]
+        PointerArithmeticFixer().handle(CStatements(returns, codegen=codegen))
+        assert [ret.c_repr().strip() for ret in returns] == ["return f(p + 1);"] * 2
 
 
 class TestWalkerDescendsIntoVectorConverts(unittest.TestCase):

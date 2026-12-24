@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::solver::batch_eval_n_packed;
 
 /// A mixin that checks if expressions are concrete and returns them directly
 /// without invoking the underlying solver. This can significantly improve
@@ -68,6 +69,39 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
         self.inner.satisfiable_with_extra(extra)
     }
 
+    fn eval_n(&mut self, expr: &AstRef<'c>, n: u32) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // we try to resolve a concrete expression without invoking the solver
+        if expr.concrete() {
+            if n == 0 {
+                return Ok(Vec::new());
+            }
+            let simplified = expr.simplify_ext(false, true)?;
+            // We only use the shortcut if simplification folded the expression to
+            // a constant. Anything else needs the full solver.
+            if matches!(
+                simplified.op(),
+                AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
+            ) {
+                return Ok(vec![simplified]);
+            }
+        }
+        self.inner.eval_n(expr, n)
+    }
+
+    fn eval_unique(&mut self, expr: &AstRef<'c>) -> Result<Vec<AstRef<'c>>, ClarirsError> {
+        // the same shortcut for concrete expressions as in `eval_n`
+        if expr.concrete() {
+            let simplified = expr.simplify_ext(false, true)?;
+            if matches!(
+                simplified.op(),
+                AstOp::BoolV(..) | AstOp::BVV(..) | AstOp::FPV(..) | AstOp::StringV(..)
+            ) {
+                return Ok(vec![simplified]);
+            }
+        }
+        self.inner.eval_unique(expr)
+    }
+
     fn batch_eval_n(
         &mut self,
         exprs: &[AstRef<'c>],
@@ -91,7 +125,14 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
                 return Ok(if n == 0 { Vec::new() } else { vec![row] });
             }
         }
+        if self.packed_evaluation() && (n != 1 || exprs.is_empty()) {
+            return batch_eval_n_packed(self, exprs, n);
+        }
         self.inner.batch_eval_n(exprs, n)
+    }
+
+    fn packed_evaluation(&self) -> bool {
+        self.inner.packed_evaluation()
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {

@@ -25,7 +25,6 @@ from angr import sim_options as o
 from angr.block import DisassemblerBlock, DisassemblerInsn
 from angr.engines.engine import SimEngine
 from angr.errors import SimEngineError, SimError, SimTranslationError
-from angr.misc.ux import once
 from angr.sim_state import SimState
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
 
@@ -1032,7 +1031,8 @@ class PcodeLifterEngineMixin(SimEngine):
 
         if self._use_cache is None:
             if self.project is not None:
-                self._use_cache = self.project._translation_cache
+                # this cache only uses the address as the key, so we disable it under self-modifying code
+                self._use_cache = self.project._translation_cache and not self.project.selfmodifying_code
             else:
                 self._use_cache = False
         if self.selfmodifying_code is None:
@@ -1182,17 +1182,6 @@ class PcodeLifterEngineMixin(SimEngine):
             opt_level = 1 if state and o.OPTIMIZE_IR in state.options else self._default_opt_level
         if strict_block_end is None:
             strict_block_end = self.default_strict_block_end
-        if self.selfmodifying_code and opt_level > 0:
-            if once("vex-engine-smc-opt-warning"):
-                l.warning(
-                    "Self-modifying code is not always correctly optimized by"
-                    " PyVEX. To guarantee correctness, VEX optimizations have been"
-                    " disabled."
-                )
-            opt_level = 0
-            assert state is not None
-            if state and o.OPTIMIZE_IR in state.options:
-                state.options.remove(o.OPTIMIZE_IR)
         if skip_stmts is not True:
             skip_stmts = False
 

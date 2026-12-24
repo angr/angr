@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::CStr;
 
 use clarirs_core::{algorithms::walk, prelude::*};
@@ -551,7 +553,48 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
     /// few kinds that span sorts (`Ite`, uninterpreted constants, numerals) pick
     /// the result sort from the Z3 sort kind.
     fn from_z3(ctx: &'c Context<'c>, ast: impl Into<RcAst>) -> Result<Self, ClarirsError> {
-        let ast = ast.into();
+        AstRef::from_z3_memo(ctx, &RefCell::new(HashMap::new()), ast.into())
+    }
+}
+
+type FromZ3MemoTable<'c> = RefCell<HashMap<u32, (RcAst, AstRef<'c>)>>;
+
+/// Z3 ASTs are DAGs. We convert each shared subterm once, and use the Z3 AST id as the key.
+trait FromZ3Memo<'c>: Sized {
+    fn from_z3_memo(
+        ctx: &'c Context<'c>,
+        memo: &FromZ3MemoTable<'c>,
+        ast: RcAst,
+    ) -> Result<Self, ClarirsError>;
+    fn from_z3_uncached(
+        ctx: &'c Context<'c>,
+        memo: &FromZ3MemoTable<'c>,
+        ast: RcAst,
+    ) -> Result<Self, ClarirsError>;
+}
+
+impl<'c> FromZ3Memo<'c> for AstRef<'c> {
+    fn from_z3_memo(
+        ctx: &'c Context<'c>,
+        memo: &FromZ3MemoTable<'c>,
+        ast: RcAst,
+    ) -> Result<Self, ClarirsError> {
+        let id = Z3_CONTEXT.with(|z3_ctx| unsafe { Z3_get_ast_id(*z3_ctx, *ast) });
+        if let Some((_, hit)) = memo.borrow().get(&id) {
+            return Ok(hit.clone());
+        }
+        let result = AstRef::from_z3_uncached(ctx, memo, ast.clone())?;
+        // We keep the term alive because z3 recycles the ids of freed terms. Otherwise a temporary term of
+        // the conversion can have the same id as a later, different term.
+        memo.borrow_mut().insert(id, (ast, result.clone()));
+        Ok(result)
+    }
+
+    fn from_z3_uncached(
+        ctx: &'c Context<'c>,
+        memo: &FromZ3MemoTable<'c>,
+        ast: RcAst,
+    ) -> Result<Self, ClarirsError> {
         Z3_CONTEXT.with(|z3_ctx| unsafe {
             let z3_ctx = *z3_ctx;
             match Z3_get_ast_kind(z3_ctx, *ast) {
@@ -595,7 +638,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                     let decl = require(Z3_get_app_decl(z3_ctx, app))?;
                     let decl_kind = Z3_get_decl_kind(z3_ctx, decl);
                     let arg_raw = |i| RcAst::try_from(Z3_get_app_arg(z3_ctx, app, i));
-                    let arg = |i| AstRef::from_z3(ctx, arg_raw(i)?);
+                    let arg = |i| AstRef::from_z3_memo(ctx, memo, arg_raw(i)?);
                     let rm = |i| parse_fprm_from_z3(z3_ctx, *arg_raw(i)?);
 
                     match decl_kind {
@@ -754,7 +797,8 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                                 RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, off))?;
                                             let offset_simplified =
                                                 RcAst::try_from(Z3_simplify(z3_ctx, *offset_bv))?;
-                                            let offset = AstRef::from_z3(ctx, offset_simplified)?;
+                                            let offset =
+                                                AstRef::from_z3_memo(ctx, memo, offset_simplified)?;
                                             ctx.str_index_of(haystack, needle, offset)
                                         }
                                         DeclKind::StrToInt => ctx.str_to_bv(AstRef::from_z3(
@@ -1030,5 +1074,49 @@ mod cache_tests {
             assert!(cache.get(&add.hash()).is_none());
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+
+    /// A z3 numeral that only the returned `RcAst` keeps alive.
+    fn temp_bv(z3_ctx: Z3_context, value: &str) -> RcAst {
+        unsafe {
+            let cstr = std::ffi::CString::new(value).unwrap();
+            let int = RcAst::try_from(Z3_mk_numeral(
+                z3_ctx,
+                cstr.as_ptr(),
+                Z3_mk_int_sort(z3_ctx).unwrap(),
+            ))
+            .unwrap();
+            let bv = RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, *int)).unwrap();
+            RcAst::try_from(Z3_simplify(z3_ctx, *bv)).unwrap()
+        }
+    }
+
+    #[test]
+    fn memo_survives_z3_id_reuse() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let memo = RefCell::new(HashMap::new());
+        Z3_CONTEXT.with(|&z3_ctx| {
+            // The first term dies after the conversion. z3 gives the id of the first term to the next term.
+            let six = AstRef::from_z3_memo(&ctx, &memo, temp_bv(z3_ctx, "6"))?;
+            // z3 recycles a freed id on the second allocation after the free.
+            let (_pad, five_term) = unsafe {
+                let mk = |v: &str, sort: Z3_sort| {
+                    let cstr = std::ffi::CString::new(v).unwrap();
+                    RcAst::try_from(Z3_mk_numeral(z3_ctx, cstr.as_ptr(), sort)).unwrap()
+                };
+                let pad = mk("77", Z3_mk_int_sort(z3_ctx).unwrap());
+                let five = mk("5", Z3_mk_bv_sort(z3_ctx, 64).unwrap());
+                (pad, five)
+            };
+            let five = AstRef::from_z3_memo(&ctx, &memo, five_term)?;
+            assert_eq!(six, ctx.bvv(BitVec::from((6, 64)))?);
+            assert_eq!(five, ctx.bvv(BitVec::from((5, 64)))?);
+            Ok(())
+        })
     }
 }

@@ -5,10 +5,11 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import angr
-from tests.common import bin_location, print_decompilation_result
+from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -76,6 +77,17 @@ class TestLoweredSwitchCascades(unittest.TestCase):
         text = _decompile(bin_path, 0x60813F3C, 0xB0)
         assert "switch (" not in text
         assert "while (1)" in text
+
+    def test_case_that_shares_its_address_with_the_default(self):
+        # HAL_TIM_MspPostInit() in STM32Cube: the last comparison of the cascade also loads r2, so the last case and the
+        # default case both start with a copy of its block. The last case used to get the body of the default case.
+        bin_path = os.path.join(test_location, "armel", "p2im_drone.elf")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x8005161, window=0x100, call_tree_depth=1)
+        dec = proj.analyses.Decompiler(cfg.functions[0x8005161], cfg=cfg.model, fail_fast=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert re.search(r"case 1073743872:\n\s+v\d+ = 0x300;", dec.codegen.text) is not None
+        assert dec.codegen.text.count("HAL_GPIO_Init(") == 3
 
 
 if __name__ == "__main__":

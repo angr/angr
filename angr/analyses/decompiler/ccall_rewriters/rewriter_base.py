@@ -46,6 +46,7 @@ class CCallRewriterBase:
         "livein_vvar_ids",
         "project",
         "result",
+        "rewrite_flags_all",
     )
 
     def __init__(
@@ -55,8 +56,13 @@ class CCallRewriterBase:
         ail_manager: Manager,
         rename_ccalls: bool = False,
         livein_vvar_ids: set[int] | None = None,
+        rewrite_flags_all: bool = False,
     ):
+        """
+        :param rewrite_flags_all:   Rewrite the ccalls that compute a whole flags word.
+        """
         self.project = project
+        self.rewrite_flags_all = rewrite_flags_all
         self.ail_manager = ail_manager
         # ids of vvars whose value is the one on function entry (no definition in the function)
         self.livein_vvar_ids = livein_vvar_ids

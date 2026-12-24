@@ -7,9 +7,9 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import unittest
 
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
-from angr.ailment.statement import Assignment
+from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.analyses.decompiler.region_simplifiers.expr_folding import (
     ExpressionLocation,
     InterferenceChecker,
@@ -62,6 +62,33 @@ class TestInterferenceChecker(unittest.TestCase):
 
     def test_write_to_another_variable_does_not_interfere(self):
         assert self._check(same_variable=False) == set()
+
+    def test_a_call_does_not_interfere_with_its_arguments(self):
+        # v68 = callee(); target(v68) -- the arguments of a call are evaluated before the call
+        for target in ("printf", 0x2000):
+            m = Manager()
+            v68_def, v68_use = (
+                VirtualVariable(m.next_atom(), 68, 32, category=VirtualVariableCategory.REGISTER, oident=16)
+                for _ in range(2)
+            )
+            definition = Call(m.next_atom(), Const(m.next_atom(), 0x3000, 32), args=[], bits=32)
+            call_target = Const(m.next_atom(), target, 32) if isinstance(target, int) else target
+            call = Call(m.next_atom(), call_target, args=[v68_use], bits=32)
+            block = Block(
+                A,
+                0x10,
+                statements=[
+                    Assignment(m.next_atom(), v68_def, definition),
+                    SideEffectStatement(m.next_atom(), call),
+                ],
+            )
+            checker = InterferenceChecker(
+                {68: (definition, StatementLocation(A, None, 0))},
+                {68: (v68_use, ExpressionLocation(A, None, 1, 0))},
+                SequenceNode(A, nodes=[block]),
+                VariableMap(),
+            )
+            assert checker.interfered_assignments == set(), target
 
 
 if __name__ == "__main__":

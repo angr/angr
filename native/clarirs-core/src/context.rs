@@ -3,7 +3,10 @@ use std::{
     collections::{BTreeSet, HashSet},
     fmt::Debug,
     hash::{BuildHasher, Hash, Hasher},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{
@@ -102,6 +105,8 @@ impl PartialOrd for InternedString {
 pub struct Context<'c> {
     pub(crate) ast_cache: AstCache<'c>,
     string_interner: RwLock<HashSet<Arc<str>>>,
+    /// See [`Context::set_linear_simplification`].
+    linear_simplification: AtomicBool,
 }
 
 impl PartialEq for Context<'_> {
@@ -118,6 +123,28 @@ unsafe impl Sync for Context<'_> {}
 impl Context<'_> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether linear simplification is enabled.
+    pub fn linear_simplification(&self) -> bool {
+        self.linear_simplification.load(Ordering::Relaxed)
+    }
+
+    /// Enable or disable linear simplification, and return the previous setting. Linear simplification is
+    /// disabled by default.
+    ///
+    /// Linear simplification changes two rewrites of the simplifier.
+    /// - Linear term cancellation. The simplifier flattens a chain of Add, Sub, Neg and Mul by a constant
+    ///   into a sum of terms with coefficients and merges equal terms, so `x + x` becomes `x * 2` and
+    ///   `(k - (c + y)) + y + c` becomes `k`.
+    /// - Wide arithmetic under an extract. Without linear simplification, `extract(n, 0, a + b)` always
+    ///   becomes `extract(n, 0, a) + extract(n, 0, b)`. With linear simplification, the simplifier keeps
+    ///   the wide sum unless every operand is a leaf or a zero or sign extension.
+    ///
+    /// Each AST node caches one simplified form with the setting that produced the form. A call of
+    /// `simplify()` under the other setting computes the form again.
+    pub fn set_linear_simplification(&self, enabled: bool) -> bool {
+        self.linear_simplification.swap(enabled, Ordering::Relaxed)
     }
 
     /// Intern a string for use as a variable name.

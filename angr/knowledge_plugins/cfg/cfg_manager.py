@@ -120,7 +120,9 @@ class CFGManager(KnowledgeBasePlugin):
         rtdb = kb.rtdb
         for cfg_model in self.cfgs.values():
             cfg_model._cfg_manager = self  # pylint:disable=protected-access
-            if cfg_model.graph is not None:
+            # The VM deobfuscation analyses build models on a plain networkx.DiGraph, which has no
+            # `set_rtdb`.
+            if cfg_model.graph is not None and hasattr(cfg_model.graph, "set_rtdb"):
                 cfg_model.graph.set_rtdb(rtdb)
 
 

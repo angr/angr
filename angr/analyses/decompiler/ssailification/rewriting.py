@@ -55,6 +55,9 @@ class RewritingAnalysis:
         fail_fast: bool = False,
         clobber_defs_by_loc: dict[tuple[int, int, int], list[Def]] | None = None,
         entry: Block | None = None,
+        stack_clobber_reach: dict[Def, tuple[int, int]] | None = None,
+        fp80_stack_offsets: set[int] | None = None,
+        pre_start_bases: dict[int, int] | None = None,
     ):
         self.project = project
         self._fail_fast = fail_fast
@@ -80,6 +83,9 @@ class RewritingAnalysis:
             stackvars=stackvars,
             fail_fast=self._fail_fast,
             clobber_defs_by_loc=clobber_defs_by_loc,
+            stack_clobber_reach=stack_clobber_reach,
+            fp80_stack_offsets=fp80_stack_offsets,
+            pre_start_bases=pre_start_bases,
         )
 
         self._pending_states: dict[ailment.Block, RewritingState] = {}
@@ -175,6 +181,7 @@ class RewritingAnalysis:
                         VirtualVariableCategory.STACK,
                         oident=stack_offset,
                         ins_addr=node.addr,
+                        **self._engine_ail.int80_tags(stack_offset, stack_size),
                     )
                     self._engine_ail.current_vvar_id += 1
                 case _:
@@ -323,9 +330,9 @@ class RewritingAnalysis:
                 arg_vvar is not None
                 and category == VirtualVariableCategory.STACK
                 and offset >= (arg_offset := arg_offset_by_varid[arg_vvar.varid])
-                and offset + size > arg_offset + arg_vvar.size
+                and offset + size > arg_offset + -(-arg_vvar.size // self.project.arch.bytes) * self.project.arch.bytes
             ):
-                # the def starts at or inside the argument and runs past its end (a read across adjacent stack slots);
+                # the def starts at or inside the argument and runs past its stack slot (a read across adjacent slots);
                 # resizing the argument would make it own adjacent stack storage, so the def gets its own extern vvar
                 arg_vvar = None
             if arg_vvar is not None:
@@ -374,7 +381,10 @@ class RewritingAnalysis:
             if vvar is None:
                 varid = self._engine_ail.current_vvar_id
                 self._engine_ail.current_vvar_id += 1
-                vvar = VirtualVariable(self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset)
+                tags = self._engine_ail.int80_tags(offset, size) if category == VirtualVariableCategory.STACK else {}
+                vvar = VirtualVariable(
+                    self._engine_ail.ail_manager.next_atom(), varid, size * 8, category, offset, **tags
+                )
             more_args.append(vvar)
 
         # update state with function arguments

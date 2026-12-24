@@ -1067,6 +1067,19 @@ class SpillingCFG:
         model = self._cfg_model
         self._add_edge_ids(add_node(src, model), add_node(dst, model), attr)
 
+    def add_nodes_from(self, nodes) -> None:
+        for node in nodes:
+            self.add_node(node)
+
+    def add_edges_from(self, edges) -> None:
+        for edge in edges:
+            if len(edge) == 3:
+                src, dst, data = edge
+                self.add_edge(src, dst, **(data or {}))
+            else:
+                src, dst = edge
+                self.add_edge(src, dst)
+
     def add_edge_by_key(self, src_block_key: K, dst_block_key: K, **attr) -> None:
         keys = self._keys
         src_id = keys.id_of(src_block_key)
@@ -1123,6 +1136,14 @@ class SpillingCFG:
             raise networkx.NetworkXError(f"The edge {src}-{dst} is not in the graph.")
         if self._extra_edge_attrs:
             self._extra_edge_attrs.pop((src_id, dst_id), None)
+
+    def remove_edges_from(self, edges) -> None:
+        for edge in edges:
+            self.remove_edge(edge[0], edge[1])
+
+    def remove_nodes_from(self, nodes) -> None:
+        for node in list(nodes):
+            self.remove_node(node)
 
     def remove_edge_by_key(self, src_block_key: K, dst_block_key: K) -> None:
         src_id = self._keys.id_of(src_block_key)

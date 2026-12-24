@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 
+from .optimization_passes.duplicate_branch_merger import DEFAULT_MAX_DUPLICATED_BRANCH_STMTS
 from .structuring import structurer_class_from_name
 from .structuring.phoenix import MultiStmtExprMode
 
@@ -477,6 +478,201 @@ options = [
         default_value=None,
         clears_cache=True,
         convert=parse_known_patterns,
+    ),
+    O(
+        "Maximum statements in a merged duplicate if/else branch",
+        "Obfuscators emit opaque predicates whose two arms compute exactly the same thing. When both arms of an "
+        "if/else hold at most this many side-effect-free statements and compute the same values, the decompiler "
+        "keeps one arm and drops the other. Raising the limit merges larger duplicated arms; set to 0 to disable "
+        f"the merge entirely. Defaults to {DEFAULT_MAX_DUPLICATED_BRANCH_STMTS}.",
+        int,
+        "clinic",
+        "max_duplicated_branch_stmts",
+        category="General",
+        default_value=DEFAULT_MAX_DUPLICATED_BRANCH_STMTS,
+        value_range=(0, 1000),
+        clears_cache=True,
+    ),
+    O(
+        "VM deobfuscation mode of the analyses",
+        "The function is a devirtualized VM body. Reaching definition analysis and calling convention analysis run "
+        "in their VM deobfuscation mode.",
+        bool,
+        "clinic",
+        "vm_deobfuscation",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Remove dead stack stores of unresolved frames",
+        "Remove the stores to frame slots that nothing reads. This elimination assumes that a callee only reads the "
+        "frame of its caller through pointers that the callee receives.",
+        bool,
+        "clinic",
+        "stack_dead_store_elimination",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Reach of frame stores during SSA construction",
+        'How far a store to the stack frame reaches when stack variables are built. "side" lets a store reach beyond '
+        "the bounds of the stack object that it starts in.",
+        str,
+        "clinic",
+        "frame_store_reach",
+        category="Data flows",
+        default_value=None,
+    ),
+    O(
+        "Size the copies that out-of-SSA inserts",
+        "Give each copy that out-of-SSA translation inserts the size of the copied variable.",
+        bool,
+        "clinic",
+        "dephi_sized_copies",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Propagate stack addresses",
+        "Propagate stack addresses to their uses.",
+        bool,
+        "simplification",
+        "propagate_stack_addresses",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Keep referenced stack copies of argument registers",
+        "Keep a stack copy of an argument register when the address of the stack copy is taken.",
+        bool,
+        "simplification",
+        "keep_referenced_arg_copies",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Propagate flag bits into conditions",
+        "Propagate single bits of flags words into the conditions of conditional jumps.",
+        bool,
+        "simplification",
+        "propagate_flag_bits",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Track reads through computed frame addresses",
+        "Treat reads through computed frame addresses as uses of stack variables. Stack variables that these reads "
+        "may reach are kept.",
+        bool,
+        "simplification",
+        "computed_frame_reads",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Keep operands of flags thunks",
+        "Keep a call result that a flags thunk reads as a variable, so that a single flag of the call result expands "
+        "without repeating the call.",
+        bool,
+        "simplification",
+        "keep_flags_thunk_operands",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Returns read global variables",
+        "Treat a return as a read of every global variable when dead stores to global variables are removed.",
+        bool,
+        "simplification",
+        "returns_read_globals",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Rewrite whole-flags-word ccalls",
+        "Rewrite the VEX ccalls that compute a whole flags word into AIL expressions.",
+        bool,
+        "simplification",
+        "rewrite_flags_all",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Refine dead definition cycles",
+        "Keep the cycles of dead definitions that pass through frame reads.",
+        bool,
+        "simplification",
+        "refine_dead_cycles",
+        category="Data flows",
+        default_value=False,
+    ),
+    O(
+        "Seed initial values",
+        "Add the initial values of registers and stack slots that the caller specified as statements at the top of "
+        "the entry block.",
+        bool,
+        "clinic",
+        "seed_initial_values",
+        category="Graph",
+        default_value=False,
+    ),
+    O(
+        "Retarget stale jumps",
+        "Point a jump whose target is not a successor of its block at the only successor of the block.",
+        bool,
+        "clinic",
+        "retarget_stale_jumps",
+        category="Graph",
+        default_value=False,
+    ),
+    O(
+        "Alignment of the stack pointer at the function entry",
+        "A (modulus, residue) tuple that describes the stack pointer at the function entry. With it, stack alignment "
+        "masks are applied exactly.",
+        tuple,
+        "clinic",
+        "entry_sp_alignment",
+        category="Stack",
+        default_value=None,
+    ),
+    O(
+        "Extra registers for stack pointer tracking",
+        "Names of the registers that stack pointer tracking also tracks. Their values at the function entry are "
+        "unknown.",
+        tuple,
+        "clinic",
+        "sp_tracker_extra_regs",
+        category="Stack",
+        default_value=(),
+    ),
+    O(
+        "Widen narrow types of stack variables",
+        "In a function with slot-bound variables, change a scalar type that is narrower than its stack variable or "
+        "temporary to an unsigned integer of the size of the variable.",
+        bool,
+        "clinic",
+        "widen_narrow_stack_types",
+        category="Types",
+        default_value=False,
+    ),
+    O(
+        "One array type per stack variable",
+        "In a function with slot-bound variables, give the array-typed SSA variables of one stack variable the array "
+        "type with the smallest element.",
+        bool,
+        "clinic",
+        "one_array_type_per_stack_variable",
+        category="Types",
+        default_value=False,
+    ),
+    O(
+        "Flatten guard chains",
+        "Structure a chain of guards that jump to the same target as consecutive if statements.",
+        bool,
+        "recursive_structurer",
+        "flatten_guard_chains",
+        category="Structuring",
+        default_value=False,
     ),
 ]
 

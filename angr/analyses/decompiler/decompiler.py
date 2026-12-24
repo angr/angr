@@ -13,6 +13,7 @@ import networkx
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.cfg import CFGBase
+from angr.analyses.s_propagator import sprop_cache_scope
 from angr.analyses.typehoon.typehoon import Typehoon
 from angr.analyses.typehoon.typevars import TypeVariableManager
 from angr.enums import Flavors
@@ -49,6 +50,7 @@ from .presets import DECOMPILATION_PRESETS, DecompilationPreset
 from .region_identifier import RegionIdentifier
 from .region_simplifiers.conditional_update import ConditionalUpdateUnfolder
 from .sequence_walker import SequenceWalker
+from .simplification_options import SimplificationOptions
 from .structured_codegen import DummyStructuredCodeGenerator
 from .structured_codegen.c import CStructuredCodeGenerator
 from .structured_codegen.go import GoStructuredCodeGenerator
@@ -58,6 +60,7 @@ from .structuring import DEFAULT_STRUCTURER, PhoenixStructurer, RecursiveStructu
 from .structuring.phoenix import MultiStmtExprMode
 from .utils import remove_edges_in_ailgraph, type_fits_variable
 from .variable_map import VariableMap
+from .vm_optimization_passes import vm_preset
 
 if TYPE_CHECKING:
     from angr.analyses.typehoon.typevars import TypeConstraint, TypeVariable
@@ -209,7 +212,19 @@ class Decompiler(Analysis):
         save_unoptimized_graph: bool = False,
         go_sigs_rerun: bool = True,
         end_stage: DecompilationStage = DecompilationStage.CODEGEN,
+        calls_as_rets=None,
+        allow_global_dead_ass_elim: bool = False,
+        ail_propagator_init_values=None,
+        vm_deobfuscation: bool = False,
+        stack_dead_store_elimination: bool = False,
     ):
+        # VM-deobfuscation options
+        self.calls_as_rets = calls_as_rets if calls_as_rets is not None else {}
+        self.allow_global_dead_ass_elim = allow_global_dead_ass_elim
+        self.ail_propagator_init_values = ail_propagator_init_values
+        self.vm_deobfuscation = vm_deobfuscation
+        self.stack_dead_store_elimination = stack_dead_store_elimination
+
         if not isinstance(func, Function):
             func = self.kb.functions[func]
         self.func: Function = func
@@ -225,8 +240,10 @@ class Decompiler(Analysis):
             self.options_by_class[o.cls].append((o, v))
         self._validate_options()
 
-        if preset is None and optimization_passes:
+        explicit_passes = preset is None and optimization_passes
+        if explicit_passes:
             self._optimization_passes = optimization_passes
+            self._preset = DECOMPILATION_PRESETS["default"]
         else:
             # we use the preset
             if isinstance(preset, str):
@@ -237,7 +254,24 @@ class Decompiler(Analysis):
                 preset = DECOMPILATION_PRESETS["default"]
             if not isinstance(preset, DecompilationPreset):
                 raise TypeError('"preset" must be a DecompilationPreset instance')
-            self._optimization_passes = preset.get_optimization_passes(
+            self._preset = preset
+        # `vm_deobfuscation` selects the VM preset that derives from the preset
+        if vm_deobfuscation:
+            self._preset = vm_preset(self._preset)
+        # the options of the preset apply under the options of the caller
+        for o, v in reversed(self._parse_options(self._preset.get_default_options(self.project))):
+            self.options_by_class[o.cls].insert(0, (o, v))
+        self.vm_deobfuscation = self.options_to_params(self.options_by_class["clinic"]).get("vm_deobfuscation", False)
+        self._simplification_options = SimplificationOptions(
+            **self.options_to_params(self.options_by_class["simplification"]),
+            flatten_guard_chains=self.options_to_params(self.options_by_class["recursive_structurer"]).get(
+                "flatten_guard_chains", False
+            ),
+        )
+        if explicit_passes:
+            self._optimization_passes = self._preset.with_required_passes(self._optimization_passes)
+        else:
+            self._optimization_passes = self._preset.get_optimization_passes(
                 self.project.arch, self.project.simos.name, disable_opts=disable_opts
             )
 
@@ -248,6 +282,8 @@ class Decompiler(Analysis):
 
         l.debug("Get %d optimization passes for the current binary.", len(self._optimization_passes))
         self._sp_tracker_track_memory = sp_tracker_track_memory
+        if peephole_optimizations is None:
+            peephole_optimizations = self._preset.get_peephole_optimizations()
         self._peephole_optimizations = peephole_optimizations
         self._vars_must_struct = vars_must_struct
         self._expr_comments = expr_comments
@@ -334,6 +370,11 @@ class Decompiler(Analysis):
         self._force_single_loop_entry = False
         self._recursive_structurer_params = {}
 
+        # cache of reusable AILBlockWalker instances that are shared by all SPropagator instances created during
+        # decompilation. Owned here so all walkers are released when this Decompiler instance is garbage-collected.
+        # SPropagator picks up this cache (see walker_cache_scope).
+        self._sprop_walker_cache: dict = {}
+
         self._codegen_cls = CStructuredCodeGenerator
         self._typehoon_cls = Typehoon
         if self._flavor == Flavors.RUST_FLAVOR:
@@ -358,8 +399,10 @@ class Decompiler(Analysis):
                     with self._resilience():
                         l.info("Decompilation failed for %s. Switching to basic preset and trying again.", self.func)
                         if preset != DECOMPILATION_PRESETS["basic"]:
-                            self._optimization_passes = DECOMPILATION_PRESETS["basic"].get_optimization_passes(
-                                self.project.arch, self.project.simos.name
+                            self._optimization_passes = self._preset.with_required_passes(
+                                DECOMPILATION_PRESETS["basic"].get_optimization_passes(
+                                    self.project.arch, self.project.simos.name
+                                )
                             )
                             self._decompile_with_cache()
                             if self.update_cache:
@@ -432,7 +475,7 @@ class Decompiler(Analysis):
                 resolve_pattern_selection(o.convert(v) if o.convert is not None else v)
 
     def _decompile_with_cache(self):
-        with large_young_generation():
+        with sprop_cache_scope(self._sprop_walker_cache), large_young_generation():
             self._decompile()
 
     def _reuse_cached_decompilation(self, cache, clinic, codegen) -> None:
@@ -553,6 +596,10 @@ class Decompiler(Analysis):
         def progress_callback(p, **kwargs):
             return self._update_progress(p * (70 - 5) / 100.0 + 5, **kwargs)
 
+        clinic_params = self.options_to_params(self.options_by_class["clinic"])
+        if self.stack_dead_store_elimination:
+            clinic_params["stack_dead_store_elimination"] = True
+
         def run_clinic(cache: DecompilationCache, variable_map: VariableMap) -> Clinic:
             return self.project.analyses.Clinic(
                 self.func,
@@ -564,6 +611,8 @@ class Decompiler(Analysis):
                 fold_callexprs_into_conditions=fold_callexprs_into_conditions,
                 cfg=self._cfg,
                 peephole_optimizations=self._peephole_optimizations,
+                pass_peephole_optimizations=self._preset.get_pass_peephole_optimizations(),
+                late_ssa_hook=self._preset.get_late_ssa_hook(),
                 must_struct=self._vars_must_struct,
                 cache=cache,
                 progress_callback=progress_callback,
@@ -586,7 +635,11 @@ class Decompiler(Analysis):
                 save_unoptimized_graph=self._save_unoptimized_graph,
                 flavor=self._flavor,
                 variable_map=variable_map,
-                **self.options_to_params(self.options_by_class["clinic"]),
+                calls_as_rets=self.calls_as_rets,
+                allow_global_dead_ass_elim=self.allow_global_dead_ass_elim,
+                ail_propagator_init_values=self.ail_propagator_init_values,
+                simplification_options=self._simplification_options,
+                **clinic_params,
             )
 
         # a deserialized clinic whose function has no dec_variables cannot drive codegen; re-run Clinic instead
@@ -876,6 +929,8 @@ class Decompiler(Analysis):
                 refine_loops_with_single_successor=self._refine_loops_with_single_successor,
                 expose_loop_head_backedges=self._expose_loop_head_backedges,
                 force_single_loop_entry=self._force_single_loop_entry,
+                vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
 
@@ -949,6 +1004,8 @@ class Decompiler(Analysis):
                 force_single_loop_entry=self._force_single_loop_entry,
                 peephole_optimizations=self._peephole_optimizations,
                 avoid_vvar_ids=self._copied_var_ids,
+                vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
 
@@ -987,6 +1044,8 @@ class Decompiler(Analysis):
                 seq=seq_node,
                 scratch=self._optimization_scratch,
                 peephole_optimizations=self._peephole_optimizations,
+                vm_deobfuscation=self.vm_deobfuscation,
+                simplification_options=self._simplification_options,
                 **kwargs,
             )
             if a.out_seq:

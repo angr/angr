@@ -3243,7 +3243,8 @@ class CFGBase(Analysis):
 
             # relift the source node to make sure it's not a fall-through target
             full_src_node = self.project.factory.block(src_addr)
-            if full_src_node.size >= VEX_IRSB_MAX_SIZE or full_src_node.instructions >= VEX_IRSB_MAX_INST:
+            max_size = getattr(self.project.factory.default_engine, "irsb_max_size", VEX_IRSB_MAX_SIZE)
+            if full_src_node.size >= max_size or full_src_node.instructions >= VEX_IRSB_MAX_INST:
                 # we are probably hitting the max-block limit in VEX
                 return False
             if full_src_node.addr <= dst_addr < full_src_node.addr + full_src_node.size:

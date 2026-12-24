@@ -86,8 +86,10 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
         return None
 
     def _optimize_single_stmt(self, stmt, stmt_idx, statements):
-        if self._is_global_store(stmt):
+        if self._fold_global_stores and self._is_global_store(stmt):
             return self._optimize_global_store(stmt, stmt_idx, statements)
+        if self.ONLY_GLOBAL_DESTINATIONS:
+            return None
 
         inlined_strcpy_candidate = False
         src = None
@@ -238,11 +240,11 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
 
         if self.is_inlined_strcpy(stmt):
             s_curr = self._copied_bytes(stmt)
-            delta = self._get_delta(addr_last, stmt.expr.args[0])
+            delta = self._get_delta(addr_last, stmt.expr.args[0], self._fold_global_stores)
             if s_curr is not None and delta is not None and delta == len(s_last):
                 new_str = s_last + s_curr
         elif isinstance(stmt, Store) and isinstance(stmt.data, Const) and stmt.data.is_int:
-            delta = self._get_delta(addr_last, stmt.addr)
+            delta = self._get_delta(addr_last, stmt.addr, self._fold_global_stores)
             if delta is not None and delta == len(s_last):
                 if stmt.data.value_int == 0:
                     r, s = True, b"\x00" * stmt.size
@@ -394,10 +396,10 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
         )
 
     @staticmethod
-    def _parse_addr(addr):
+    def _parse_addr(addr, global_addrs: bool = False):
         if isinstance(addr, Register):
             return addr, 0
-        if isinstance(addr, Const) and addr.is_int:
+        if global_addrs and isinstance(addr, Const) and addr.is_int:
             return Const(-1, 0, addr.bits), addr.value_int
         if isinstance(addr, StackBaseOffset):
             return StackBaseOffset(-1, addr.bits, 0), addr.offset
@@ -410,17 +412,17 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
             return StackBaseOffset(-1, addr.bits, 0), addr.operand.stack_offset
         if isinstance(addr, BinaryOp):
             if addr.op == BinaryOpKind.Add and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
-                base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0])
+                base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0], global_addrs)
                 return base_0, offset_0 + addr.operands[1].value_int
             if addr.op == BinaryOpKind.Sub and isinstance(addr.operands[1], Const) and addr.operands[1].is_int:
-                base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0])
+                base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr.operands[0], global_addrs)
                 return base_0, offset_0 - addr.operands[1].value_int
         return addr, 0
 
     @staticmethod
-    def _get_delta(addr_0, addr_1):
-        base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr_0)
-        base_1, offset_1 = InlinedStrcpySimplifier._parse_addr(addr_1)
+    def _get_delta(addr_0, addr_1, global_addrs: bool = False):
+        base_0, offset_0 = InlinedStrcpySimplifier._parse_addr(addr_0, global_addrs)
+        base_1, offset_1 = InlinedStrcpySimplifier._parse_addr(addr_1, global_addrs)
         if base_0.likes(base_1):
             return offset_1 - offset_0
         return None

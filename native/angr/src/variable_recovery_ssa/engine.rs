@@ -325,6 +325,9 @@ pub struct Engine<'py> {
 
     pub vvar_region: FxHashMap<i64, Val>,
     pub vvar_to_vvar: FxHashMap<i64, i64>,
+    /// A map of mapped virtual variable IDs -> the widest sizes of the register or temporary variables whose
+    /// virtual variables differ in size.
+    pub vvar_sizes: FxHashMap<i64, i64>,
     pub stack: Intervals,
     pub globals: Intervals,
     registers: FxHashMap<i64, Vec<(Option<usize>, Val)>>,
@@ -413,6 +416,7 @@ impl<'py> Engine<'py> {
             stack_base,
             vvar_region: FxHashMap::default(),
             vvar_to_vvar,
+            vvar_sizes: FxHashMap::default(),
             stack: Intervals::default(),
             globals: Intervals::default(),
             registers: FxHashMap::default(),
@@ -981,6 +985,19 @@ impl<'py> Engine<'py> {
             self.stmt_idx,
             atom.map(|a| a.0),
         ))
+    }
+
+    /// Bind a stack virtual variable that a call defines to a variable, without an access at the call.
+    pub fn fm_bind_clobbered(
+        &mut self,
+        var: VarId,
+        offset: Option<i64>,
+        varid: i64,
+        stack_offset: i64,
+        bits: i64,
+    ) -> PyResult<()> {
+        self.ops
+            .append((8u8, self.var_py(var), offset, varid, stack_offset, bits))
     }
 
     pub fn fm_phi(&mut self, var: VarId, sub: VarId) -> PyResult<()> {
