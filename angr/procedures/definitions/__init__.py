@@ -24,9 +24,8 @@ from angr.sim_type import (
     SimType,
     SimTypeBottom,
     SimTypeFunction,
-    cpp_decl_specifies_return_type,
+    cpp_function_prototype,
     mangled_long_double_as_double,
-    parse_cpp_file,
     parse_file,
 )
 from angr.utils.json_utils import json_decode
@@ -469,25 +468,6 @@ class SimCppLibrary(SimLibrary):
         ast = pydemumble.demangle(name)
         return ast or name
 
-    @staticmethod
-    def _proto_from_demangled_name(name: str) -> SimTypeFunction | None:
-        """
-        Attempt to extract arguments and calling convention information for a C++ function whose name was mangled
-        according to the Itanium C++ ABI symbol mangling language.
-
-        :param name:    The demangled function name.
-        :return:        A prototype or None if a prototype cannot be found.
-        """
-
-        try:
-            parsed, _ = parse_cpp_file(name, with_param_names=False)
-        except ValueError:
-            return None
-        if not parsed:
-            return None
-        _, func_proto = next(iter(parsed.items()))
-        return func_proto
-
     def get(self, name, arch):
         """
         Get an implementation of the given function specialized for the given arch, or a stub procedure if none exists.
@@ -517,11 +497,12 @@ class SimCppLibrary(SimLibrary):
         # try to determine a prototype from the function name if possible
         if demangled_name != name:
             # mangled function name
-            stub.prototype = self._proto_from_demangled_name(demangled_name)
-            if stub.prototype is not None:
-                stub.prototype = mangled_long_double_as_double(stub.prototype, arch).with_arch(arch)
+            parsed = cpp_function_prototype(name, demangled_name)
+            stub.prototype = None
+            if parsed is not None:
+                stub.prototype = mangled_long_double_as_double(parsed[1], arch).with_arch(arch)
                 # The return type is a placeholder when the name does not state it
-                stub.guessed_prototype = not cpp_decl_specifies_return_type(demangled_name)
+                stub.guessed_prototype = not parsed[2]
                 if not stub.ARGS_MISMATCH:
                     stub.num_args = len(stub.prototype.args)
         return stub

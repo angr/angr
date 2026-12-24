@@ -21,11 +21,14 @@ from angr.sim_type import (
     SimTypeRef,
     SimTypeReference,
     cpp_decl_specifies_return_type,
+    cpp_function_prototype,
     parse_cpp_file,
+    parse_cpp_symbol,
 )
 from tests.common import bin_location
 
 GOLDEN_PATH = os.path.join(bin_location, "tests_data", "cpp_decl", "golden.jsonl")
+MANGLED_PATH = os.path.join(bin_location, "tests_data", "cpp_decl", "mangled.jsonl")
 
 
 def canonical_type(ty: SimType | None) -> list | None:
@@ -91,6 +94,73 @@ class TestCppDecl(unittest.TestCase):
                     mismatches.append(name)
         assert count > 500
         assert not mismatches, f"{len(mismatches)} of {count} declarations differ, e.g. {mismatches[:3]}"
+
+    def test_mangled_names_agree_with_demangled_names(self):
+        # the prototype that angr creates from a mangled name is the prototype of its demangled name
+        mismatches = []
+        count = 0
+        with open(MANGLED_PATH, encoding="utf-8") as f:
+            for line in f:
+                entry = json.loads(line)
+                count += 1
+                mangled, demangled = entry["mangled"], entry["demangled"]
+                expected = canonical_result(demangled)
+                sym = parse_cpp_symbol(mangled)
+                if sym is None:
+                    result = None
+                else:
+                    result = {sym[0]: canonical_prototype(sym[1])}
+                    if sym[2] != cpp_decl_specifies_return_type(demangled):
+                        mismatches.append(demangled)
+                if result != expected:
+                    mismatches.append(demangled)
+        assert count > 500
+        assert not mismatches, f"{len(mismatches)} of {count} names differ, e.g. {mismatches[:3]}"
+
+    def test_mangled_msvc_names(self):
+        sym = parse_cpp_symbol("?f@A@@SAXH@Z")
+        assert sym is not None
+        name, proto, ret_specified = sym
+        assert name == "A::f"
+        assert ret_specified
+        # a static member function does not take `this`
+        assert not isinstance(proto, SimTypeCppFunction)
+        assert [canonical_type(arg) for arg in proto.args] == [["SimTypeInt", True]]
+
+        sym = parse_cpp_symbol("??_GA@@UEAAPEAXI@Z")
+        assert sym is not None
+        name, proto, _ = sym
+        assert name == "A::`scalar deleting dtor'"
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.dtor
+        assert proto.convention == "__cdecl"
+        assert proto.arg_names == ("this", "arg_0")
+
+    def test_mangled_itanium_names(self):
+        sym = parse_cpp_symbol("_ZN2ns1fEiPKc")
+        assert sym is not None
+        name, proto, ret_specified = sym
+        assert name == "ns::f"
+        assert not ret_specified
+        assert proto.arg_names == ("this", "arg_0", "arg_1")
+        assert canonical_type(proto.returnty) == ["bottom", "void"]
+
+        # the mangled name tells that `Upgrade` is a function in a namespace of the same name
+        sym = parse_cpp_symbol("_ZN3APT7Upgrade7UpgradeER11pkgDepCacheiP10OpProgress")
+        assert sym is not None
+        assert isinstance(sym[1], SimTypeCppFunction)
+        assert not sym[1].ctor
+        parsed, _ = parse_cpp_file("APT::Upgrade::Upgrade(pkgDepCache&, int, OpProgress*)")
+        assert parsed is not None
+        (proto,) = parsed.values()
+        assert isinstance(proto, SimTypeCppFunction)
+        assert proto.ctor
+
+    def test_names_without_prototypes_from_mangled_names(self):
+        # a vtable, a compiler-generated clone, a C name, and a Rust name
+        for mangled in ("_ZTV1A", "_ZN2ns1fEi.cold", "main", "_RNvCs1234_7mycrate3foo"):
+            assert parse_cpp_symbol(mangled) is None, mangled
+        assert cpp_function_prototype("_ZN2ns1fEi.cold", "ns::f(int) (.cold)") is None
 
     def test_msvc_member_function(self):
         parsed, _ = parse_cpp_file("public: virtual char const * __cdecl exception::what(void) const")

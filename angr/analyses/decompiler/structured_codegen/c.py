@@ -1158,7 +1158,7 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
         yield " ", None
         # function name
         if self.demangled_name and self.show_demangled_name:
-            normalized_name = get_cpp_function_name(self.demangled_name)
+            normalized_name = get_cpp_function_name(self.demangled_name, self.name)
         else:
             normalized_name = self.name
         yield normalized_name, self
@@ -1986,7 +1986,7 @@ class CFunctionCall(CExpression, FunctionCallNode):
     def c_repr_chunks(self, indent=0, asexpr=False):
         if self.callee_func is not None:
             if self.callee_func.demangled_name and self.show_demangled_name:
-                func_name = get_cpp_function_name(self.callee_func.demangled_name)
+                func_name = get_cpp_function_name(self.callee_func.demangled_name, self.callee_func.name)
             else:
                 func_name = self.callee_func.name
             if (
@@ -3246,7 +3246,7 @@ class CConstant(CExpression, ConstantNode):
             if isinstance(v, MemoryData) and v.sort == MemoryDataSort.String and v.content is not None:
                 return CConstant.str_to_c_str(v.content.decode("utf-8"), maxlen=self.codegen.max_str_len)
             if isinstance(v, Function):
-                return get_cpp_function_name(v.demangled_name)
+                return get_cpp_function_name(v.demangled_name, v.name)
             if isinstance(v, str):
                 return CConstant.str_to_c_str(v, maxlen=self.codegen.max_str_len)
             if isinstance(v, bytes):

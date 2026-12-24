@@ -13,8 +13,10 @@ from struct import unpack
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import pycparser
+import pydemumble
 from archinfo import Arch, ArchARM, ArchS390X, Endness
 from pycparser import c_ast
+from pydemumble import ComponentKind, MemberKind, Scheme, SymbolKind, TagKind, TypeKind
 
 import angr
 from angr import claripy
@@ -4568,20 +4570,23 @@ def _parse_const(c, arch=None, extra_types=None):
     raise ValueError(c)
 
 
+def _cpp_named_type_to_simtype(lbl: str, is_struct: bool) -> SimType:
+    t = ALL_TYPES.get(lbl)
+    if t is None:
+        # create a struct or a class without knowing the internal members
+        if is_struct:
+            t = SimTypeRef(lbl.removeprefix("struct "), SimStruct)
+        else:
+            t = SimCppClass(unique_name=lbl, name=lbl, members={}, size=32)
+    if isinstance(t, NamedTypeMixin):
+        t = t.copy()
+        t.name = lbl  # pylint:disable=attribute-defined-outside-init
+    return t
+
+
 def _cpp_type_to_simtype(ty: CppType) -> SimType:
     if ty[0] == 0:
-        lbl = ty[1]
-        t = ALL_TYPES.get(lbl)
-        if t is None:
-            # create a struct or a class without knowing the internal members
-            if ty[2]:
-                t = SimTypeRef(lbl.removeprefix("struct "), SimStruct)
-            else:
-                t = SimCppClass(unique_name=lbl, name=lbl, members={}, size=32)
-        if isinstance(t, NamedTypeMixin):
-            t = t.copy()
-            t.name = lbl  # pylint:disable=attribute-defined-outside-init
-        return t
+        return _cpp_named_type_to_simtype(ty[1], ty[2])
     if ty[0] == 1:
         return SimTypePointer(_cpp_type_to_simtype(ty[1]))
     if ty[0] == 2:
@@ -4598,16 +4603,20 @@ def _cpp_type_to_simtype(ty: CppType) -> SimType:
     return SimTypeCppFunction(params, _cpp_type_to_simtype(ty[1]), arg_names=ty[3], convention=ty[4], variadic=ty[5])
 
 
-def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTypeFunction:
-    is_method, func_name, arg_types, arg_names, ret, convention, ctor, dtor, variadic, _ = proto
-    args = tuple(_cpp_type_to_simtype(arg) for arg in arg_types)
-    if ret is not None:
-        returnty = _cpp_type_to_simtype(ret)
-    elif ctor or dtor:
-        returnty = SimTypeBottom()
-    else:
+def _cpp_function_to_simtype(
+    is_method: bool,
+    func_name: str,
+    args: tuple[SimType, ...],
+    arg_names: tuple[str, ...],
+    returnty: SimType | None,
+    convention: str | None,
+    ctor: bool,
+    dtor: bool,
+    variadic: bool,
+) -> SimTypeCppFunction | SimTypeFunction:
+    if returnty is None:
         # the declaration does not have a return type, so we use `void` as a placeholder
-        returnty = SimTypeBottom(label="void")
+        returnty = SimTypeBottom() if ctor or dtor else SimTypeBottom(label="void")
     if not is_method:
         return SimTypeFunction(args, returnty, label=func_name, arg_names=arg_names, variadic=variadic)
     return SimTypeCppFunction(
@@ -4620,6 +4629,103 @@ def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTy
         convention=convention,
         variadic=variadic,
     )
+
+
+def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTypeFunction:
+    is_method, func_name, arg_types, arg_names, ret, convention, ctor, dtor, variadic, _ = proto
+    args = tuple(_cpp_type_to_simtype(arg) for arg in arg_types)
+    returnty = None if ret is None else _cpp_type_to_simtype(ret)
+    return _cpp_function_to_simtype(is_method, func_name, args, arg_names, returnty, convention, ctor, dtor, variadic)
+
+
+_MSVC_SIZED_INTS = {"__int64": "long long", "__int32": "int", "__int16": "short"}
+_CPP_SYMBOL_DTOR_KINDS = frozenset(
+    (
+        ComponentKind.DESTRUCTOR,
+        ComponentKind.DELETING_DESTRUCTOR,
+        ComponentKind.SCALAR_DELETING_DESTRUCTOR,
+        ComponentKind.VECTOR_DELETING_DESTRUCTOR,
+    )
+)
+_CPP_SYMBOL_MSVC_THUNK_KINDS = frozenset(
+    (
+        SymbolKind.ADJUSTOR_THUNK,
+        SymbolKind.VTORDISP_THUNK,
+        SymbolKind.VTORDISPEX_THUNK,
+    )
+)
+_CPP_SYMBOL_TLS_KINDS = frozenset((SymbolKind.TLS_INIT, SymbolKind.TLS_WRAPPER))
+
+
+def _cpp_symbol_type_to_simtype(ty: pydemumble.Type) -> SimType:
+    if ty[0] == TypeKind.BUILTIN:
+        lbl = ty[2]
+        if "__int" in lbl:
+            # angr does not know the sized integer types of MSVC
+            lbl = " ".join(_MSVC_SIZED_INTS.get(word, word) for word in lbl.split(" "))
+        return _cpp_named_type_to_simtype(lbl, False)
+    if ty[0] == TypeKind.NAMED:
+        tag = pydemumble.TAG_KEYWORDS[ty[3]]
+        lbl = ty[2] if tag is None else f"{tag} {ty[2]}"
+        return _cpp_named_type_to_simtype(lbl, ty[3] == TagKind.STRUCT)
+    if ty[0] == TypeKind.POINTER or ty[0] == TypeKind.MEMBER_POINTER:
+        return SimTypePointer(_cpp_symbol_type_to_simtype(ty[2]))
+    if ty[0] == TypeKind.LVALUE_REFERENCE or ty[0] == TypeKind.RVALUE_REFERENCE:
+        return SimTypeReference(_cpp_symbol_type_to_simtype(ty[2]))  # FIXME: Move reference vs reference
+    if ty[0] == TypeKind.ARRAY:
+        # MSVC mangles an array of unknown bound as an array of zero elements
+        return SimTypeArray(_cpp_symbol_type_to_simtype(ty[2]), length=ty[3] or None)
+    if ty[0] == TypeKind.FUNCTION:
+        params = tuple(_cpp_symbol_type_to_simtype(param) for param in ty[3])
+        returnty = SimTypeBottom(label="void") if ty[2] is None else _cpp_symbol_type_to_simtype(ty[2])
+        convention = pydemumble.CALLING_CONVENTION_KEYWORDS[ty[4]]
+        return SimTypeCppFunction(params, returnty, convention=convention, variadic=ty[5])
+    assert ty[0] == TypeKind.OTHER
+    return _cpp_named_type_to_simtype(ty[2], False)
+
+
+@lru_cache(maxsize=32768)
+def parse_cpp_symbol(name: str) -> tuple[str, SimTypeCppFunction | SimTypeFunction, bool] | None:
+    """
+    Create the prototype of a function from its mangled C++ name. The result is the same as parsing the demangled name
+    with parse_cpp_file(), but we do not parse any text.
+
+    :param name: A mangled Itanium name or a mangled MSVC name.
+    :return:     A tuple of the function name, the prototype, and whether the mangled name specifies the return type.
+                 None if the name is not the mangled name of a C++ function, or the function is a compiler-generated
+                 clone.
+    """
+    sym = pydemumble.demangle_structured(name)
+    if sym is None:
+        return None
+    text, scheme, sym_kind, name_text, components, func, _, member, _, name_kind, _, clone_suffix = sym
+    if sym_kind in _CPP_SYMBOL_TLS_KINDS:
+        return text, SimTypeFunction((), SimTypeBottom(label="void"), label=text, arg_names=()), False
+    if func is None or name_text is None or clone_suffix is not None:
+        return None
+
+    args = tuple(_cpp_symbol_type_to_simtype(param) for param in func[3])
+    arg_names = tuple(f"arg_{i}" for i in range(len(args)))
+    ctor = name_kind == ComponentKind.CONSTRUCTOR
+    dtor = name_kind in _CPP_SYMBOL_DTOR_KINDS
+    ret = func[2]
+    if ret is None and name_kind == ComponentKind.CONVERSION_OPERATOR:
+        # a conversion operator returns the type in its name
+        ret = cast("pydemumble.Type", components[-1][4])
+    returnty = None if ret is None else _cpp_symbol_type_to_simtype(ret)
+    if scheme == Scheme.MICROSOFT:
+        is_method = member in (MemberKind.INSTANCE, MemberKind.VIRTUAL) or sym_kind == SymbolKind.VCALL_THUNK
+    else:
+        # An Itanium name does not tell whether the function is a member, so each function with a qualified name
+        # stays a possible member
+        is_method = len(components) > 1
+    if sym_kind in _CPP_SYMBOL_MSVC_THUNK_KINDS:
+        # the name of a thunk includes its adjustment, such as ``A::f`adjustor{8}'``
+        start = text.find(name_text + "`") + len(name_text)
+        name_text = text[start - len(name_text) : text.index("'", start) + 1]
+    convention = pydemumble.CALLING_CONVENTION_KEYWORDS[func[4]]
+    proto = _cpp_function_to_simtype(is_method, name_text, args, arg_names, returnty, convention, ctor, dtor, func[5])
+    return name_text, proto, ctor or dtor or returnty is not None
 
 
 def normalize_cpp_function_name(name: str) -> str:
@@ -4699,6 +4805,28 @@ def parse_cpp_file(cpp_decl, with_param_names: bool = False):  # pylint: disable
         func_decls[proto[1]] = _cpp_prototype_to_simtype(proto)
 
     return func_decls, {}
+
+
+def cpp_function_prototype(
+    mangled_name: str, demangled_name: str
+) -> tuple[str, SimTypeCppFunction | SimTypeFunction, bool] | None:
+    """
+    Create the prototype of a C++ function from its mangled name. We parse the demangled name if we cannot create the
+    prototype from the mangled name.
+
+    :param mangled_name:    The mangled name of the function.
+    :param demangled_name:  The demangled name of the function.
+    :return:                A tuple of the function name, the prototype, and whether the name specifies the return
+                            type. None if the name does not have a prototype.
+    """
+    sym = parse_cpp_symbol(mangled_name)
+    if sym is not None:
+        return sym
+    parsed, _ = parse_cpp_file(demangled_name)
+    if not parsed or len(parsed) != 1:
+        return None
+    ((func_name, proto),) = parsed.items()
+    return func_name, proto, cpp_decl_specifies_return_type(demangled_name)
 
 
 @lru_cache(maxsize=32768)

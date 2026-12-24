@@ -47,7 +47,7 @@ from angr.rustylib.function_graph import (  # pylint:disable=import-error,no-nam
     SiteKind,
 )
 from angr.serializable import Serializable
-from angr.sim_type import SimTypeFunction, cpp_decl_specifies_arguments_only, parse_defns
+from angr.sim_type import SimTypeCppFunction, SimTypeFunction, cpp_function_prototype, parse_defns
 from angr.utils.library import get_cpp_function_name_and_metadata
 from angr.utils.types import dereference_simtype, find_type_refs, type_collections_for_lib
 from angr.utils.vex import block_branch_ins_addr, block_ends_with_branch
@@ -990,7 +990,10 @@ class Function(FunctionCore, Serializable):
         if self.get_prototype(flavor) is None or self.is_plt or self.is_simprocedure or self.is_syscall:
             return False
         name = self.demangled_name
-        return name != self.name and cpp_decl_specifies_arguments_only(name)
+        if name == self.name:
+            return False
+        parsed = cpp_function_prototype(self.name, name)
+        return parsed is not None and not parsed[2] and not isinstance(parsed[1], SimTypeCppFunction)
 
     def is_prototype_refinable_for(self, flavor: str | None) -> bool:
         """
@@ -2966,7 +2969,7 @@ class Function(FunctionCore, Serializable):
         if self.is_rust_function():
             ast = pydemumble.demangle(self.name)
             return Function._rust_fmt_node(ast.split("::")[-2])
-        func_name, meta = get_cpp_function_name_and_metadata(self.demangled_name)
+        func_name, meta = get_cpp_function_name_and_metadata(self.demangled_name, self.name)
         if meta["ctor"]:
             return "<ctor>"
         if meta["dtor"]:
