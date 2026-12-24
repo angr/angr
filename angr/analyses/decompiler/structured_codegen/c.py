@@ -6013,6 +6013,29 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         assert child_type is not None
         if isinstance(child_type, TypeRef):
             child_type = child_type.type
+        if (
+            isinstance(child, CVariable)
+            and isinstance(expr.base, Expr.VirtualVariable)
+            and expr.base.was_stack
+            and offset is not None
+            and isinstance(child_type, (SimTypeInt, SimTypeChar, SimTypeNum))
+            and child_type.size is not None
+            and child_type.size < offset * self.project.arch.byte_width + expr.bits <= expr.base.bits
+        ):
+            # The stack vvar is linked to a variable whose own type is narrower than the vvar, and the bytes we read
+            # lie past that type but inside the vvar. Every use of a vvar is linked to one variable, so its type is
+            # whatever the last use linked, not necessarily the type the declaration prints. Address the bytes
+            # through the vvar's width: indexing with the narrow type's stride reads `(&v)[8]` for byte 8, which is
+            # 128 bytes into a variable declared as uint128_t.
+            child_type = self.default_simtype_from_bits(expr.base.bits, False)
+            child = CVariable(
+                child.variable,
+                unified_variable=child.unified_variable,
+                variable_type=child_type,
+                vvar_id=child.vvar_id,
+                tags=child.tags,
+                codegen=self,
+            )
         wanted = kwargs.get("type_")
         if (
             offset == 0

@@ -141,6 +141,9 @@ struct Ctx<'py> {
     predecessor_dependent_calls: Bound<'py, PyDict>,
     function_exits: Bound<'py, PyAny>,
     block_addrs_with_return: Bound<'py, PySet>,
+    /// `_undefined_instruction_blocks`: blocks whose Ijk_NoDecode is an undefined instruction, for
+    /// `drop_bad_functions`
+    undefined_instruction_blocks: Bound<'py, PySet>,
     func_addrs_from_symbols: Bound<'py, PyAny>,
     eh_frame_boundary_addrs: Bound<'py, PyAny>,
     used_prologue_addrs: Bound<'py, PyAny>,
@@ -598,6 +601,9 @@ impl BlockScanner {
             function_exits: cfg.getattr(intern!(py, "_function_exits"))?,
             block_addrs_with_return: model
                 .getattr(intern!(py, "_block_addrs_with_return"))?
+                .cast_into::<PySet>()?,
+            undefined_instruction_blocks: cfg
+                .getattr(intern!(py, "_undefined_instruction_blocks"))?
                 .cast_into::<PySet>()?,
             func_addrs_from_symbols: cfg
                 .getattr(intern!(py, "_function_addresses_from_symbols"))?,
@@ -1157,6 +1163,9 @@ impl BlockScanner {
                 if irsb_size == 0 {
                     return Ok(None);
                 }
+            } else if matches!(self.conf.arch, ArchKind::Amd64 | ArchKind::X86) {
+                // the block ends in a ud2, not in bytes VEX failed to decode
+                ctx.undefined_instruction_blocks.add(addr)?;
             }
             Self::seg_occupy(ctx, real_addr, irsb_size, SORT_CODE)?;
             if nodecode_size > 0 {

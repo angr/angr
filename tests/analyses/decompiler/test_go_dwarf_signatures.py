@@ -134,5 +134,23 @@ class TestGoDwarfSignaturesLangdetect(unittest.TestCase):
         assert sigs.types["syscall.Errno"].underlying == "uintptr"
 
 
+class TestGoDwarfSignaturesDuplicatedResults(unittest.TestCase):
+    def test_a_result_listed_twice_is_read_once(self):
+        # go1.22.5 emits each of these results' DW_TAG_formal_parameter twice; go1.27.1 emits nextFrame's once.
+        # tests_src/go/defers.go declares `func releaseAll(n int) int` and `func nineDefers(x int) int`
+        sigs = read_signatures(os.path.join(GO_CORPUS, "go1.22.5", "defers"))
+        sig = sigs.functions["main.releaseAll"]
+        assert pairs(sig.params) == [("n", "int")]
+        assert pairs(sig.results) == [("~r0", "int")]
+        assert pairs(sigs.functions["main.nineDefers"].results) == [("~r0", "int")]
+        assert pairs(sigs.functions["fmt.(*pp).handleMethods"].results) == [("handled", "bool")]
+        # runtime/panic.go: func (p *_panic) nextFrame() (ok bool)
+        for version in ("go1.22.5", "go1.27.1"):
+            sigs = read_signatures(os.path.join(GO_CORPUS, version, "closures"))
+            sig = sigs.functions["runtime.(*_panic).nextFrame"]
+            assert sig.recv is not None and pairs(sig.params) == [], version
+            assert pairs(sig.results) == [("ok", "bool")], version
+
+
 if __name__ == "__main__":
     unittest.main()
