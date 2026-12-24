@@ -6,9 +6,20 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import unittest
 
+import archinfo
+
 from angr import ailment
+from angr.ailment.expression import BinaryOpKind
+from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.empty_node_remover import EmptyNodeRemover
-from angr.analyses.decompiler.structurer_nodes import BreakNode, CodeNode, LoopNode, MultiNode, SequenceNode
+from angr.analyses.decompiler.structurer_nodes import (
+    BreakNode,
+    CodeNode,
+    ConditionNode,
+    LoopNode,
+    MultiNode,
+    SequenceNode,
+)
 from angr.utils.hashing import stable_hash
 
 
@@ -47,6 +58,88 @@ class TestStructurerNodeAddresses(unittest.TestCase):
         assert (loop.addr, loop.continue_addr) == (0x400000, 0x400080)
         copied = loop.copy()
         assert (copied.addr, copied.continue_addr) == (0x400000, 0x400080)
+
+
+class TestEmptyNodeRemoverConditions(unittest.TestCase):
+    """
+    An if whose arms are both empty is removed, but evaluating its condition still makes the calls in it.
+    """
+
+    def setUp(self):
+        self.manager = ailment.Manager()
+
+    def _const(self, value):
+        return ailment.Expr.Const(self.manager.next_atom(), value, 32)
+
+    def _reg(self, offset):
+        return ailment.Expr.Register(self.manager.next_atom(), offset, 32, ins_addr=0x1000)
+
+    def _call(self):
+        return ailment.Expr.Call(
+            self.manager.next_atom(), self._const(0x2000), args=[self._reg(12)], bits=32, ins_addr=0x1004
+        )
+
+    def _cmp(self, op, lhs, rhs):
+        return ailment.Expr.BinaryOp(self.manager.next_atom(), op, [lhs, rhs], False, bits=1, ins_addr=0x1008)
+
+    def _remove(self, cond, **kwargs):
+        ret = ailment.Block(0x1100, 1, statements=[ailment.Stmt.Return(self.manager.next_atom(), [], ins_addr=0x1100)])
+        if_node = ConditionNode(
+            0x1008, None, cond, ailment.Block(0x1010, 0, statements=[]), false_node=ailment.Block(0x1020, 0)
+        )
+        result = EmptyNodeRemover(SequenceNode(0x1000, nodes=[if_node, ret]), self.manager, **kwargs).result
+        assert result.nodes[-1] is ret
+        return result.nodes[:-1]
+
+    def test_condition_without_a_call_is_removed(self):
+        cond = self._cmp(BinaryOpKind.CmpLE, self._reg(8), self._const(0xFFFFF000))
+        assert self._remove(cond, claripy_ast_conditions=False) == []
+
+    def test_call_in_the_condition_is_kept_as_a_statement(self):
+        call = self._call()
+        nodes = self._remove(self._cmp(BinaryOpKind.CmpGT, call, self._const(0xFFFFF000)), claripy_ast_conditions=False)
+        assert len(nodes) == 1 and isinstance(nodes[0], ailment.Block)
+        (stmt,) = nodes[0].statements
+        assert isinstance(stmt, ailment.Stmt.SideEffectStatement)
+        assert stmt.expr == call
+        assert stmt.tags["ins_addr"] == 0x1004
+
+    def test_call_evaluated_on_some_paths_keeps_the_if(self):
+        # in `a != 0 && f() != 0`, f is only called when a != 0, so it cannot become a statement of its own
+        cond = ailment.Expr.BinaryOp(
+            self.manager.next_atom(),
+            BinaryOpKind.LogicalAnd,
+            [
+                self._cmp(BinaryOpKind.CmpNE, self._reg(16), self._const(0)),
+                self._cmp(BinaryOpKind.CmpNE, self._call(), self._const(0)),
+            ],
+            False,
+            bits=1,
+        )
+        nodes = self._remove(cond, claripy_ast_conditions=False)
+        assert len(nodes) == 1 and isinstance(nodes[0], ConditionNode)
+        assert nodes[0].condition is cond
+        assert isinstance(nodes[0].true_node, ailment.Block) and not nodes[0].true_node.statements
+        assert nodes[0].false_node is None
+
+    def test_call_in_a_claripy_condition_is_kept_through_the_condition_processor(self):
+        cond_proc = ConditionProcessor(archinfo.ArchX86(), self.manager)
+        call = self._call()
+        cond = cond_proc.claripy_ast_from_ail_condition(self._cmp(BinaryOpKind.CmpGT, call, self._const(0xFFFFF000)))
+        assert cond_proc.claripy_ast_has_call(cond)
+        nodes = self._remove(cond, cond_proc=cond_proc)
+        assert len(nodes) == 1 and isinstance(nodes[0], ailment.Block)
+        (stmt,) = nodes[0].statements
+        assert isinstance(stmt, ailment.Stmt.SideEffectStatement)
+        assert stmt.expr == call
+
+        # without a call, and without a condition processor to look inside, the if goes as before
+        no_call = cond_proc.claripy_ast_from_ail_condition(
+            self._cmp(BinaryOpKind.CmpLE, self._reg(8), self._const(0xFFFFF000))
+        )
+        assert not cond_proc.claripy_ast_has_call(no_call)
+        assert self._remove(no_call, cond_proc=cond_proc) == []
+        assert self._remove(cond) == []
 
 
 class TestStructurerNodeHashing(unittest.TestCase):
