@@ -7,8 +7,8 @@ type CppPointerType = tuple[Literal[1], CppType]
 type CppReferenceType = tuple[Literal[2], CppType]
 # An array type with its element type and the text of its length
 type CppArrayType = tuple[Literal[3], CppType, str | None]
-# A function type with its return type, parameter types, parameter names, and calling convention
-type CppFunctionType = tuple[Literal[4], CppType, tuple[CppType, ...], tuple[str, ...] | None, str | None]
+# A function type with its return type, parameter types, parameter names, calling convention, and variadic flag
+type CppFunctionType = tuple[Literal[4], CppType, tuple[CppType, ...], tuple[str, ...] | None, str | None, bool]
 type CppType = CppNamedType | CppPointerType | CppReferenceType | CppArrayType | CppFunctionType
 
 # is_static, is_virtual, is_thunk, is_const, and the suffix of a compiler-generated clone

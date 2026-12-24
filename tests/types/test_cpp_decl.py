@@ -6,6 +6,8 @@ import json
 import os
 import unittest
 
+import archinfo
+
 from angr.rustylib.cpp_decl import parse_decl, parse_decls
 from angr.sim_type import (
     SimCppClass,
@@ -31,7 +33,7 @@ def canonical_type(ty: SimType | None) -> list | None:
         return None
     if isinstance(ty, SimTypeCppFunction):
         args = [canonical_type(arg) for arg in ty.args]
-        return ["fn", canonical_type(ty.returnty), args, list(ty.arg_names), ty.convention]
+        return ["fn", canonical_type(ty.returnty), args, list(ty.arg_names), ty.convention, ty.variadic]
     if isinstance(ty, SimTypeReference):
         return ["ref", canonical_type(ty.refs)]
     if isinstance(ty, SimTypePointer):
@@ -129,7 +131,28 @@ class TestCppDecl(unittest.TestCase):
         assert proto.arg_names == ("base", "n", "size", "compar")
         assert canonical_type(proto.args[3]) == [
             "ptr",
-            ["fn", ["SimTypeInt", True], [["ptr", ["bottom", "void"]]], [], None],
+            ["fn", ["SimTypeInt", True], [["ptr", ["bottom", "void"]]], [], None, False],
+        ]
+
+    def test_variadic_functions(self):
+        for decl in (
+            "int __cdecl ns::printf(char const *, ...)",
+            "public: void __cdecl A::log(char const *, ...)",
+            "ns::A::log(char const*, ...)",
+        ):
+            parsed, _ = parse_cpp_file(decl)
+            assert parsed is not None, decl
+            (proto,) = parsed.values()
+            assert proto.variadic, decl
+            assert canonical_type(proto.args[-1]) == ["ptr", ["SimTypeChar"]], decl
+            assert proto.with_arch(archinfo.ArchAMD64()).variadic, decl
+            assert proto.copy().variadic, decl
+
+        parsed, _ = parse_cpp_file("void f(void (*callback)(char const *, ...))")
+        assert parsed is not None
+        assert canonical_type(parsed["f"].args[0]) == [
+            "ptr",
+            ["fn", ["bottom", "void"], [["ptr", ["SimTypeChar"]]], [], None, True],
         ]
 
     def test_constructors_and_destructors(self):

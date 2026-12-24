@@ -1573,7 +1573,7 @@ class SimTypeCppFunction(SimTypeFunction):
     :ivar dtor: Whether the function is a destructor or not.
     """
 
-    _args = ("args", "returnty", "label", "arg_names", "ctor", "dtor", "convention")
+    _args = ("args", "returnty", "label", "arg_names", "ctor", "dtor", "convention", "variadic")
     _ident = "cppfunc"
 
     def __init__(
@@ -1585,8 +1585,9 @@ class SimTypeCppFunction(SimTypeFunction):
         ctor: bool = False,
         dtor: bool = False,
         convention: str | None = None,
+        variadic: bool = False,
     ):
-        super().__init__(args, returnty, label=label, arg_names=arg_names, variadic=False)
+        super().__init__(args, returnty, label=label, arg_names=arg_names, variadic=variadic)
         self.ctor = ctor
         self.dtor = dtor
         self.convention = convention
@@ -1616,6 +1617,7 @@ class SimTypeCppFunction(SimTypeFunction):
             ctor=self.ctor,
             dtor=self.dtor,
             convention=self.convention,
+            variadic=self.variadic,
         )
         out._arch = arch
         return out
@@ -1629,6 +1631,7 @@ class SimTypeCppFunction(SimTypeFunction):
             ctor=self.ctor,
             dtor=self.dtor,
             convention=self.convention,
+            variadic=self.variadic,
         )
 
 
@@ -4592,11 +4595,11 @@ def _cpp_type_to_simtype(ty: CppType) -> SimType:
                 length = None
         return SimTypeArray(_cpp_type_to_simtype(ty[1]), length=length)
     params = tuple(_cpp_type_to_simtype(param) for param in ty[2])
-    return SimTypeCppFunction(params, _cpp_type_to_simtype(ty[1]), arg_names=ty[3], convention=ty[4])
+    return SimTypeCppFunction(params, _cpp_type_to_simtype(ty[1]), arg_names=ty[3], convention=ty[4], variadic=ty[5])
 
 
 def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTypeFunction:
-    is_method, func_name, arg_types, arg_names, ret, convention, ctor, dtor, _, _ = proto
+    is_method, func_name, arg_types, arg_names, ret, convention, ctor, dtor, variadic, _ = proto
     args = tuple(_cpp_type_to_simtype(arg) for arg in arg_types)
     if ret is not None:
         returnty = _cpp_type_to_simtype(ret)
@@ -4606,7 +4609,7 @@ def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTy
         # the declaration does not have a return type, so we use `void` as a placeholder
         returnty = SimTypeBottom(label="void")
     if not is_method:
-        return SimTypeFunction(args, returnty, label=func_name, arg_names=arg_names)
+        return SimTypeFunction(args, returnty, label=func_name, arg_names=arg_names, variadic=variadic)
     return SimTypeCppFunction(
         (SimTypePointer(pts_to=SimTypeBottom(label="void")), *args),
         returnty,
@@ -4615,6 +4618,7 @@ def _cpp_prototype_to_simtype(proto: CppPrototype) -> SimTypeCppFunction | SimTy
         ctor=ctor,
         dtor=dtor,
         convention=convention,
+        variadic=variadic,
     )
 
 

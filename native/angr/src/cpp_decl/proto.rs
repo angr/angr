@@ -21,6 +21,7 @@ pub enum TyOut {
         params: Vec<TyOut>,
         names: Option<Vec<String>>,
         conv: Option<String>,
+        variadic: bool,
     },
 }
 
@@ -94,6 +95,7 @@ fn ty_out(t: &Ty) -> TyOut {
                 None
             },
             conv: f.conv.map(String::from),
+            variadic: f.vararg,
         },
     }
 }

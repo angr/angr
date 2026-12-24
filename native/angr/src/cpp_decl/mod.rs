@@ -29,6 +29,7 @@ fn ty_to_py<'py>(py: Python<'py>, t: &TyOut) -> PyResult<Bound<'py, PyAny>> {
             params,
             names,
             conv,
+            variadic,
         } => {
             let params = params
                 .iter()
@@ -44,6 +45,7 @@ fn ty_to_py<'py>(py: Python<'py>, t: &TyOut) -> PyResult<Bound<'py, PyAny>> {
                 PyTuple::new(py, params)?,
                 names,
                 conv.as_deref(),
+                *variadic,
             )
                 .into_pyobject(py)?
                 .into_any()
