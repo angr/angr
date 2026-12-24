@@ -51,7 +51,9 @@ class AMD64ElfGotResolver(IndirectJumpResolver):
             l.warning("Address %# is not mapped.", slot)
             return False, []
 
-        if self.project.loader.find_symbol(target):
+        # Absolute symbols can name unmapped values. A target may be in a library outside the CFG's scope.
+        loader = self.project.loader
+        if loader.find_symbol(target) and loader.find_object_containing(target) is not None:
             return True, [target]
 
         if not self.project.is_hooked(target):
