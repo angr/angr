@@ -16,6 +16,7 @@ from angr.errors import AngrRuntimeError
 from angr.utils.ail import is_head_controlled_loop_block
 from angr.utils.graph import GraphUtils, dfs_preorder_nodes, dominates, inverted_idoms
 
+from .block_walkers import HasCallExprWalker, HasCallNotification
 from .peephole_optimizations import (
     InvertNegatedLogicalConjunctionsAndDisjunctions,
     RemoveRedundantNots,
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
     from angr.ailment import Manager
 
 l = logging.getLogger(__name__)
+
+_HAS_CALL_EXPR_WALKER = HasCallExprWalker()
 
 
 class AILExprIdAnnotation(claripy.Annotation):
@@ -913,6 +916,20 @@ class ConditionProcessor:
             converted,
             **tags,
         )
+
+    def claripy_ast_has_call(self, cond: claripy.ast.Base) -> bool:
+        """
+        Check whether evaluating a claripy condition calls something: one of its variables stands for an AIL
+        expression that holds a call. Unlike convert_claripy_bool_ast(), this builds no AIL expression.
+        """
+        for name in cond.variables:
+            expr = self._condition_mapping.get(name)
+            if isinstance(expr, ailment.Expr.Expression):
+                try:
+                    _HAS_CALL_EXPR_WALKER.walk_expression(expr)
+                except HasCallNotification:
+                    return True
+        return False
 
     def convert_claripy_bool_ast(self, cond):
         """
