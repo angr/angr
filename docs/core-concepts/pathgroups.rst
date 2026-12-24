@@ -81,8 +81,8 @@ Each stash is just a list, and you can index into or iterate over the list to
 access each of the individual states, but there are some alternate methods to
 access the states too. If you prepend the name of a stash with ``one_``, you
 will be given the first state in the stash. If you prepend the name of a stash
-with ``mp_``, you will be given a `mulpyplexed
-<https://github.com/zardus/mulpyplexer>`_ version of the stash.
+with ``mp_``, you will be given a multiplexed version of the stash, which applies
+each operation to every state in the stash.
 
 .. code-block:: python
 

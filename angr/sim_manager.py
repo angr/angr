@@ -7,8 +7,6 @@ import types
 from collections import defaultdict
 from types import TracebackType
 
-import mulpyplexer
-
 from angr import claripy
 
 from .errors import AngrError, SimError, SimMergeError, SimulationManagerError, SimUnsatError
@@ -20,6 +18,7 @@ from .sim_options import LAZY_SOLVES
 from .sim_state import SimState
 from .state_hierarchy import StateHierarchy
 from .state_plugins.sim_event import resource_event
+from .utils.multiplexer import MP
 
 l = logging.getLogger(name=__name__)
 
@@ -199,7 +198,7 @@ class SimulationManager:
     def stashes(self) -> defaultdict[str, list[SimState]]:
         return self._stashes
 
-    def mulpyplex(self, *stashes):
+    def mulpyplex(self, *stashes) -> MP:
         """
         Mulpyplex across several stashes.
 
@@ -207,7 +206,7 @@ class SimulationManager:
         :return: a mulpyplexed list of states from the stashes in question, in the specified order
         """
 
-        return mulpyplexer.MP(list(itertools.chain.from_iterable(self._stashes[s] for s in stashes)))
+        return MP(list(itertools.chain.from_iterable(self._stashes[s] for s in stashes)))
 
     def copy(self, deep=False):  # pylint: disable=arguments-differ
         """
@@ -838,9 +837,9 @@ class SimulationManager:
         if stash == SimulationManager.ALL:
             return list(itertools.chain.from_iterable(self._stashes.values()))
         if stash == "mp_" + SimulationManager.ALL:
-            return mulpyplexer.MP(self._fetch_states(stash=SimulationManager.ALL))
+            return MP(list(itertools.chain.from_iterable(self._stashes.values())))
         if stash.startswith("mp_"):
-            return mulpyplexer.MP(self._stashes.get(stash[3:], []))
+            return MP(self._stashes.get(stash[3:], []))
         if stash.startswith("one_"):
             return self._stashes.get(stash[4:], [None])[0]
         raise AttributeError(f"No such stash: {stash}")
