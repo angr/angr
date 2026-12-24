@@ -187,6 +187,15 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             assert proto is not None, abi
             assert proto.args[2].size == arch.bits, abi
 
+    def test_ioctl_s_argument_is_a_word(self):
+        lib = self._linux_syscall_library()
+        # ioctl's arg is a pointer for most requests, such as TCGETS's struct termios *.
+        # Declared int, a caller passing one printed it truncated, as (unsigned int)&v0.
+        for abi, arch in (("aarch64", archinfo.ArchAArch64()), ("amd64", archinfo.ArchAMD64())):
+            proto = lib.get_prototype(abi, "ioctl", arch=arch)
+            assert proto is not None, abi
+            assert proto.args[2].size == arch.bits, abi
+
     def test_aarch64_fstat_fills_the_kernel_s_struct_stat(self):
         lib = self._linux_syscall_library()
         # aarch64 fstat used to take libc's declaration, with angr's stat: glibc's generic
@@ -324,6 +333,16 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         assert "(siginfo)" not in text, text
         assert ".si_signo = a1;" in text, text
         assert ".si_code = " in text, text
+
+    def test_a_pointer_passed_to_ioctl_prints_whole(self):
+        # tcgetattr passes ioctl TCGETS (0x5401) the address of a struct on its stack. While
+        # ioctl's arg was declared int, it printed as `ioctl(a0, 21505, (unsigned int)&v0)`.
+        proj, cfg, func = self._libc_function(("x86_64", "ioctl", "libc.so.6"), "tcgetattr")
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        assert "ioctl(a0, 21505, &v" in text, text
+        assert "(unsigned int)&" not in text, text
 
     def test_an_aarch64_syscall_wrapper_takes_the_syscall_s_arguments(self):
         # These wrappers pass their arguments straight to the svc, and the syscalls declare

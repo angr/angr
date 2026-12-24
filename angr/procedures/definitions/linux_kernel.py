@@ -1278,7 +1278,7 @@ _base_syscall_decls = {
     ),
     # long sys_ioctl(unsigned int fd, unsigned int cmd, unsigned long arg);
     "ioctl": SimTypeFunction(
-        [SimTypeFd(), SimTypeInt(signed=False), SimTypeInt()], SimTypeInt(), arg_names=["fd", "cmd", "arg"]
+        [SimTypeFd(), SimTypeInt(signed=False), SimTypeLong(signed=False)], SimTypeInt(), arg_names=["fd", "cmd", "arg"]
     ),
     # long sys_flock(unsigned int fd, unsigned int cmd);
     "flock": SimTypeFunction(
