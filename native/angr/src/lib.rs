@@ -3,6 +3,7 @@ pub mod automaton;
 pub mod cfb_store;
 pub mod cfg;
 pub mod claripy;
+pub mod cpp_decl;
 pub mod fact_collector;
 pub mod function_core;
 pub mod function_graph;
@@ -125,6 +126,7 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     import_submodule(m.py(), m, "angr.rustylib", "cfb", cfb_store::cfb)?;
     import_submodule(m.py(), m, "angr.rustylib", "cfg", cfg::import)?;
     import_submodule(m.py(), m, "angr.rustylib", "x87", x87::x87)?;
+    import_submodule(m.py(), m, "angr.rustylib", "cpp_decl", cpp_decl::cpp_decl)?;
 
     let py = m.py();
     let claripy_module = PyModule::new(py, "angr.rustylib.claripy")?;
