@@ -150,6 +150,34 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
             pending = head.fields["list_op_pending"]
             assert isinstance(pending, SimTypePointer) and pending.pts_to == link, abi
 
+    def test_a_siginfo_has_the_kernel_layout(self):
+        lib = self._linux_syscall_library()
+        # The four syscalls that take a struct siginfo named an empty struct, so the store of
+        # si_signo in sigqueue of the x86-64 libc.so.6 in the ioctl tests printed as
+        # `v0 = (siginfo)a1;`. It is 128 bytes on every ABI, and the union after si_code is
+        # word-aligned; mips swaps si_errno and si_code.
+        for abi, arch, errno, code, sifields in (
+            ("amd64", archinfo.ArchAMD64(), 4, 8, 16),
+            ("aarch64", archinfo.ArchAArch64(), 4, 8, 16),
+            ("i386", archinfo.ArchX86(), 4, 8, 12),
+            ("arm", archinfo.ArchARMEL(), 4, 8, 12),
+            ("mips-n64", archinfo.ArchMIPS64(), 8, 4, 16),
+            ("mips-o32", archinfo.ArchMIPS32(), 8, 4, 12),
+        ):
+            for name, index in (
+                ("rt_sigqueueinfo", 2),
+                ("rt_tgsigqueueinfo", 3),
+                ("rt_sigtimedwait", 1),
+                ("waitid", 2),
+            ):
+                proto = lib.get_prototype(abi, name, arch=arch)
+                assert proto is not None, (abi, name)
+                siginfo = self._pointee_struct(proto, index)
+                offsets = siginfo.offsets
+                assert (siginfo.name, siginfo.size) == ("siginfo", 128 * 8), (abi, name)
+                assert (offsets["si_signo"], offsets["si_errno"], offsets["si_code"]) == (0, errno, code), (abi, name)
+                assert offsets["_sifields"] == sifields, (abi, name)
+
     def test_fcntl_s_argument_is_a_word(self):
         lib = self._linux_syscall_library()
         # fcntl's arg is often a pointer, such as F_SETLK's struct flock *. Declared int, an
@@ -241,7 +269,11 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
 
     @staticmethod
     def _aarch64_libc_function(name: str):
-        proj = angr.Project(os.path.join(bin_location, "tests", "aarch64", "libc.so.6"), auto_load_libs=False)
+        return TestLinuxSyscallPrototypes._libc_function(("aarch64", "libc.so.6"), name)
+
+    @staticmethod
+    def _libc_function(path: tuple[str, ...], name: str):
+        proj = angr.Project(os.path.join(bin_location, "tests", *path), auto_load_libs=False)
         symbol = proj.loader.main_object.get_symbol(name)
         assert symbol is not None, name
         cfg = proj.analyses.CFGFast(
@@ -279,6 +311,19 @@ class TestLinuxSyscallPrototypes(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         text = dec.codegen.text
         assert "openat(-0x64, " in text, text
+
+    def test_a_siginfo_filled_on_the_stack_prints_its_members(self):
+        # sigqueue fills a siginfo on its stack and passes it to rt_sigqueueinfo. While the
+        # syscall named an empty struct siginfo, the store of si_signo printed as
+        # `v0 = (siginfo)a1;`.
+        proj, cfg, func = self._libc_function(("x86_64", "ioctl", "libc.so.6"), "sigqueue")
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        assert "rt_sigqueueinfo(" in text, text
+        assert "(siginfo)" not in text, text
+        assert ".si_signo = a1;" in text, text
+        assert ".si_code = " in text, text
 
     def test_an_aarch64_syscall_wrapper_takes_the_syscall_s_arguments(self):
         # These wrappers pass their arguments straight to the svc, and the syscalls declare

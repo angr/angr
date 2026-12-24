@@ -17,6 +17,7 @@ from angr.sim_type import (
     SimTypeLongLong,
     SimTypePointer,
     SimTypeShort,
+    SimUnion,
 )
 
 from . import SimSyscallLibrary
@@ -3719,6 +3720,64 @@ def _stack_t(*order: str) -> SimStruct:
 # holds, which points to the next link
 _robust_list = SimStruct({}, name="robust_list", pack=False, align=None)
 _robust_list.fields["next"] = SimTypePointer(_robust_list, offset=0)
+
+
+# include/uapi/asm-generic/siginfo.h: the struct siginfo that waitid and
+# rt_sigtimedwait fill in and rt_sigqueueinfo and rt_tgsigqueueinfo read. It is
+# SI_MAX_SIZE, 128 bytes, on every ABI. The kernel pads it with an outer union,
+# which would put si_signo in a union; this pads the union _sifields to the same
+# end instead, as glibc's siginfo_t does. The pointers in _sifields align it to a
+# word, so it starts at 16 on a 64-bit ABI and at 12 on a 32-bit one. mips puts
+# si_code before si_errno (__ARCH_HAS_SWAPPED_SIGINFO), and sparc64's _band is
+# an int. _sigfault leaves out the anonymous union after _addr, which a SimStruct
+# has no name to hold.
+def _siginfo(word: int, *, swapped: bool = False, band: SimTypeInt | SimTypeLong | None = None) -> SimStruct:
+    void_p = SimTypePointer(SimTypeBottom(label="void"), offset=0)
+    pid = SimTypeInt(signed=True)
+    uid = SimTypeInt(signed=False)
+    sigval = SimUnion({"sival_int": SimTypeInt(signed=True), "sival_ptr": void_p})
+
+    def member(fields: dict) -> SimStruct:
+        return SimStruct(fields, pack=False, align=None, anonymous=True)
+
+    sifields = SimUnion(
+        {
+            "_pad": SimTypeArray(SimTypeInt(signed=True), (128 - (16 if word == 8 else 12)) // 4),
+            "_kill": member({"_pid": pid, "_uid": uid}),
+            "_timer": member(
+                {
+                    "_tid": SimTypeInt(signed=True),
+                    "_overrun": SimTypeInt(signed=True),
+                    "_sigval": sigval,
+                    "_sys_private": SimTypeInt(signed=True),
+                }
+            ),
+            "_rt": member({"_pid": pid, "_uid": uid, "_sigval": sigval}),
+            "_sigchld": member(
+                {
+                    "_pid": pid,
+                    "_uid": uid,
+                    "_status": SimTypeInt(signed=True),
+                    "_utime": SimTypeLong(signed=True),
+                    "_stime": SimTypeLong(signed=True),
+                }
+            ),
+            "_sigfault": member({"_addr": void_p}),
+            "_sigpoll": member(
+                {"_band": band if band is not None else SimTypeLong(signed=True), "_fd": SimTypeInt(signed=True)}
+            ),
+            "_sigsys": member(
+                {"_call_addr": void_p, "_syscall": SimTypeInt(signed=True), "_arch": SimTypeInt(signed=False)}
+            ),
+        }
+    )
+    order = ("si_signo", "si_code", "si_errno") if swapped else ("si_signo", "si_errno", "si_code")
+    return SimStruct(
+        {**{name: SimTypeInt(signed=True) for name in order}, "_sifields": sifields},
+        name="siginfo",
+        pack=False,
+        align=None,
+    )
 
 
 # Structs the declarations name that angr.sim_type does not define, with the
@@ -8795,7 +8854,8 @@ lib.add_number_mapping_from_dict(
 # sigevent has its members out of order, tms has a 32-bit
 # clock_t, and rusage, itimerval and timex have 64-bit times on 32-bit ABIs.
 # Of the structs angr does not define, those in _KERNEL_STRUCTS above get the
-# kernel's layout and the rest stay empty.
+# kernel's layout, siginfo gets the layout of each ABI below, and the rest stay
+# empty.
 _KERNEL_LAYOUT_STRUCTS = ("rlimit", "rlimit64", "sched_param", "sembuf", "sockaddr", "timezone", "utimbuf")
 
 
@@ -8817,11 +8877,41 @@ for _decls in (_base_syscall_decls, _legacy_syscall_decls, *_syscall_abis.values
         _resolve_known_structs(_proto)
 
 
+# The ABIs whose long and pointers are four bytes
+_ILP32_ABIS = ("arm", "armhf", "i386", "mips-n32", "mips-o32", "ppc", "riscv32", "s390", "sparc")
+
+
+def _siginfo_decls(abi: str) -> dict[str, SimTypeFunction]:
+    """
+    The declarations of the syscalls that take a struct siginfo, with the layout it has on ``abi``.
+    """
+    siginfo = _siginfo(
+        4 if abi in _ILP32_ABIS else 8,
+        swapped=abi.startswith("mips"),
+        band=SimTypeInt(signed=True) if abi == "sparc64" else None,
+    )
+
+    def with_siginfo(arg):
+        pointee = arg.pts_to if isinstance(arg, SimTypePointer) else None
+        return (
+            SimTypePointer(siginfo, offset=0) if isinstance(pointee, SimStruct) and pointee.name == "siginfo" else arg
+        )
+
+    decls = {}
+    for name in ("waitid", "rt_sigtimedwait", "rt_tgsigqueueinfo", "rt_sigqueueinfo"):
+        proto = _base_syscall_decls[name]
+        decls[name] = SimTypeFunction(
+            [with_siginfo(arg) for arg in proto.args], proto.returnty, arg_names=proto.arg_names
+        )
+    return decls
+
+
 for _abi in sorted(set(lib.syscall_number_mapping) | set(_syscall_abis)):
-    # the amd64-derived declarations, then the two that list omits, then this
-    # ABI's own overrides
+    # the amd64-derived declarations, then the two that list omits, then the
+    # struct siginfo of this ABI, then this ABI's own overrides
     lib.set_prototypes(_abi, _base_syscall_decls)
     lib.set_prototypes(_abi, _legacy_syscall_decls)
+    lib.set_prototypes(_abi, _siginfo_decls(_abi))
     lib.set_prototypes(_abi, _syscall_abis.get(_abi, {}))
 
 # A futex call passes only the arguments its operation reads, and a FUTEX_WAKE
