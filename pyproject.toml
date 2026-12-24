@@ -40,7 +40,6 @@ dependencies = [
     "cle==10.0.10.dev0",
     "lmdb==3.0.0",
     "msgspec; implementation_name == 'cpython'",
-    "mulpyplexer",
     "networkx!=2.8.1,>=2.5",
     "protobuf>=6.33.0",
     "psutil>=7.0,<8.0",
