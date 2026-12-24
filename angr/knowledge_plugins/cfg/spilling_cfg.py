@@ -1211,6 +1211,18 @@ class SpillingCFG:
         node_of_id = self._node_of_id
         return [(node_of_id(src_id), jk) for src_id, jk in self._graph.in_edges_jumpkinds(idx)]
 
+    def jump_thunk_addrs(self, target_addr: int, insn_count: int) -> list[int]:
+        """
+        Get the addresses of the blocks that only jump to `target_addr`.
+
+        :param target_addr: The address of the jump target.
+        :param insn_count:  The number of instructions in a block that only has a jump.
+        :return:            The addresses of the blocks.
+        """
+        if self._addr_type != "int":
+            return []
+        return self._graph.jump_thunk_addrs(target_addr, insn_count)
+
     @property
     def in_edges(self) -> _InEdgeView:
         """Return a view of in-edges supporting call, subscript, len, and iteration."""

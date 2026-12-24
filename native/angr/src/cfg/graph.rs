@@ -3676,6 +3676,33 @@ impl CfgGraph {
             .collect())
     }
 
+    /// Returns the addresses of the blocks that have `insn_count` instructions and only jump to `target_addr`. A jump
+    /// to the next instruction does not count.
+    pub fn jump_thunk_addrs(&self, target_addr: u64, insn_count: usize) -> PyResult<Vec<u64>> {
+        let mut g = self.lock()?;
+        let mut out = Vec::new();
+        for target in g.store.nodes_at_addr(target_addr)? {
+            for (src, edge) in g.store.in_edges_rec(target)? {
+                let is_jump = edge
+                    .jumpkind_code()
+                    .is_some_and(|code| g.store.jumpkind_str(code) == Some("Ijk_Boring"));
+                if !is_jump {
+                    continue;
+                }
+                let (addr, size, flags, insns, has_simprocedure_name) = g.store.node_brief(src)?;
+                if insns == insn_count
+                    && flags & FLAG_SYSCALL == 0
+                    && !has_simprocedure_name
+                    && addr as i128 + size as i128 != target_addr as i128
+                    && g.store.out_degree(src)? == 1
+                {
+                    out.push(addr);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn successors(&self, idx: u64) -> PyResult<Vec<u64>> {
         let mut g = self.lock()?;
         Ok(g.store.successors(idx)?)
