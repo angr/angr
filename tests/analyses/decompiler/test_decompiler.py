@@ -747,7 +747,9 @@ class TestDecompiler(unittest.TestCase):
         dec = p.analyses[Decompiler].prep(fail_fast=True)(0x403D10, cfg=cfg.model, options=decompiler_options)
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
-        m = re.search(r"\bv\d+ = (a4->field_8);\s+a4->field_8 = v\d+ \+ 1;", dec.codegen.text)
+        m = re.search(
+            r"\bv\d+ = (?:\([^()]+\))?(a4->field_8);\s+a4->field_8 = (?:\([^()]+\)\()?v\d+ \+ 1\)?;", dec.codegen.text
+        )
         assert m is not None, dec.codegen.text
 
     def _setup_decompiling_true_a_x86_64_0(self):
@@ -1740,8 +1742,9 @@ class TestDecompiler(unittest.TestCase):
             assert "break" not in replaced
 
             # ensure if-else removal does not incorrectly remove else nodes
-            assert "emaillist=strdup(" in code_without_spaces or re.search(
-                r"(\w+)=strdup[^\;]+;emaillist=\1", code_without_spaces
+            # emaillist is recovered as an integer, so the pointer strdup returns is stored with a cast
+            assert re.search(r"emaillist=(\([^()]*\))?strdup\(", code_without_spaces) or re.search(
+                r"(\w+)=(\([^()]*\))?strdup[^\;]+;emaillist=(\([^()]*\))?\1", code_without_spaces
             )
 
     def _setup_decompiling_morton_my_message_callback(self):
@@ -6973,7 +6976,8 @@ class TestDecompiler(unittest.TestCase):
         assert f"{wndclass_var}.hIcon = LoadIconA(" in dec.codegen.text
         assert f"{wndclass_var}.hCursor = LoadCursorA(" in dec.codegen.text
         assert f"{wndclass_var}.hbrBackground = GetStockObject(BLACK_BRUSH);" in dec.codegen.text
-        assert f"{wndclass_var}.lpszMenuName = 109;" in dec.codegen.text
+        # lpszMenuName is a pointer, so the resource id is stored with a cast
+        assert re.search(rf"{wndclass_var}\.lpszMenuName = \((?:un)?signed char \*\)109;", dec.codegen.text)
         assert f'{wndclass_var}.lpszClassName = "BOLHAS";' in dec.codegen.text
         assert f"{wndclass_var}.hIconSm = 0;" in dec.codegen.text
         assert f"if (!RegisterClassExA(&{wndclass_var}))" in dec.codegen.text
@@ -6983,7 +6987,7 @@ class TestDecompiler(unittest.TestCase):
         # ensure the return statement is returning a field of v0
         # this demonstrates the correct struct field inference of stack variables that we do not see during
         # Ssalification Pass 1
-        assert re.search(r"return \S+.wParam;", dec.codegen.text) is not None
+        assert re.search(r"return (?:\(unsigned int\))?\w+\.wParam;", dec.codegen.text) is not None
 
     def test_decompiling_48460c9633d06cad3e3b41c87de04177d129906610c5bbdebc7507a211100e98_sub_401240(
         self, decompiler_options=None

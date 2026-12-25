@@ -357,7 +357,7 @@ class TestDeadCycleRemoval(unittest.TestCase):
         dec = proj.analyses.Decompiler(proj.kb.functions[0x411640], cfg=cfg.model, update_cache=False)
         assert dec.codegen is not None
         text = dec.codegen.text
-        call = re.search(r"(\w+) = sub_41ab10\(\1, ", text)
+        call = re.search(r"(\w+) = (?:\(unsigned long long\))?sub_41ab10\(\1, ", text)
         assert call is not None, text
         # the destination is also assigned before the loop
         assert len(re.findall(rf"\b{call.group(1)} = ", text)) == 2, text
