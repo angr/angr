@@ -674,6 +674,10 @@ class SimEngineAILSimState(SimEngineLightAIL[StateType, DataType, bool, None]):
         return claripy.BVV(self.frame.stack_ptr + expr.offset, expr.bits)
 
     @ail_unop_handler
+    def _handle_unop_Default(self, expr: ailment.UnaryOp) -> DataType:
+        raise NotImplementedError("Not sure of the semantics of this op")
+
+    @ail_unop_handler
     def _handle_unop_Neg(self, expr: ailment.UnaryOp):
         v = self._expr_bv(expr.operand)
         return -v
@@ -767,6 +771,10 @@ class SimEngineAILSimState(SimEngineLightAIL[StateType, DataType, bool, None]):
     @ail_unop_handler
     def _handle_unop_RSqrtEst(self, expr: ailment.expression.UnaryOp) -> DataType:
         raise NotImplementedError("Not sure what the semantics of this op are")
+
+    @ail_binop_handler
+    def _handle_binop_Default(self, expr: ailment.expression.BinaryOp) -> DataType:
+        raise NotImplementedError("Not sure of the semantics of this op")
 
     @ail_binop_handler
     def _handle_binop_Add(self, expr: ailment.expression.BinaryOp) -> DataType:
