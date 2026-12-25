@@ -104,12 +104,30 @@ class APIObfuscationFinder(Analysis):
     - Type 2: GetProcAddress(_, "api_name").
     """
 
-    def __init__(self, decompiler_options: list[tuple[DecompilationOption | str, Any]] | None = None):
+    def __init__(
+        self,
+        decompiler_options: list[tuple[DecompilationOption | str, Any]] | None = None,
+        decompiler_kwargs: dict[str, Any] | None = None,
+        fail_fast: bool = False,
+    ):
         """
-        :param decompiler_options:  Options for the decompilations that the hash-lookup API deobfuscator runs.
+        :param decompiler_options:  Options for the decompilations that the hash-lookup API deobfuscator runs. When
+                                    given, they take precedence over ``options`` in ``decompiler_kwargs`` for those
+                                    decompilations.
+        :param decompiler_kwargs:   Additional keyword arguments for every Decompiler run this analysis performs,
+                                    for example ``{"preset": "malware"}``. This lets callers keep the same
+                                    decompilation settings (and therefore the same decompilation cache entries) as
+                                    a preceding BinaryDecompiler run instead of silently falling back to the
+                                    default preset. ``func``, ``cfg``, and ``fail_fast`` are set by this analysis
+                                    and must not be included.
         """
         self.type1_candidates = []
         self._decompiler_options = decompiler_options
+        self._decompiler_kwargs = dict(decompiler_kwargs) if decompiler_kwargs else {}
+        self._fail_fast = fail_fast
+        for reserved in ("func", "cfg", "fail_fast"):
+            if reserved in self._decompiler_kwargs:
+                raise TypeError(f"APIObfuscationFinder sets the Decompiler argument {reserved!r} itself.")
 
         self.analyze()
 
@@ -129,7 +147,10 @@ class APIObfuscationFinder(Analysis):
     def _hash_lookup_api_deobfuscator_lifter(
         self, func: Function, decompiler_options: list[tuple[DecompilationOption | str, Any]] | None = None
     ) -> Clinic | None:
-        d = self.project.analyses.Decompiler(func, options=decompiler_options, fail_fast=self._fail_fast)
+        kwargs = dict(self._decompiler_kwargs)
+        if decompiler_options is not None:
+            kwargs["options"] = decompiler_options
+        d = self.project.analyses.Decompiler(func, fail_fast=self._fail_fast, **kwargs)
         if d.clinic is None:
             # decompilation failed (or the function is a SimProcedure); the caller skips this function
             _l.debug("Cannot lift %r to AIL; skipping it.", func)
@@ -185,7 +206,7 @@ class APIObfuscationFinder(Analysis):
         valid_apiname_charset = {ord(ch) for ch in (string.ascii_letters + string.digits + "._")}
 
         # decompile the function to get a prototype with types
-        _ = self.project.analyses.Decompiler(func, cfg=cfg)
+        _ = self.project.analyses.Decompiler(func, cfg=cfg, **self._decompiler_kwargs)
 
         char_ptr_args = [
             idx
@@ -286,7 +307,9 @@ class APIObfuscationFinder(Analysis):
         for caller_addr in caller_addrs:
             # decompile the function and get all assignments of the return value of the func at func_addr
             try:
-                dec = self.project.analyses.Decompiler(self.kb.functions.get_by_addr(caller_addr), cfg=cfg)
+                dec = self.project.analyses.Decompiler(
+                    self.kb.functions.get_by_addr(caller_addr), cfg=cfg, **self._decompiler_kwargs
+                )
             except Exception:  # pylint:disable=broad-exception-caught
                 continue
             if dec.codegen is None:
