@@ -964,6 +964,7 @@ class CrossFunctionTypeInference:
         union_struct = self._pointee_struct(union_ptr)
         if union_struct is None:
             return
+        union_count = self._real_field_count(union_struct)
         for callee_addr, arg_idx in set(contributors):
             if not self.kb.functions.contains_addr(callee_addr):
                 continue
@@ -982,16 +983,21 @@ class CrossFunctionTypeInference:
             accessed = self._state.arg_accessed_fields.get((callee_addr, arg_idx))
             if accessed and not self._union_covers_accesses(union_struct, accessed):
                 continue
-            # we skip the callee if its argument already has more fields or is already the same union struct
             existing_struct = self._pointee_struct(proto.args[arg_idx])
-            if existing_struct is not None and (
-                self._real_field_count(existing_struct) > self._real_field_count(union_struct)
-                or (
-                    self._real_field_count(existing_struct) == self._real_field_count(union_struct)
-                    and existing_struct._name == union_struct._name  # pylint:disable=protected-access
-                )
-            ):
-                continue
+            if existing_struct is not None:
+                count = self._real_field_count(existing_struct)
+                if count > union_count or (count == union_count and existing_struct.name == union_struct.name):
+                    continue
+                if count == union_count and self._layout_covers(existing_struct, union_struct):
+                    signature = self._struct_layout_signature(existing_struct)
+                    if signature is not None and self._state.union_struct_layouts.get(signature) == union_struct.name:
+                        continue
+                    # Recursive members may be shared differently after merging identical structs.
+                    inputs = [
+                        ty for ty in self._expand_union_evidence(union_ptr) if id(ty) not in self._state.weak_layouts
+                    ]
+                    if inputs and all(self._pointee_struct(ty) == existing_struct for ty in inputs):
+                        continue
             self._state.pushed_arg_unions[(callee_addr, arg_idx)] = union_ptr
             new_args = list(proto.args)
             new_args[arg_idx] = union_ptr
