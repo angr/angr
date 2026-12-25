@@ -13,8 +13,8 @@ class gettimeofday(angr.SimProcedure):
             return -1
 
         if angr.options.USE_SYSTEM_TIMES in self.state.options:
-            flt = time.time()
-            result = {"tv_sec": int(flt), "tv_usec": int(flt * 1000000)}
+            tv_sec, tv_usec = divmod(time.time_ns() // 1000, 1000000)
+            result = {"tv_sec": tv_sec, "tv_usec": tv_usec}
         else:
             result = {
                 "tv_sec": self.state.solver.BVS("tv_sec", self.arch.bits, key=("api", "gettimeofday", "tv_sec")),
@@ -36,8 +36,8 @@ class clock_gettime(angr.SimProcedure):
             return -1
 
         if angr.options.USE_SYSTEM_TIMES in self.state.options:
-            flt = time.time()
-            result = {"tv_sec": int(flt), "tv_nsec": int(flt * 1000000000)}
+            tv_sec, tv_nsec = divmod(time.time_ns(), 1000000000)
+            result = {"tv_sec": tv_sec, "tv_nsec": tv_nsec}
         else:
             result = {
                 "tv_sec": self.state.solver.BVS("tv_sec", self.arch.bits, key=("api", "clock_gettime", "tv_sec")),
