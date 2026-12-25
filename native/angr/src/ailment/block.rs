@@ -8,9 +8,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyType};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
-use crate::ailment::hash_of;
 use crate::ailment::ssa::BlockDefUse;
 use crate::ailment::stmt_list::StatementList;
+use crate::ailment::{Addr, hash_of};
 
 #[pyclass(
     name = "Block",
@@ -21,7 +21,7 @@ use crate::ailment::stmt_list::StatementList;
 #[derive(Debug)]
 pub struct Block {
     #[pyo3(get)]
-    pub addr: i64,
+    pub addr: Addr,
     #[pyo3(get, set)]
     pub original_size: Option<i64>,
     /// Always a [`StatementList`].
@@ -65,7 +65,7 @@ impl Block {
     #[pyo3(signature = (addr, original_size=None, statements=None, idx=0))]
     fn new(
         py: Python<'_>,
-        addr: i64,
+        addr: Addr,
         original_size: Option<i64>,
         statements: Option<Bound<'_, PyAny>>,
         idx: i64,
@@ -91,7 +91,7 @@ impl Block {
         Ok(())
     }
     #[setter]
-    fn set_addr(&mut self, value: i64) {
+    fn set_addr(&mut self, value: Addr) {
         self.addr = value;
         self.cached_hash.take();
         *self.defuse.lock().expect("defuse lock") = None;
@@ -166,7 +166,7 @@ impl Block {
     }
 
     #[getter]
-    fn sort_key(&self) -> (i64, i64) {
+    fn sort_key(&self) -> (Addr, i64) {
         (self.addr, self.idx)
     }
 
@@ -299,7 +299,8 @@ impl Block {
             })?;
             stmts.push(st.borrow().stmt.clone());
         }
-        let payload = (self.addr, self.original_size, self.idx, stmts);
+        // The address goes out signed; see `ailment::addr_repr`.
+        let payload = (self.addr as i64, self.original_size, self.idx, stmts);
         let bytes = postcard::to_stdvec(&payload)
             .map_err(|e| PyTypeError::new_err(format!("serialize: {}", e)))?;
         Ok(PyBytes::new(py, &bytes))
@@ -315,6 +316,7 @@ impl Block {
         let (addr, original_size, idx, stmts): (i64, Option<i64>, i64, Vec<AilStatement>) =
             postcard::from_bytes(data)
                 .map_err(|e| PyTypeError::new_err(format!("deserialize: {}", e)))?;
+        let addr = addr as Addr;
         let list = PyList::new(py, stmts)?;
         Py::new(
             py,
@@ -334,7 +336,7 @@ impl Block {
         slf: Bound<'py, Self>,
     ) -> PyResult<(
         Bound<'py, PyType>,
-        (i64, Option<i64>, Bound<'py, PyList>, i64),
+        (Addr, Option<i64>, Bound<'py, PyList>, i64),
     )> {
         let py = slf.py();
         let cls = slf.get_type();

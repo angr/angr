@@ -81,6 +81,7 @@ fn tag_truthy(tags: &Tags, key: &str) -> bool {
         None => false,
         Some(TagExtra::Bool(b)) => *b,
         Some(TagExtra::Int(i)) => *i != 0,
+        Some(TagExtra::UInt(i)) => *i != 0,
         Some(TagExtra::Float(f)) => *f != 0.0,
         Some(TagExtra::Str(s)) => !s.is_empty(),
         Some(TagExtra::IntList(l)) => !l.is_empty(),

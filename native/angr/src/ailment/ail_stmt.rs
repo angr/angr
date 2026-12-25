@@ -23,7 +23,7 @@ use crate::ailment::ail_expr::{AilExpression, CFGTarget, Expression};
 use crate::ailment::block::Block;
 use crate::ailment::enums::StatementKind;
 use crate::ailment::tags::{Tags, TagsView};
-use crate::ailment::{CmpMode, hash_of};
+use crate::ailment::{Addr, CmpMode, hash_of};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -107,12 +107,13 @@ impl<'de> Deserialize<'de> for SwitchCmpNode {
 /// ``(cmp_node, value, target_addr, target_idx, next_addr)``: the original comparison node, the
 /// case label, the address and index of the case node, and the address of the next comparison
 /// node.
-pub type SwitchCase = (
+#[derive(Clone, Debug, Serialize, Deserialize, FromPyObject, IntoPyObject)]
+pub struct SwitchCase(
     Option<SwitchCmpNode>,
     SwitchCaseValue,
-    i64,
+    #[serde(with = "crate::ailment::addr_repr")] Addr,
     Option<i64>,
-    Option<i64>,
+    #[serde(with = "crate::ailment::addr_repr::option")] Option<Addr>,
 );
 
 // ---------------------------------------------------------------------------
