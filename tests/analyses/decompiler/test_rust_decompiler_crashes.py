@@ -43,6 +43,18 @@ class TestRustDecompilerCrashes(unittest.TestCase):
         with self.assertNoLogs("angr.rust.analyses.rust_calling_convention.rust_calling_convention", level="ERROR"):
             _decompile_rust("hexyl", 0x464240, depth=1)
 
+    def test_cleanup_call_alone_in_entry_block(self):
+        # the entry block of this landing pad is a lone core::ptr::drop_in_place call; CleanupCodeRemover used to
+        # remove the block, and the decompiler then failed looking the entry block up by its address
+        text = _decompile_rust(os.path.join(os.pardir, "rust_hello_world"), 0x409914, depth=0)
+        assert "drop_in_place" not in text
+        assert "_Unwind_Resume(" in text
+
+    def test_security_check_alone_in_entry_block(self):
+        # the whole function is one panic_bounds_check call, which SecurityCheckRemover used to remove with the block
+        text = _decompile_rust(os.path.join(os.pardir, "rust_hello_world"), 0x408209, depth=0)
+        assert "core::panicking::panic_bounds_check(" in text
+
 
 if __name__ == "__main__":
     unittest.main()
