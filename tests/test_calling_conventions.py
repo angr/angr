@@ -45,6 +45,7 @@ from angr.calling_conventions import (
 )
 from angr.engines.pcode.cc import SimCCPARISC
 from angr.errors import AngrTypeError
+from angr.go.sim_type import GoSimTypeInterface, GoSimTypeSlice, GoSimTypeString
 from angr.procedures import SIM_LIBRARIES
 from angr.sim_type import (
     SimCppClass,
@@ -703,6 +704,504 @@ class TestCallingConvention(TestCase):
                 with self.assertRaises(AngrTypeError):
                     cc.return_val(unrepresentable)
                 assert cc.return_in_implicit_outparam(unrepresentable) is False
+
+    @staticmethod
+    def _ppc64_arg_locs(arch, args):
+        cc = calling_conventions.SimCCPowerPC64(arch)
+        proto = SimTypeFunction(list(args), SimTypeInt()).with_arch(arch)
+        return [loc.get_footprint() for loc in cc.arg_locs(proto)]
+
+    def test_ppc64_lays_a_wide_argument_out_in_the_parameter_save_area(self):
+        # Both PowerPC64 ELF ABIs map every argument by value into one parameter save area whose
+        # first eight doublewords are r3-r10. SimCCPowerPC64 named the registers and nothing else,
+        # so an argument wider than one of them reached the base convention, was offered a register
+        # rather than a stack slot, and was refused; every caller of arg_locs loses the whole
+        # function when that happens. The placements below are doubleword-sized either way, so they
+        # are the same on both endiannesses.
+        pair = SimStruct({"x": SimTypeLongLong(), "y": SimTypeLongLong()}, name="Pair")
+        big = SimStruct({"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()}, name="Big")
+        integer = SimTypeInt()
+
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+
+            def locs(*args, _arch=arch):
+                return self._ppc64_arg_locs(_arch, args)
+
+            # A 128-bit scalar takes two doublewords, and they are consecutive: nothing here is
+            # aligned to an even-numbered one, which is what "two consecutive GPRs, two consecutive
+            # doublewords, or a GPR and a doubleword" says and what gcc does for TImode.
+            assert locs(types.SimTypeInt128())[0] == {SimRegArg("r3", 8), SimRegArg("r4", 8)}
+            assert locs(integer, types.SimTypeInt128())[1] == {SimRegArg("r4", 8), SimRegArg("r5", 8)}
+
+            # An aggregate is passed by value in as many doublewords as it needs. Nothing is passed
+            # by reference on these ABIs, which is where they differ from AAPCS64.
+            assert locs(pair)[0] == {SimRegArg("r3", 8), SimRegArg("r4", 8)}
+            assert locs(big)[0] == {SimRegArg("r3", 8), SimRegArg("r4", 8), SimRegArg("r5", 8)}
+
+            # Go's string, interface and slice headers are aggregates too, and a Go function on
+            # this architecture is given this convention.
+            assert locs(GoSimTypeString())[0] == {SimRegArg("r3", 8), SimRegArg("r4", 8)}
+            assert locs(GoSimTypeInterface())[0] == {SimRegArg("r3", 8), SimRegArg("r4", 8)}
+            assert locs(GoSimTypeSlice(SimTypeChar()))[0] == {
+                SimRegArg("r3", 8),
+                SimRegArg("r4", 8),
+                SimRegArg("r5", 8),
+            }
+
+            # The save area is one array, so an argument may take the last register and carry on
+            # into memory rather than being pushed wholesale onto the stack -- "a GPR and a
+            # doubleword" for the scalar, and the same for an aggregate.
+            assert locs(*[integer] * 7, pair)[7] == {SimRegArg("r10", 8), SimStackArg(0x70, 8)}
+            assert locs(*[integer] * 7, types.SimTypeInt128())[7] == {SimRegArg("r10", 8), SimStackArg(0x70, 8)}
+
+            # Once the registers are gone the save area continues in memory.
+            assert locs(*[integer] * 8, pair)[8] == {SimStackArg(0x70, 8), SimStackArg(0x78, 8)}
+
+            # Only a parameter of non-zero size is allocated a doubleword, so an empty aggregate
+            # leaves the next argument where it would have been.
+            empty = SimStruct({}, name="Empty")
+            assert locs(empty, integer) == [set(), locs(integer)[0]]
+
+    def test_ppc64_wide_arguments_reach_a_real_callsite(self):
+        # The placements have to survive setup_callsite and get_args as well as arg_locs, so this
+        # runs on one fixture of each endianness: aggregates land the same way on both, the halves
+        # of a value wider than a doubleword do not.
+        pair = SimStruct({"x": SimTypeLongLong(), "y": SimTypeLongLong()}, name="Pair")
+        big = SimStruct({"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()}, name="Big")
+        tiny = SimStruct({"c": SimTypeChar()}, name="Tiny")
+        one = SimStruct({"a": SimTypeInt()}, name="One")
+        quad = SimStruct({"q": types.SimTypeInt128(), "y": SimTypeLongLong()}, name="Quad")
+        integer = SimTypeInt()
+
+        for port in ("ppc64el", "ppc64"):
+            proj = Project(os.path.join(test_location, port, "fauxware"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCPowerPC64(proj.arch)
+            entry = proj.loader.find_symbol("main")
+            assert entry is not None
+            addr = entry.rebased_addr
+
+            def call(args, values, _proj=proj, _cc=cc, _addr=addr):
+                proto = SimTypeFunction(list(args), integer).with_arch(_proj.arch)
+                state = _proj.factory.call_state(_addr, *values, cc=_cc, prototype=proto)
+                return state, _cc.get_args(state, proto)
+
+            def reg(state, name):
+                return state.solver.eval(state.regs.get(name))
+
+            # Two aggregates by value, in five consecutive registers between the two integers.
+            state, back = call([integer, pair, big, integer], [7, {"x": 11, "y": 22}, {"a": 33, "b": 44, "c": 55}, 9])
+            registers = ["r3", "r4", "r5", "r6", "r7", "r8", "r9"]
+            assert [reg(state, name) for name in registers] == [7, 11, 22, 33, 44, 55, 9]
+            assert state.solver.eval(back[2]["c"]) == 55
+
+            # A 128-bit scalar takes the next two consecutive registers, and which half goes in
+            # the lower-numbered one depends on the byte order: big-endian puts the most
+            # significant doubleword there, little-endian the least.
+            state, back = call([integer, types.SimTypeInt128()], [5, (7 << 64) | 9])
+            assert reg(state, "r3") == 5
+            assert [reg(state, "r4"), reg(state, "r5")] == ([7, 9] if big_endian else [9, 7])
+            assert state.solver.eval(back[1]) == (7 << 64) | 9
+
+            # A member wider than a doubleword is ordered the same way inside an aggregate. This one
+            # needs 16-byte alignment, so it starts on an even doubleword and r4 is skipped.
+            state, back = call([integer, quad], [5, {"q": (0xAAAA << 64) | 0xBBBB, "y": 0xCCCC}])
+            halves = [0xAAAA, 0xBBBB] if big_endian else [0xBBBB, 0xAAAA]
+            assert [reg(state, name) for name in ("r3", "r5", "r6", "r7")] == [5, *halves, 0xCCCC]
+            assert state.solver.eval(back[1]["q"]) == (0xAAAA << 64) | 0xBBBB
+
+            # An aggregate smaller than a doubleword is "in the least-significant bits of the
+            # doubleword", in a register and in memory alike, and a struct value still reaches it.
+            state, back = call([integer] * 7 + [tiny], [*range(1, 8), {"c": 0x5A}])
+            assert state.solver.eval(state.regs.r10[7:0]) == 0x5A
+            assert state.solver.eval(back[7]["c"]) == 0x5A
+
+            state, back = call([integer] * 8 + [one], [*range(1, 9), {"a": 0x11223344}])
+            slot = state.memory.load(state.regs.sp + 0x70, 8, endness=proj.arch.memory_endness)
+            assert state.solver.eval(slot[31:0]) == 0x11223344
+            assert state.solver.eval(back[8]["a"]) == 0x11223344
+
+            # In memory an aggregate is aligned the same way, so after nine integers this one skips
+            # the doubleword at 0x78, and its __int128 is in memory order: most significant half
+            # first on big-endian. The integer after it follows its 32 bytes.
+            value = {"q": (0xAAAA << 64) | 0xBBBB, "y": 0xCCCC}
+            state, back = call([integer] * 9 + [quad, integer], [*range(1, 10), value, 0x77])
+
+            def slot_at(offset, _state=state, _proj=proj):
+                load = _state.memory.load(_state.regs.sp + offset, 8, endness=_proj.arch.memory_endness)
+                return _state.solver.eval(load)
+
+            assert [slot_at(offset) for offset in (0x80, 0x88, 0x90)] == [*halves, 0xCCCC]
+            assert slot_at(0xA0) & 0xFFFFFFFF == 0x77
+            assert [state.solver.eval(back[9][name]) for name in ("q", "y")] == [value["q"], value["y"]]
+            assert state.solver.eval(back[10]) == 0x77
+
+    def test_ppc64_puts_a_sub_word_argument_at_the_right_end_of_the_doubleword(self):
+        # "Pad an aggregate or union smaller than one doubleword in size, but having a non-zero
+        # size, so that it is in the least-significant bits of the doubleword" -- ELFv2 2.2.3.3;
+        # ELFv1 3.2.3 says it "is padded so that it appears in the least significant bits of the
+        # doubleword". On big-endian that is reg_offset 4 for four bytes, not 0. An opaque C++ class
+        # has no members to lay out and is passed as an integer, which lands in the same place.
+        for endness, offset in ((archinfo.Endness.BE, 4), (archinfo.Endness.LE, 0)):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+            opaque = SimCppClass(unique_name="Opaque", name="Opaque", members={}, size=32)
+            assert self._ppc64_arg_locs(arch, [opaque])[0] == {SimRegArg("r3", 4, offset)}
+
+            one = SimStruct({"a": SimTypeInt()}, name="One")
+            assert self._ppc64_arg_locs(arch, [one])[0] == {SimRegArg("r3", 4, offset)}
+
+            # A doubleword or wider aggregate is padded at its tail instead, so it starts at 0.
+            pair = SimStruct({"x": SimTypeLongLong(), "y": SimTypeLongLong()}, name="Pair")
+            assert self._ppc64_arg_locs(arch, [pair])[0] == {SimRegArg("r3", 8, 0), SimRegArg("r4", 8, 0)}
+
+    def test_ppc64_aligns_an_aggregate_by_its_own_alignment(self):
+        # "Aggregrates and unions are aligned according to their alignment requirements. This may
+        # result in doublewords being skipped for alignment" -- ELFv1 3.2.3; ELFv2 2.2.3.3 says
+        # "Other aggregates are normally aligned in accordance with the aggregate's defined
+        # alignment". A 128-bit integer on its own gets "two consecutive GPRs, two consecutive
+        # doublewords, or a GPR and a doubleword" (ELFv2) and is not aligned.
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+            quad = SimStruct({"q": types.SimTypeInt128(), "y": SimTypeLongLong()}, name="Quad")
+            assert quad.with_arch(arch).alignment == 16, quad.with_arch(arch).alignment
+
+            # r4 is skipped: the aggregate has to start on an even doubleword.
+            locs = self._ppc64_arg_locs(arch, [SimTypeInt(), quad])
+            assert locs[1] == {SimRegArg("r5", 8, 0), SimRegArg("r6", 8, 0), SimRegArg("r7", 8, 0)}
+            # ... and it does not move when it already is on one.
+            assert self._ppc64_arg_locs(arch, [quad])[0] == {
+                SimRegArg("r3", 8, 0),
+                SimRegArg("r4", 8, 0),
+                SimRegArg("r5", 8, 0),
+            }
+            # A scalar __int128 stays consecutive from r4.
+            halves = self._ppc64_arg_locs(arch, [SimTypeInt(), types.SimTypeInt128()])[1]
+            assert halves == {SimRegArg("r4", 8, 0), SimRegArg("r5", 8, 0)}, halves
+
+            # The rule is the same once the registers are used up. After nine doublewords the tenth
+            # is odd and is skipped, and the next argument comes after all 32 bytes of the aggregate;
+            # after eight nothing is skipped. clang 22 places both calls this way on powerpc64. On
+            # powerpc64le it puts every slot 0x10 lower, because the ELFv2 save area starts at sp+32 and
+            # STACKARG_SP_BUFF is ELFv1's 0x70 for both; the slots relative to each other are the same.
+            longs = [SimTypeLongLong()] * 9
+            locs = self._ppc64_arg_locs(arch, [*longs, quad, SimTypeLongLong()])
+            assert locs[8] == {SimStackArg(0x70, 8)}
+            assert locs[9] == {SimStackArg(0x80, 8), SimStackArg(0x88, 8), SimStackArg(0x90, 8)}, locs[9]
+            assert locs[10] == {SimStackArg(0xA0, 8)}, locs[10]
+            locs = self._ppc64_arg_locs(arch, [*longs[:8], quad, SimTypeLongLong()])
+            assert locs[8] == {SimStackArg(0x70, 8), SimStackArg(0x78, 8), SimStackArg(0x80, 8)}, locs[8]
+            assert locs[9] == {SimStackArg(0x90, 8)}, locs[9]
+
+    def test_ppc64_counts_an_aggregates_tail_padding(self):
+        # "The size of any object, including aggregates and unions, is always a multiple of the
+        # alignment of the object" -- ELFv1 3.1.6 -- and an argument takes as many doublewords as it
+        # uses in memory. SimUnion leaves the tail padding out of its size, and SimStruct did too
+        # before it padded its own, so it has to be counted or every later argument lands a doubleword
+        # early. A packed struct has no tail padding and is aligned to a byte. Every placement below
+        # is what clang 22 emits for the same C on powerpc64 and powerpc64le.
+        quad = SimStruct({"q": types.SimTypeInt128(), "y": SimTypeLongLong()}, name="Quad")  # sizeof 32
+        five = SimUnion({"a": SimTypeInt(), "c": SimTypeArray(SimTypeChar(), 5)}, name="Five")  # sizeof 8
+        packed = SimStruct({"a": SimTypeInt(), "b": SimTypeChar()}, name="Packed", pack=True)  # sizeof 5
+        packed_quad = SimStruct({"c": SimTypeChar(), "q": types.SimTypeInt128()}, name="PackedQuad", pack=True)
+        integer = SimTypeInt()
+
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+
+            def registers(*args, _arch=arch):
+                placed = self._ppc64_arg_locs(_arch, args)
+                assert all(isinstance(loc, SimRegArg) for locs in placed for loc in locs), placed
+                return [{loc.reg_name for loc in locs if isinstance(loc, SimRegArg)} for locs in placed]
+
+            # Quad is 32 bytes in C: four doublewords, after the skipped r4.
+            assert registers(integer, quad, integer)[2] == {"r9"}
+            assert registers(quad, integer)[1] == {"r7"}
+
+            # union {int; char[5]} is 8 bytes, a whole doubleword, so it starts at its first byte on
+            # either byte order rather than in the least significant five.
+            assert self._ppc64_arg_locs(arch, [five])[0] == {SimRegArg("r3", 1, i) for i in range(5)}
+
+            # A packed struct of 5 bytes is shorter than a doubleword and sits at its least
+            # significant end, and one holding an __int128 starts on the next doubleword, odd or not.
+            proto = SimTypeFunction([packed], integer).with_arch(arch)
+            placed = calling_conventions.SimCCPowerPC64(arch).arg_locs(proto)[0]
+            assert isinstance(placed, SimStructArg), placed
+            members = placed.locs
+            a, b = (3, 7) if endness == archinfo.Endness.BE else (0, 4)
+            assert members == {"a": SimRegArg("r3", 4, a), "b": SimRegArg("r3", 1, b)}, members
+            assert registers(integer, packed_quad, integer)[1:] == [{"r4", "r5", "r6"}, {"r7"}]
+
+    def test_ppc64_pads_a_short_aggregate_at_a_real_callsite(self):
+        # The same through call_state and get_args. On big-endian, struct {int; char} fills the
+        # doubleword from its most significant byte and struct {short; char} fills the low word,
+        # each with its tail padding below it.
+        int_char = SimStruct({"a": SimTypeInt(), "b": SimTypeChar()}, name="IntChar")  # sizeof 8
+        short_char = SimStruct({"a": types.SimTypeShort(), "b": SimTypeChar()}, name="ShortChar")  # sizeof 4
+        quad = SimStruct({"q": types.SimTypeInt128(), "y": SimTypeLongLong()}, name="Quad")
+        integer = SimTypeInt()
+
+        for port in ("ppc64el", "ppc64"):
+            proj = Project(os.path.join(test_location, port, "fauxware"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCPowerPC64(proj.arch)
+            entry = proj.loader.find_symbol("main")
+            assert entry is not None
+            addr = entry.rebased_addr
+
+            def call(args, values, _proj=proj, _cc=cc, _addr=addr):
+                proto = SimTypeFunction(list(args), integer).with_arch(_proj.arch)
+                state = _proj.factory.call_state(_addr, *values, cc=_cc, prototype=proto)
+                return state, _cc.get_args(state, proto)
+
+            state, back = call([int_char], [{"a": 0x11223344, "b": 0x55}])
+            r3 = state.regs.r3
+            assert state.solver.eval(r3[63:24] if big_endian else r3[39:0]) == (
+                0x1122334455 if big_endian else 0x5511223344
+            )
+            assert [state.solver.eval(back[0][name]) for name in ("a", "b")] == [0x11223344, 0x55]
+
+            state, back = call([short_char], [{"a": 0x1122, "b": 0x33}])
+            r3 = state.regs.r3
+            assert state.solver.eval(r3[31:8] if big_endian else r3[23:0]) == (0x112233 if big_endian else 0x331122)
+            assert [state.solver.eval(back[0][name]) for name in ("a", "b")] == [0x1122, 0x33]
+
+            state, back = call([integer, quad, integer], [1, {"q": (0xAAAA << 64) | 0xBBBB, "y": 0xCCCC}, 0x77])
+            assert state.solver.eval(state.regs.r9) == 0x77
+            assert state.solver.eval(back[2]) == 0x77
+
+    def test_ppc64_leaves_floating_point_arguments_where_they_were(self):
+        # Floating-point arguments are placed by the base convention exactly as before: this
+        # change does not touch how f1-f13 are modelled.
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+            args = [SimTypeDouble(), SimTypeInt(), types.SimTypeFloat()]
+            cc = calling_conventions.SimCCPowerPC64(arch)
+            proto = SimTypeFunction(args, SimTypeInt()).with_arch(arch)
+            base = SimCC.next_arg
+            session = cc.arg_session(proto.returnty)
+            expected = [base(cc, session, ty) for ty in proto.args]
+            assert cc.arg_locs(proto) == expected
+
+    def test_ppc64_leaves_a_string_to_the_base_convention(self):
+        # A by-value string's size is a placeholder, not a layout, so it is not spread over the
+        # parameter save area: the base convention decides what happens to it, whatever that is.
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+            cc = calling_conventions.SimCCPowerPC64(arch)
+            for ty in (types.SimTypeString(), types.SimTypeWString()):
+                proto = SimTypeFunction([SimTypeInt(), ty], SimTypeInt()).with_arch(arch)
+                session = cc.arg_session(proto.returnty)
+                try:
+                    expected = [SimCC.next_arg(cc, session, t) for t in proto.args]
+                except (TypeError, ValueError) as e:
+                    expected = type(e)
+                try:
+                    placed = cc.arg_locs(proto)
+                except (TypeError, ValueError) as e:
+                    placed = type(e)
+                assert placed == expected, (ty, placed, expected)
+
+    def test_mips_o32_big_endian_puts_the_high_word_first(self):
+        # A value wider than a word is laid out over its words in address order, and SimComboArg takes
+        # locations least-significant first. On big-endian the high word is at the lower address and so in
+        # the lower-numbered register: clang 21 passes f(0x7777777788888888LL) as $4 = 0x77777777,
+        # $5 = 0x88888888 on mips-linux-gnu, and a struct holding that long long the same way.
+        wide = SimTypeLongLong()
+        boxed = SimStruct({"x": SimTypeLongLong()}, name="L")
+        value = 0x7777777788888888
+
+        for port in ("mips", "mipsel"):
+            proj = Project(os.path.join(test_location, port, "fauxware"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCO32(proj.arch)
+            entry = proj.loader.find_symbol("main")
+            assert entry is not None
+
+            def call(arg, val, _proj=proj, _cc=cc, _addr=entry.rebased_addr):
+                proto = SimTypeFunction([arg], SimTypeInt()).with_arch(_proj.arch)
+                state = _proj.factory.call_state(_addr, val, cc=_cc, prototype=proto)
+                return state, _cc.get_args(state, proto)[0]
+
+            def word(state, name, _arch=proj.arch):
+                return state.solver.eval(
+                    state.registers.load(_arch.registers[name][0], 4, endness=_arch.register_endness)
+                )
+
+            words = [0x77777777, 0x88888888] if big_endian else [0x88888888, 0x77777777]
+            state, back = call(wide, value)
+            assert [word(state, "a0"), word(state, "a1")] == words
+            assert state.solver.eval(back) == value
+
+            state, back = call(boxed, {"x": value})
+            assert [word(state, "a0"), word(state, "a1")] == words
+            assert state.solver.eval(back["x"]) == value
+
+            # A double in $f12/$f13 is a register pair, not memory: its even register holds the low word on
+            # either byte order (VEX lifts mthc1 $f12 as a write to f13), so it is placed as it was.
+            state, back = call(SimTypeDouble(), 1.0)
+            assert [word(state, "f13"), word(state, "f12")] == [0x3FF00000, 0]
+            assert state.solver.eval(back) == 1.0
+
+    def test_big_endian_arm_puts_the_high_word_in_the_lower_register(self):
+        # clang 21 on armeb-linux-gnueabi passes f(0x7777777788888888LL) as r0 = 0x77777777 and
+        # r1 = 0x88888888, and f(1.0) as r0 = 0x3ff00000 and r1 = 0: a double in core registers is ordered
+        # like a long long, and so is a struct holding either. SimComboArg takes the low word first.
+        # angr/binaries has no big-endian ARM object, so this checks the placement alone.
+        cases = {
+            "long long": SimTypeLongLong(),
+            "double": SimTypeDouble(),
+            "struct": SimStruct({"x": SimTypeLongLong()}, name="L"),
+        }
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.ArchARM(endness)
+            cc = SimCCARM(arch)
+            low_first = [SimRegArg("r0", 4), SimRegArg("r1", 4)]
+            expected = low_first[::-1] if endness == archinfo.Endness.BE else low_first
+            for name, ty in cases.items():
+                loc = cc.arg_locs(SimTypeFunction([ty], SimTypeInt()).with_arch(arch))[0]
+                if isinstance(loc, SimStructArg):
+                    loc = loc.locs["x"]
+                assert isinstance(loc, SimComboArg), name
+                assert loc.locations == expected, (endness, name, loc.locations)
+
+    def test_s390x_passes_a_wide_value_by_reference_in_memory_order(self):
+        # zSeries passes an __int128 by reference, and the copy the pointer names is ordinary big-endian
+        # memory: clang 21 stores the high doubleword at offset 0 and the low one at 8 (s390x-linux-gnu).
+        proj = Project(os.path.join(test_location, "s390x", "fauxware"), auto_load_libs=False)
+        cc = SimCCS390X(proj.arch)
+        entry = proj.loader.find_symbol("main")
+        assert entry is not None
+        proto = SimTypeFunction([types.SimTypeInt128()], SimTypeInt()).with_arch(proj.arch)
+        state = proj.factory.call_state(
+            entry.rebased_addr, (0x1111111122222222 << 64) | 0x3333333344444444, cc=cc, prototype=proto
+        )
+        copy = [state.memory.load(state.regs.r2 + offset, 8, endness=archinfo.Endness.BE) for offset in (0, 8)]
+        assert [state.solver.eval(half) for half in copy] == [0x1111111122222222, 0x3333333344444444]
+
+        # A class whose declared size is smaller than its members cannot be laid out member by member, and
+        # its unrefined words are kept in the same order.
+        short = SimCppClass(
+            unique_name="K",
+            name="K",
+            members={"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()},
+            size=128,
+        )
+        loc = cc.arg_locs(SimTypeFunction([short], SimTypeInt()).with_arch(proj.arch))[0]
+        assert isinstance(loc, SimReferenceArgument)
+        assert isinstance(loc.main_loc, SimComboArg)
+        assert loc.main_loc.locations == [SimStackArg(8, 8), SimStackArg(0, 8)]
+
+    def test_mips_o32_big_endian_returns_the_high_word_in_v0(self):
+        # A long long comes back in v0/v1 with its words in address order, as it goes in through a0/a1: clang 21
+        # returns 0x1111111122222222LL as $2 = 0x11111111 and $3 = 0x22222222 on mips-linux-gnu. llabs and
+        # __divdi3 in each libc take long longs and return one, so the result is right only when the
+        # arguments and the return value are both read in the right order.
+        cases = [
+            ("llabs", (-5,), 5),
+            ("llabs", (-0x123456789,), 0x123456789),
+            ("__divdi3", (100, -7), -14),
+            ("__divdi3", (-0x100000000, 3), -0x55555555),
+        ]
+        for port in ("mips", "mipsel"):
+            proj = Project(os.path.join(test_location, port, "libc.so.6"), auto_load_libs=False)
+            big_endian = proj.arch.memory_endness == archinfo.Endness.BE
+            cc = calling_conventions.SimCCO32(proj.arch)
+            for name, args, expected in cases:
+                symbol = proj.loader.find_symbol(name)
+                assert symbol is not None
+                proto = SimTypeFunction([SimTypeLongLong()] * len(args), SimTypeLongLong()).with_arch(proj.arch)
+                func = proj.factory.callable(symbol.rebased_addr, prototype=proto, cc=cc, concrete_only=True)
+                result = func(*args)
+                assert isinstance(result, claripy.ast.BV)
+                assert func.result_state is not None
+                assert func.result_state.solver.eval(result) == expected & 0xFFFF_FFFF_FFFF_FFFF, (port, name, args)
+
+            state = proj.factory.blank_state()
+            cc.set_return_val(state, 0x1111111122222222, SimTypeLongLong().with_arch(proj.arch))
+            words = [
+                state.solver.eval(state.registers.load(name, 4, endness=proj.arch.register_endness))
+                for name in ("v0", "v1")
+            ]
+            assert words == ([0x11111111, 0x22222222] if big_endian else [0x22222222, 0x11111111])
+
+    def test_big_endian_arm_and_powerpc_return_the_high_word_in_the_lower_register(self):
+        # clang 21 returns 0x1111111122222222LL as r0 = 0x11111111 and r1 = 0x22222222 on armeb-linux-gnueabi,
+        # and as r3 = 0x11111111 and r4 = 0x22222222 on powerpc-linux-gnu. SimComboArg takes the low word first.
+        # angr/binaries has no big-endian ARM object; tests/ppc/fauxware is big-endian PowerPC.
+        for cc_cls, arch_cls, regs in (
+            (SimCCARM, archinfo.ArchARM, ("r0", "r1")),
+            (calling_conventions.SimCCPowerPC, archinfo.ArchPPC32, ("r3", "r4")),
+        ):
+            for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+                arch = arch_cls(endness)
+                low_first = [SimRegArg(regs[0], 4), SimRegArg(regs[1], 4)]
+                expected = low_first[::-1] if endness == archinfo.Endness.BE else low_first
+                loc = cc_cls(arch).return_val(SimTypeLongLong().with_arch(arch))
+                assert isinstance(loc, SimComboArg)
+                assert loc.locations == expected, (cc_cls, endness, loc.locations)
+
+        proj = Project(os.path.join(test_location, "ppc", "fauxware"), auto_load_libs=False)
+        assert proj.arch.memory_endness == archinfo.Endness.BE
+        cc = calling_conventions.SimCCPowerPC(proj.arch)
+        ty = SimTypeLongLong().with_arch(proj.arch)
+        state = proj.factory.blank_state()
+        cc.set_return_val(state, 0x1111111122222222, ty)
+        assert [state.solver.eval(state.regs.r3), state.solver.eval(state.regs.r4)] == [0x11111111, 0x22222222]
+        ret = cc.return_val(ty)
+        assert ret is not None
+        assert state.solver.eval(ret.get_value(state)) == 0x1111111122222222
+
+    def test_an_aggregate_with_no_layout_is_refused_with_a_type_error(self):
+        # SimStruct.offsets has no entry for a member with no size, and an array with no length or of
+        # elements with no size has no layout. refine_locs_with_struct_type refuses both with an
+        # AngrTypeError, a TypeError like the base convention's refusal of an aggregate, where it used to
+        # raise KeyError or fail an assert, for PowerPC64 and for every other convention that lays
+        # aggregates out with it.
+        long_ = SimTypeLongLong()
+        unsized = SimStruct({"a": SimTypeBottom(), "y": long_}, name="Unsized")
+        cannot = [
+            unsized,
+            SimStruct({"a": SimTypeRef("undefined_t", SimStruct), "y": long_}, name="Undefined"),
+            SimStruct({"n": long_, "data": SimTypeArray(SimTypeChar())}, name="Flexible"),
+            SimStruct({"n": long_, "data": SimTypeArray(unsized, 2)}, name="OfUnsized"),
+            SimStruct({"inner": unsized, "y": long_}, name="Nested"),
+            SimUnion({"s": unsized, "y": long_}, name="Either"),
+        ]
+        conventions = [
+            (archinfo.arch_from_id("ppc64", endness=endness), calling_conventions.SimCCPowerPC64)
+            for endness in (archinfo.Endness.BE, archinfo.Endness.LE)
+        ] + [(archinfo.arch_from_id("x86"), SimCCCdecl)]
+        for arch, cc_class in conventions:
+            cc = cc_class(arch)
+            for ty in cannot:
+                proto = SimTypeFunction([SimTypeInt(), ty], SimTypeInt()).with_arch(arch)
+                with self.assertRaisesRegex(AngrTypeError, "I don't know how to lay out"):
+                    cc.arg_locs(proto)
+
+        # The check is made member by member, where the missing offset used to be read, so a class declared
+        # smaller than the members before such a member still gets the locations its own size reserves.
+        bot = SimTypeBottom()
+        short = SimCppClass(unique_name="Short", name="Short", members={"a": long_, "b": bot}, size=32)
+        wide = SimCppClass(unique_name="Wide", name="Wide", members={"a": long_, "c": long_, "b": bot}, size=64)
+        x86 = archinfo.arch_from_id("x86")
+        locs = SimCCCdecl(x86).arg_locs(SimTypeFunction([short, wide], SimTypeInt()).with_arch(x86))
+        assert [set(loc.get_footprint()) for loc in locs] == [
+            {SimStackArg(4, 4)},
+            {SimStackArg(8, 4), SimStackArg(0xC, 4)},
+        ]
+
+        for endness in (archinfo.Endness.BE, archinfo.Endness.LE):
+            arch = archinfo.arch_from_id("ppc64", endness=endness)
+            # A union is laid out as its first member of the union's own size, so a member that could
+            # not be laid out beside that one does not stop it being placed, and an array of no
+            # elements has nothing to lay out whatever its elements are.
+            for other in (SimTypeBottom(), SimTypeArray(SimTypeChar()), SimStruct({"a": SimTypeBottom()}, name="Bot")):
+                some = SimUnion({"a": other, "y": long_}, name="Some")
+                assert self._ppc64_arg_locs(arch, [some, long_]) == [{SimRegArg("r3", 8)}, {SimRegArg("r4", 8)}], other
+            empty = SimStruct({"n": long_, "z": SimTypeArray(unsized, 0)}, name="NoneOfThem")
+            assert self._ppc64_arg_locs(arch, [empty, long_]) == [{SimRegArg("r3", 8)}, {SimRegArg("r4", 8)}]
+            assert self._ppc64_arg_locs(arch, [wide, long_]) == [{SimRegArg("r3", 8)}, {SimRegArg("r4", 8)}]
 
     def test_microsoft_fastcall_aggregate_return(self):
         # Regression test: __fastcall changes how arguments are passed, not how values are returned.
