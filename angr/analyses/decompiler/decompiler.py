@@ -32,7 +32,12 @@ from .ailgraph_walker import AILGraphWalker
 from .clinic import Clinic, ClinicStage
 from .condition_processor import ConditionProcessor
 from .decompilation_cache import DecompilationCache
-from .decompilation_options import DEFAULT_MAX_FUNCTION_BLOCKS, PARAM_TO_OPTION, DecompilationOption
+from .decompilation_options import (
+    DEFAULT_MAX_AIL_STATEMENTS,
+    DEFAULT_MAX_FUNCTION_BLOCKS,
+    PARAM_TO_OPTION,
+    DecompilationOption,
+)
 from .edits import (
     DecompilationEditError,
     list_variable_names,
@@ -459,12 +464,59 @@ class Decompiler(Analysis):
             self.kb.decompilations[(self.func.addr, self._flavor)] = cache
         self._finish_progress()
 
+    def _recover_movfuscator_entry(self) -> bool:
+        """Try the entry interpreter before Clinic splits the MOV stream into native functions."""
+        options = self.options_to_params(self.options_by_class["codegen"])
+        options.update(
+            expr_comments=self._expr_comments,
+            stmt_comments=self._stmt_comments,
+            binop_depth_cutoff=self.expr_collapse_depth,
+        )
+        recovered = self.project.analyses.MovfuscatorDecompiler(codegen_options=options)
+        if recovered.codegen is None or recovered.ail_graph is None:
+            return False
+        limit = self.options_to_params(self.options_by_class["clinic"]).get(
+            "max_ail_statements", DEFAULT_MAX_AIL_STATEMENTS
+        )
+        if limit and (total := sum(len(block.statements) for block in recovered.ail_graph)) > limit:
+            raise AngrDecompilationComplexityError(
+                "max_ail_statements", limit, total, self.func.addr, unit="AIL statements"
+            )
+        self.ail_graph = recovered.ail_graph
+        self.seq_node = recovered.seq_node
+        self.codegen = recovered.codegen
+        self._variable_map = recovered.variable_map
+        self.notes = self.codegen.notes
+        self.cache = DecompilationCache(self.func.addr)
+        self.cache.cfg = self._cfg
+        if self._cache_parameters is not None:
+            self.cache.parameters = self._cache_parameters
+        self.cache.variable_map = self._variable_map
+        self.cache.notes = self.notes
+        self._finish_codegen()
+        return True
+
     @timethis
     def _decompile(self):
         if self.func.is_simprocedure:
             return
 
         self._check_block_limit()
+
+        if (
+            self._flavor == Flavors.DEFAULT_FLAVOR
+            and self.project.arch.name == "X86"
+            and self.func.addr == self.project.entry
+            and self._end_stage >= DecompilationStage.CODEGEN
+            and self._clinic_graph is None
+            and self._clinic_start_stage is None
+            and self._clinic_end_stage is None
+            and not self._clinic_skip_stages
+            and not self._save_unoptimized_graph
+            and self.options_to_params(self.options_by_class["decompiler"]).get("demovfuscate", True)
+            and self._recover_movfuscator_entry()
+        ):
+            return
 
         cache = None
 
@@ -785,6 +837,11 @@ class Decompiler(Analysis):
         self.codegen = codegen
         # save a copy of the AIL graph that is optimized but not modified by region identification
         self.ail_graph = clinic.cc_graph
+        self._finish_codegen()
+
+    def _finish_codegen(self):
+        assert self.cache is not None
+        codegen = self.codegen
         self.cache.codegen = codegen
         if codegen is not None:
             # copy the cache's version and timestamp onto the codegen
@@ -804,8 +861,9 @@ class Decompiler(Analysis):
 
         self._update_progress(95.0, text="Finishing up")
         # We do not cache the progress callback, which references this Decompiler, or the per-run optimization scratch
-        self.clinic._progress_callback = None
-        self.clinic.optimization_scratch = {}
+        if self.clinic is not None:
+            self.clinic._progress_callback = None
+            self.clinic.optimization_scratch = {}
         if self.update_cache:
             self.kb.decompilations[(self.func.addr, self._flavor)] = self.cache
         self._finish_progress()
