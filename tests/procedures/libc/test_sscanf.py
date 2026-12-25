@@ -30,6 +30,26 @@ class TestSscanf(unittest.TestCase):
         assert val == 0xDEADBEEF
         assert len(state.solver.constraints) == 0 or state.satisfiable()
 
+    def test_sscanf_unsigned_high_bit(self):
+        # unsigned conversions must not saturate at INT_MAX
+        p = angr.load_shellcode(b"\x90", arch="x86")
+        for spec, text, value in [
+            (b"%x", b"deadbeef", 0xDEADBEEF),
+            (b"%u", b"3000000000", 3000000000),
+            (b"%o", b"37777777777", 0xFFFFFFFF),
+            (b"%p", b"0xffffffff", 0xFFFFFFFF),
+            (b"%d", b"-2147483648", 0x80000000),
+        ]:
+            state = p.factory.blank_state()
+            src, fmt, out = 0x100000, 0x200000, 0x300000
+            state.memory.store(src, text + b"\x00")
+            state.memory.store(fmt, spec + b"\x00")
+
+            sscanf = angr.SIM_PROCEDURES["libc"]["sscanf"]()
+            end = sscanf.execute(state, arguments=[src, fmt, out]).state
+
+            assert end.solver.eval_one(end.memory.load(out, 4, endness=p.arch.memory_endness)) == value, spec
+
     def test_sscanf_o_spec(self):
         # Regression for the scanf interpret() path: %o reads an octal integer and
         # must parse like the scanf-inject path (base 8) instead of raising

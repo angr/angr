@@ -371,7 +371,11 @@ class FormatString:
                             )
                         else:
                             status, i, num_bytes = self.parser._sim_atoi_inner(  # pylint:disable=protected-access
-                                position, region, base=base, read_length=fmt_spec.length_spec
+                                position,
+                                region,
+                                base=base,
+                                read_length=fmt_spec.length_spec,
+                                signed=fmt_spec.spec_type == b"d",
                             )
                         # increase failed count if we were unable to parse it
                         failed = claripy.If(status, failed, failed + 1)
@@ -675,14 +679,14 @@ class FormatParser(SimProcedure):
         components = self.extract_components(fmt)
         return FormatString(self, components)
 
-    def _sim_atoi_inner(self, str_addr, region, base=10, read_length=None):
+    def _sim_atoi_inner(self, str_addr, region, base=10, read_length=None, signed=True):
         """
         Return the result of invoking the atoi simprocedure on `str_addr`.
         """
 
         strtol = angr.SIM_PROCEDURES["libc"]["strtol"]
 
-        return strtol.strtol_inner(str_addr, self.state, region, base, True, read_length=read_length)
+        return strtol.strtol_inner(str_addr, self.state, region, base, signed, read_length=read_length)
 
     def _sim_strlen(self, str_addr):
         """
