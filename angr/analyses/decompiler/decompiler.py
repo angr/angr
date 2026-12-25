@@ -810,6 +810,16 @@ class Decompiler(Analysis):
             self.kb.decompilations[(self.func.addr, self._flavor)] = self.cache
         self._finish_progress()
 
+    def _has_start_node(self, graph: networkx.DiGraph) -> bool:
+        """
+        Whether `graph` has a block with no predecessor or a block at the function's entry address. Region
+        identification raises when it finds neither; it looks in one connected component only, so a graph that passes
+        this check can still fail there.
+        """
+        assert self.clinic is not None
+        entry = self.clinic.entry_node_addr
+        return any(graph.in_degree(node) == 0 or (node.addr, node.idx) == entry for node in graph)
+
     def _recover_regions(self, graph: networkx.DiGraph, condition_processor, update_graph: bool = True):
         assert self.clinic is not None
 
@@ -953,7 +963,13 @@ class Decompiler(Analysis):
             )
 
             # should be None if no changes
-            if a.out_graph:
+            if a.out_graph and not self._has_start_node(a.out_graph):
+                # Region identification would raise on this graph: no block lacks a predecessor and none is at the
+                # entry address. Keep the graph from before this pass instead.
+                l.warning(
+                    "%s left the graph of %r without a start node; ignoring its output", a.__class__.__name__, self.func
+                )
+            elif a.out_graph:
                 # use the new graph
                 ail_graph = a.out_graph
 
