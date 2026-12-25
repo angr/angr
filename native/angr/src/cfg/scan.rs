@@ -108,7 +108,6 @@ impl RegionInfo {
 
 #[derive(Clone, Debug)]
 pub struct SymbolInfo {
-    pub relative_addr: i64,
     pub rebased_addr: u64,
     pub size: u64,
     pub is_function: bool,
@@ -206,7 +205,7 @@ pub struct ObjectInfo {
     /// Indices into `sections`/`segments` in `Regions._sorted_list` order (mapped regions only).
     sections_sorted: Vec<usize>,
     segments_sorted: Vec<usize>,
-    /// In `Backend.symbols` order (a `SortedKeyList` keyed by `relative_addr`).
+    /// Adding an object's mapped base preserves RVA order and ties, even when the RVA exceeds i64.
     pub symbols: Vec<SymbolInfo>,
     /// `Hex`/`SRec` `regions`: `(addr, size)`.
     pub hex_regions: Vec<(u64, u64)>,
@@ -501,8 +500,7 @@ impl Snapshot {
     pub fn floor_symbol(&self, addr: u64) -> Option<&SymbolInfo> {
         let oi = self.find_object_containing(addr, true)?;
         let obj = &self.objects[oi];
-        let rva = signed_distance(addr, obj.mapped_base);
-        let mut idx = obj.symbols.partition_point(|s| s.relative_addr <= rva);
+        let mut idx = obj.symbols.partition_point(|s| s.rebased_addr <= addr);
         while idx > 0 {
             idx -= 1;
             if !obj.symbols[idx].is_import {
@@ -515,8 +513,7 @@ impl Snapshot {
     /// `loader.find_symbol(addr)`: a non-import symbol at exactly `addr`, searching every loader object.
     pub fn symbol_at(&self, addr: u64) -> Option<&SymbolInfo> {
         for obj in &self.objects[..self.loader_object_count] {
-            let rva = signed_distance(addr, obj.mapped_base);
-            let mut idx = obj.symbols.partition_point(|s| s.relative_addr <= rva);
+            let mut idx = obj.symbols.partition_point(|s| s.rebased_addr <= addr);
             while idx > 0 && obj.symbols[idx - 1].rebased_addr == addr {
                 idx -= 1;
                 if !obj.symbols[idx].is_import {
@@ -531,8 +528,7 @@ impl Snapshot {
     pub fn ceiling_symbol(&self, addr: u64) -> Option<&SymbolInfo> {
         let oi = self.find_object_containing(addr, true)?;
         let obj = &self.objects[oi];
-        let rva = signed_distance(addr, obj.mapped_base);
-        let idx = obj.symbols.partition_point(|s| s.relative_addr < rva);
+        let idx = obj.symbols.partition_point(|s| s.rebased_addr < addr);
         obj.symbols[idx..].iter().find(|s| !s.is_import)
     }
 
@@ -687,7 +683,6 @@ impl RegionSpec {
 
 #[derive(FromPyObject)]
 struct SymbolSpec {
-    relative_addr: i64,
     rebased_addr: u64,
     size: u64,
     is_function: bool,
@@ -759,7 +754,6 @@ impl ObjectSpec<'_> {
                 .symbols
                 .into_iter()
                 .map(|s| SymbolInfo {
-                    relative_addr: s.relative_addr,
                     rebased_addr: s.rebased_addr,
                     size: s.size,
                     is_function: s.is_function,

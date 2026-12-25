@@ -76,6 +76,20 @@ class TestCFGFastHighAddresses(unittest.TestCase):
         assert len(high.model.jump_tables) == len(low.model.jump_tables) == 1
         assert "skip" not in _segment_sorts(high)
 
+    def test_absolute_symbol_in_pie(self):
+        # At base zero the full unsigned address is also the offset from the image base.
+        path = os.path.join(test_location, "x86_64", "absolute_symbol")
+        project = angr.Project(path, auto_load_libs=False, main_opts={"base_addr": 0})
+        cfg = project.analyses.CFGFast(normalize=True)
+        self.assertEqual(cfg.kb.functions[project.entry].name, "add_one")
+
+        snapshot = project.loader_snapshot()
+        maximum = 0xFFFFFFFFFFFFFFFF
+        self.assertEqual(snapshot.symbol_at(maximum), (maximum, 0, False, "max_value"))
+        entry = (project.entry, 4, True, "add_one")
+        self.assertEqual(snapshot.floor_symbol(project.entry + 1), entry)
+        self.assertEqual(snapshot.ceiling_symbol(project.entry), entry)
+
 
 if __name__ == "__main__":
     unittest.main()
