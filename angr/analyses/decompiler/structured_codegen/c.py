@@ -6499,7 +6499,30 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._collapse_cast(operand, under_fp_cast=False)
         return self.handle(operand)
 
+    @staticmethod
+    def _sets_product_width(operand: CExpression, factor: CExpression) -> bool:
+        # A small unsuffixed literal has type int in C even when it came from a 64-bit AIL constant.
+        if not isinstance(operand, CTypeCast) or not isinstance(factor, CConstant) or not isinstance(factor.value, int):
+            return False
+        src = int_width_and_signedness(operand.src_type)
+        dst = int_width_and_signedness(operand.dst_type)
+        int_bits = operand.codegen.project.arch.sizeof["int"]
+        return (
+            src is not None
+            and dst is not None
+            and dst[0] > max(int_bits, src[0])
+            and 0 <= factor.value < 1 << (int_bits - 1)
+        )
+
     def handle_CBinaryOp(self, obj: CBinaryOp):
+        if obj.op == "Mul":
+            # Keep the widening on the operand. Widening the result would be too late.
+            if self._sets_product_width(obj.lhs, obj.rhs):
+                obj.lhs = super().handle_CTypeCast(obj.lhs)
+                return obj
+            if self._sets_product_width(obj.rhs, obj.lhs):
+                obj.rhs = super().handle_CTypeCast(obj.rhs)
+                return obj
         if obj.signed is not None:
             obj.lhs = self._handle_signed_operand(obj, obj.lhs)
             obj.rhs = self._handle_signed_operand(obj, obj.rhs)
