@@ -14,6 +14,7 @@ from angr import Project, calling_conventions, claripy, load_shellcode, types
 from angr.calling_conventions import (
     SimArrayArg,
     SimCC,
+    SimCCAArch64,
     SimCCARM,
     SimCCARMHF,
     SimCCARMLinuxSyscall,
@@ -123,6 +124,78 @@ class TestCallingConvention(TestCase):
         proto = libstdcxx.get_stub(name, archinfo.ArchAMD64()).prototype
         assert isinstance(proto, SimTypeFunction)
         assert isinstance(proto.args[-1], SimTypeLongDouble)
+
+    def test_aarch64_composite_arguments(self):
+        arch = archinfo.ArchAArch64()
+        cc = SimCCAArch64(arch)
+        pair = SimStruct({"a": SimTypeLongLong(), "b": SimTypeInt()}, name="pair")
+        hfa = SimStruct({"x": SimTypeDouble(), "y": SimTypeDouble()}, name="hfa")
+        big = SimStruct({"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()}, name="big")
+
+        proto = SimTypeFunction([SimTypeInt(), pair, hfa, big, SimTypeDouble(), SimTypeInt()], pair).with_arch(arch)
+        _, pair_loc, hfa_loc, big_loc, double_loc, int_loc = cc.arg_locs(proto)
+        assert isinstance(pair_loc, SimStructArg)
+        assert pair_loc.locs == {"a": SimRegArg("x1", 8), "b": SimRegArg("x2", 4)}
+        assert isinstance(hfa_loc, SimStructArg)
+        assert hfa_loc.locs == {"x": SimRegArg("d0", 8), "y": SimRegArg("d1", 8)}
+        assert isinstance(big_loc, SimReferenceArgument)
+        assert big_loc.ptr_loc == SimRegArg("x3", 8)
+        assert big_loc.main_loc.get_footprint() == {SimStackArg(0, 8), SimStackArg(8, 8), SimStackArg(16, 8)}
+        assert double_loc == SimRegArg("d2", 8)
+        assert int_loc == SimRegArg("x4", 4)
+
+        # a composite is never split between registers and the stack
+        proto = SimTypeFunction([SimTypeLongLong()] * 7 + [pair, SimTypeInt()], SimTypeInt()).with_arch(arch)
+        *_, pair_loc, int_loc = cc.arg_locs(proto)
+        assert pair_loc.get_footprint() == {SimStackArg(0, 8), SimStackArg(8, 4)}
+        assert int_loc == SimStackArg(16, 4)
+
+        # a 16-byte-aligned composite starts at an even register
+        wide = SimStruct({"v": SimTypeNum(128)}, name="wide")
+        proto = SimTypeFunction([SimTypeInt(), wide], SimTypeInt()).with_arch(arch)
+        assert cc.arg_locs(proto)[1].get_footprint() == {SimRegArg("x2", 8), SimRegArg("x3", 8)}
+
+    def test_aarch64_cpp_class_arguments(self):
+        arch = archinfo.ArchAArch64()
+        cc = SimCCAArch64(arch)
+        opaque = SimCppClass(unique_name="Opaque", name="Opaque", members={}, size=32)
+        polymorphic = SimCppClass(unique_name="Poly", name="Poly", members={"a": SimTypeInt()}, vtable_ptrs=[0x1000])
+        proto = SimTypeFunction([SimTypeInt(), opaque, polymorphic], SimTypeInt()).with_arch(arch)
+        _, opaque_loc, polymorphic_loc = cc.arg_locs(proto)
+        assert opaque_loc == SimRegArg("x1", 4)
+        assert isinstance(polymorphic_loc, SimReferenceArgument)
+        assert polymorphic_loc.ptr_loc == SimRegArg("x2", 8)
+
+        # std::condition_variable::__do_timed_wait(unique_lock<mutex>&, chrono::time_point<...>)
+        name = (
+            "_ZNSt3__218condition_variable15__do_timed_waitERNS_11unique_lockINS_5mutexEEENS_6chrono10time_pointINS5_"
+            "12system_clockENS5_8durationIxNS_5ratioILl1ELl1000000000EEEEEEE"
+        )
+        proto = SIM_LIBRARIES["libstdc++.so"][0].get_stub(name, arch).prototype
+        assert isinstance(proto, SimTypeFunction)
+        assert isinstance(proto.args[2], SimCppClass)
+        assert cc.arg_locs(proto) == [SimRegArg("x0", 8), SimRegArg("x1", 8), SimRegArg("x2", 4)]
+
+    def test_aarch64_composite_returns(self):
+        arch = archinfo.ArchAArch64()
+        cc = SimCCAArch64(arch)
+        pair = SimStruct({"a": SimTypeLongLong(), "b": SimTypeInt()}, name="pair")
+        hfa = SimStruct({"x": SimTypeDouble(), "y": SimTypeDouble()}, name="hfa")
+        big = SimStruct({"a": SimTypeLongLong(), "b": SimTypeLongLong(), "c": SimTypeLongLong()}, name="big")
+
+        pair_loc = cc.return_val(pair)
+        assert isinstance(pair_loc, SimStructArg)
+        assert pair_loc.locs == {"a": SimRegArg("x0", 8), "b": SimRegArg("x1", 4)}
+        hfa_loc = cc.return_val(hfa)
+        assert isinstance(hfa_loc, SimStructArg)
+        assert hfa_loc.locs == {"x": SimRegArg("d0", 8), "y": SimRegArg("d1", 8)}
+        big_loc = cc.return_val(big)
+        assert isinstance(big_loc, SimReferenceArgument)
+        assert big_loc.ptr_loc == SimRegArg("x8", 8)
+
+        # the indirect result register is not an argument register
+        proto = SimTypeFunction([SimTypeInt()], big).with_arch(arch)
+        assert cc.arg_locs(proto) == [SimRegArg("x0", 4)]
 
     def test_opaque_cpp_class_returns_are_placed_like_integers(self):
         for arch, cc_cls, return_reg in (
