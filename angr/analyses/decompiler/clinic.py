@@ -153,6 +153,7 @@ from .utils import (
     type_fits_variable,
     update_conditional_jump_target,
     update_jump_target,
+    update_jump_target_idx,
 )
 from .variable_map import VariableMap
 
@@ -5238,15 +5239,15 @@ class Clinic(Analysis, Serializable):
 
         for block, ite_ins_addrs in block_and_ite_ins_addrs:
             if ite_ins_addrs:
-                block_addr = block.addr
+                curr_block = block
                 for ite_ins_addr in ite_ins_addrs:
-                    if ite_ins_addr < block_addr:
+                    if ite_ins_addr < curr_block.addr:
                         # already part of the arms of the previous triangle
                         continue
-                    block_addr = self._create_triangle_for_ite_expression(
-                        ail_graph, block_addr, ite_ins_addr, block.addr
+                    curr_block = self._create_triangle_for_ite_expression(
+                        ail_graph, curr_block, ite_ins_addr, block.addr
                     )
-                    if block_addr is None or block_addr >= block.addr + block.original_size:
+                    if curr_block is None or curr_block.addr >= block.addr + block.original_size:
                         break
         # a triangle relifts its head from the binary, which brings a folded ITE back
         self._fold_bool_ites(ail_graph)
@@ -5451,7 +5452,18 @@ class Clinic(Analysis, Serializable):
             block.statements = [stmt for idx, stmt in enumerate(block.statements) if idx not in dropped]
         return ref is not None
 
-    def _create_triangle_for_ite_expression(self, ail_graph, block_addr: int, ite_ins_addr: int, ctx_addr: int):
+    def _create_triangle_for_ite_expression(
+        self, ail_graph, original_block: ailment.Block, ite_ins_addr: int, ctx_addr: int
+    ) -> ailment.Block | None:
+        """
+        Rewrite the ITE expression of the instruction at `ite_ins_addr` in `original_block` into a head block, two arm
+        blocks, and an end block. The new blocks take the index of `original_block`, because optimization passes may
+        have duplicated `original_block`.
+
+        :return:    The end block. None if the graph is not changed.
+        """
+        block_addr = original_block.addr
+        block_idx = original_block.idx
         ite_insn_only_block = self.project.factory.block(ite_ins_addr, num_inst=1)
         ite_insn_size = ite_insn_only_block.size
         assert ite_insn_size is not None
@@ -5486,29 +5498,12 @@ class Clinic(Analysis, Serializable):
 
         ite_expr: ailment.Expr.ITE = ite_expr_stmt.src  # type: ignore
         new_head_ail.statements = new_head_ail.statements[:ite_expr_stmt_idx]
-        # build the conditional jump
         true_block_addr = ite_ins_addr + 1
         false_block_addr = ite_ins_addr + 2
-        false_target_kwargs = {}
         if ite_insn_size == 2:
             # ite_ins_addr + 2 is the next instruction, so both arms use the address inside this instruction
             false_block_addr = true_block_addr
-            false_target_kwargs["false_target_idx"] = 1
-        cond_jump_stmt = ailment.Stmt.ConditionalJump(
-            ite_expr_stmt.idx,
-            ite_expr.cond,
-            ailment.Expr.Const(
-                self._ail_manager.next_atom(), true_block_addr, self.project.arch.bits, **ite_expr_stmt.tags
-            ),
-            ailment.Expr.Const(
-                self._ail_manager.next_atom(), false_block_addr, self.project.arch.bits, **ite_expr_stmt.tags
-            ),
-            **false_target_kwargs,
-            **ite_expr_stmt.tags,
-        )
-        new_head_ail.statements.append(cond_jump_stmt)
 
-        original_block = next(iter(b for b in ail_graph if b.addr == block_addr))
         original_block_end = block_addr + original_block.original_size
         arms_end = ite_ins_addr + ite_insn_size
         in_thumb = is_arm_arch(self.project.arch) and bool(ite_ins_addr & 1)
@@ -5536,10 +5531,6 @@ class Clinic(Analysis, Serializable):
         ):
             # register writes alone are better left as ITEs, which later become ternary or boolean expressions
             return None
-        true_block_ail.addr = true_block_addr
-        false_block_ail.addr = false_block_addr
-        if false_target_kwargs:
-            false_block_ail.idx = false_target_kwargs["false_target_idx"]
 
         original_block_in_edges = list(ail_graph.in_edges(original_block, data=True))
         original_block_out_edges = list(ail_graph.out_edges(original_block, data=True))
@@ -5550,10 +5541,13 @@ class Clinic(Analysis, Serializable):
             end_block_ail = self._relift_range(ctx_addr, end_block_addr, original_block_end)
             if end_block_ail is None:
                 return None
+            end_block_ail.idx = block_idx
         else:
-            try:
-                end_block_ail = next(iter(b for b in ail_graph if b.addr == end_block_addr))
-            except StopIteration:
+            # We prefer a successor of the original block because the end block may have copies
+            end_block_ail = next(
+                iter(b for b in ail_graph.successors(original_block) if b.addr == end_block_addr), None
+            ) or next(iter(b for b in ail_graph if b.addr == end_block_addr), None)
+            if end_block_ail is None:
                 return None
 
         # last check: if the first instruction of the end block has Sar, then we bail (due to the peephole optimization
@@ -5572,6 +5566,35 @@ class Clinic(Analysis, Serializable):
         # we detect such case and fix it in new_head_ail
         if not self._remove_redundant_jump_blocks_repatch_relifted_block(original_block, end_block_ail):
             return None
+
+        false_block_idx = block_idx
+        if false_block_addr == true_block_addr:
+            # The false arm takes a new index from the counter that optimization passes use for block copies
+            false_block_idx = self.optimization_scratch.get("node_idx", 1)
+            self.optimization_scratch["node_idx"] = false_block_idx + 1
+        new_head_ail.idx = block_idx
+        true_block_ail.addr = true_block_addr
+        true_block_ail.idx = block_idx
+        false_block_ail.addr = false_block_addr
+        false_block_ail.idx = false_block_idx
+        for arm in (true_block_ail, false_block_ail):
+            update_jump_target_idx(arm, end_block_ail.addr, None, end_block_ail.idx)
+
+        # build the conditional jump
+        cond_jump_stmt = ailment.Stmt.ConditionalJump(
+            ite_expr_stmt.idx,
+            ite_expr.cond,
+            ailment.Expr.Const(
+                self._ail_manager.next_atom(), true_block_addr, self.project.arch.bits, **ite_expr_stmt.tags
+            ),
+            ailment.Expr.Const(
+                self._ail_manager.next_atom(), false_block_addr, self.project.arch.bits, **ite_expr_stmt.tags
+            ),
+            true_target_idx=block_idx,
+            false_target_idx=false_block_idx,
+            **ite_expr_stmt.tags,
+        )
+        new_head_ail.statements.append(cond_jump_stmt)
 
         if self._insert_labels:
             # labels are inserted before ITEs are rewritten; relifted blocks need their own
@@ -5608,7 +5631,7 @@ class Clinic(Analysis, Serializable):
         ail_graph.add_edge(true_block_ail, end_block_ail)
         ail_graph.add_edge(false_block_ail, end_block_ail)
 
-        return end_block_ail.addr
+        return end_block_ail
 
     def _fix_abnormal_switch_case_heads(self, ail_graph: networkx.DiGraph) -> None:
         """
