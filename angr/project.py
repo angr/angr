@@ -618,6 +618,8 @@ class Project:
         #    )
         #    l.error("Consider also using angr.SIM_LIBRARIES instead of angr.SIM_PROCEDURES or angr.procedures.")
 
+        if isinstance(hook, SimProcedure):
+            hook.resolve_library_cc(self)
         self._sim_procedures[addr] = hook
         self._hook_version += 1
         return None

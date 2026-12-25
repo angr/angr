@@ -23,6 +23,7 @@ from angr.analyses.reaching_definitions import ReachingDefinitionsAnalysis, get_
 from angr.calling_conventions import (
     SimCC,
     SimCCMicrosoftThiscall,
+    SimCCPowerPC64ELFv2,
     SimCCReturnFacts,
     SimCCS390X,
     SimFunctionArgument,
@@ -664,6 +665,13 @@ class CallingConventionAnalysis(Analysis):
             language = project_language(self.project)
             # Go: the one convention the binary's Go release uses
             go_cc = go_cc_class_for_project(self.project) if language == "go" else None
+            candidates: list[type[SimCC]] | None = [go_cc] if go_cc is not None else None
+            if (
+                go_cc is None
+                and self.project.arch.name == "PPC64"
+                and default_cc_for_project(self.project) is SimCCPowerPC64ELFv2
+            ):
+                candidates = [SimCCPowerPC64ELFv2]
             cc = SimCC.find_cc(
                 self.project.arch,
                 full_input_args_copy,
@@ -672,7 +680,7 @@ class CallingConventionAnalysis(Analysis):
                 unused_hint=self._unused_args,
                 extra_pop=self._extra_pop,
                 language=language,
-                candidates=[go_cc] if go_cc is not None else None,
+                candidates=candidates,
                 ret_facts=ret_facts,
             )
 

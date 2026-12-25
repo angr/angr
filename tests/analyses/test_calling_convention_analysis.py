@@ -99,6 +99,20 @@ def _callsite_arg_count(
 # pylint: disable=missing-class-docstring
 # pylint: disable=no-self-use
 class TestCallingConventionAnalysis(unittest.TestCase):
+    def test_ppc64_elfv2_stack_arguments(self):
+        # The local entry of _nl_make_l10nflist reads three arguments at entry SP+96, +104 and +112.
+        addr = 0x10007AC8
+        proj, _ = load_project_with_scoped_cfg(
+            os.path.join(test_location, "ppc64el", "fauxware_static"),
+            addr,
+            expand_call_tree=False,
+            project_kwargs={"auto_load_libs": False},
+        )
+        func = proj.kb.functions[addr]
+        assert func.calling_convention is not None and func.prototype is not None
+        locs = func.calling_convention.arg_locs(func.prototype)
+        assert [arg.stack_offset for arg in locs if isinstance(arg, SimStackArg)] == [96, 104, 112]
+
     def test_schedule_parallel_calls_and_recursion(self):
         # pylint: disable=protected-access
         proj = angr.load_shellcode(b"\xc3" * 8, arch="amd64")
