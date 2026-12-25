@@ -24,7 +24,6 @@ from .sim_type import (
     SimType,
     SimTypeArray,
     SimTypeBitfield,
-    SimTypeBool,
     SimTypeBottom,
     SimTypeChar,
     SimTypeDouble,
@@ -174,6 +173,9 @@ def _refine_locs_with_struct_type(
     treat_bot_as_int: bool,
     treat_unsupported_as_int: bool,
 ):
+    while isinstance(arg_type, TypeRef):
+        arg_type = arg_type.type
+
     if treat_bot_as_int and isinstance(arg_type, SimTypeBottom):
         arg_type = SimTypeInt(label=arg_type.label).with_arch(arch)
 
@@ -2137,6 +2139,9 @@ class SimCCSystemVAMD64(SimCC):
         return refine_locs_with_struct_type(self.arch, mapped_classes, arg_type)
 
     def return_val(self, ty: SimType | None, perspective_returned=False):
+        # a named type is returned the way the type it names is, as next_arg passes it
+        if isinstance(ty, TypeRef):
+            ty = ty.type
         if ty is None:
             return None
         if ty._arch is None:
@@ -2230,6 +2235,9 @@ class SimCCSystemVAMD64(SimCC):
         return ["INTEGER"]
 
     def _flatten(self, ty) -> dict[int, list[SimType]] | None:
+        if isinstance(ty, TypeRef):
+            # a struct field, array element or union member can be a named type; flatten the type it names
+            return self._flatten(ty.type)
         result: dict[int, list[SimType]] = defaultdict(list)
         if isinstance(ty, SimStruct):
             if ty.packed:
@@ -2326,6 +2334,8 @@ class SimCCGoAMD64(SimCC):
         Flatten `ty` into one "INTEGER"/"SSE" class per scalar leaf, in Go's register assignment
         order. Returns None if the type can never be register-assigned and must go on the stack.
         """
+        if isinstance(ty, TypeRef):
+            return self._go_classify(ty.type)
         if isinstance(ty, SimTypeBottom):
             return ["INTEGER"]
         if isinstance(ty, SimTypeFloat):
@@ -2359,6 +2369,8 @@ class SimCCGoAMD64(SimCC):
         """
         Consume one location per scalar leaf of `ty`, in the same order as :meth:`_go_classify`.
         """
+        if isinstance(ty, TypeRef):
+            return self._go_build(ty.type, locs)
         if isinstance(ty, SimStruct):
             return SimStructArg(ty, {f: self._go_build(fty, locs) for f, fty in ty.fields.items()})
         if isinstance(ty, SimTypeFixedSizeArray):
@@ -2733,16 +2745,15 @@ class SimCCARM(SimCC):
             chunksize = self.arch.bytes
         # treat BOT as INTEGER
         nchunks = 1 if isinstance(ty, SimTypeBottom) else (ty.size // self.arch.byte_width + chunksize - 1) // chunksize
-        if isinstance(
-            ty, (SimTypeInt, SimTypeChar, SimTypeBool, SimTypePointer, SimTypeNum, SimTypeBottom, SimTypeReference)
-        ):
-            return ["INTEGER"] * nchunks
+        # SimTypeFloat is a SimTypeReg, so it is checked first
         if isinstance(ty, (SimTypeFloat,)):
             if ty.size == 64:
                 return ["DOUBLEP"]
             if ty.size == 32:
                 return ["SINGLEP"]
             return ["NO_CLASS"]
+        if isinstance(ty, (SimTypeReg, SimTypeNum, SimTypeBottom, SimTypeEnum, SimTypeBitfield)):
+            return ["INTEGER"] * nchunks
         if isinstance(ty, (SimStruct, SimTypeFixedSizeArray, SimUnion)):
             flattened = self._flatten(ty)
             if flattened is None:
@@ -2781,6 +2792,9 @@ class SimCCARM(SimCC):
         return "SSE"
 
     def _flatten(self, ty) -> dict[int, list[SimType]] | None:
+        if isinstance(ty, TypeRef):
+            # a struct field, array element or union member can be a named type; flatten the type it names
+            return self._flatten(ty.type)
         result: dict[int, list[SimType]] = defaultdict(list)
         if isinstance(ty, SimStruct):
             if ty.packed:
@@ -3178,7 +3192,8 @@ class SimCCRISCV64(SimCC):
 
                         reg = next(session.fp_iter) if cls == "FLOAT" else next(session.int_iter)
 
-                        is_field_fp = isinstance(field_ty, (SimTypeFloat, SimTypeDouble))
+                        named_ty = field_ty.type if isinstance(field_ty, TypeRef) else field_ty
+                        is_field_fp = isinstance(named_ty, (SimTypeFloat, SimTypeDouble))
                         field_size_bits = field_ty.size if field_ty.size is not None else 0
                         locs_dict[name] = reg.refine(size=field_size_bits // 8, arch=self.arch, is_fp=is_field_fp)
                     return SimStructArg(arg_type, locs_dict)
@@ -3237,6 +3252,9 @@ class SimCCRISCV64(SimCC):
         return refine_locs_with_struct_type(self.arch, locs, arg_type)
 
     def _flatten(self, ty) -> dict[int, list] | None:
+        if isinstance(ty, TypeRef):
+            # a struct field or array element can be a named type; flatten the type it names
+            return self._flatten(ty.type)
         result = defaultdict(list)
         if isinstance(ty, SimStruct):
             for field, subty in ty.fields.items():
@@ -3380,14 +3398,15 @@ class SimCCO32(SimCC):
             chunksize = self.arch.bytes
         # treat BOT as INTEGER
         nchunks = 1 if isinstance(ty, SimTypeBottom) else (ty.size // self.arch.byte_width + chunksize - 1) // chunksize
-        if isinstance(ty, (SimTypeInt, SimTypeChar, SimTypePointer, SimTypeNum, SimTypeBottom, SimTypeReference)):
-            return ["INTEGER"] * nchunks
+        # SimTypeFloat is a SimTypeReg, so it is checked first
         if isinstance(ty, (SimTypeFloat,)):
             if ty.size == 64:
                 return ["DOUBLEP"]
             if ty.size == 32:
                 return ["SINGLEP"]
             return ["NO_CLASS"]
+        if isinstance(ty, (SimTypeReg, SimTypeNum, SimTypeBottom, SimTypeEnum, SimTypeBitfield)):
+            return ["INTEGER"] * nchunks
         if isinstance(ty, (SimStruct, SimTypeFixedSizeArray, SimUnion)):
             flattened = self._flatten(ty)
             if flattened is None:
@@ -3424,6 +3443,9 @@ class SimCCO32(SimCC):
         return "SSE"
 
     def _flatten(self, ty) -> dict[int, list[SimType]] | None:
+        if isinstance(ty, TypeRef):
+            # a struct field, array element or union member can be a named type; flatten the type it names
+            return self._flatten(ty.type)
         result: dict[int, list[SimType]] = defaultdict(list)
         if isinstance(ty, SimStruct):
             if ty.packed:
