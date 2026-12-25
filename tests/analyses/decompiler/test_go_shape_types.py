@@ -24,14 +24,14 @@ class TestShapeLiteralsGo127(GoDecompilationTarget):
         text = self.texts[POINTER_STORE]
         assert self.header(text) == (
             "func (x *sync/atomic.Pointer[go.shape.struct { Cur uint64; Max uint64 }]) "
-            "Store(.dict *[16]uintptr, val *struct { Cur uint64; Max uint64 }) {"
+            "Store(a1 *[16]uintptr, val *struct { Cur uint64; Max uint64 }) {"
         ), text
         assert "sync/atomic.StorePointer(x, val)\n" in text
 
     def check_interface_shape_in_func_type(self):
         text = self.texts[ONCE_VALUE]
         assert self.header(text) == (
-            f"func {ONCE_VALUE}(.dict *[4]uintptr, f func() interface {{ Error() string }}) "
+            f"func {ONCE_VALUE}(a0 *[4]uintptr, f func() interface {{ Error() string }}) "
             "func() interface { Error() string } {"
         ), text
 

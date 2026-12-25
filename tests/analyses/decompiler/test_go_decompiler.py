@@ -296,6 +296,29 @@ class TestCIsmsGo127AArch64(GoDecompilationTarget):
         assert "if p.x >= 0 {" in manhattan and "0 <=" not in manhattan, manhattan
 
 
+class TestUnnamedParamsGo127(GoDecompilationTarget):
+    BINARY = go_binary("go1.27.1", "basics_stripped")
+    FUNCS = ("runtime.(*PanicNilError).Error", "internal/sync.throw")
+
+    def test_unnamed_receiver(self):
+        error = self.texts["runtime.(*PanicNilError).Error"]
+        assert self.header(error) == "func (a0 *runtime.PanicNilError) Error() string {"
+
+    def test_unnamed_argument(self):
+        throw = self.texts["internal/sync.throw"]
+        assert self.header(throw) == "func internal/sync.throw(a0 string) {"
+        assert "runtime.throw(a0)" in throw
+
+
+class TestDictionaryParamGo127(GoDecompilationTarget):
+    BINARY = go_binary("go1.27.1", "basics")
+    FUNCS = ("internal/strconv.bool2[go.shape.int]",)
+
+    def test_dictionary_parameter(self):
+        text = self.texts["internal/strconv.bool2[go.shape.int]"]
+        assert "(a0 *[1]uintptr, b bool)" in self.header(text)
+
+
 class TestEndlessLoopGo127(GoDecompilationTarget):
     BINARY = go_binary("go1.27.1", "basics")
     FUNCS = ("os.ignoringEINTR",)
