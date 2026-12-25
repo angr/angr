@@ -22,11 +22,13 @@ from angr.sim_variable import SimVariable
 
 from .array_index_naming import ArrayIndexNaming
 from .call_result_naming import CallResultNaming
-from .naming_base import ClinicNamingBase
+from .naming_base import ClinicNamingBase, get_prototype_arg_names
 from .pointer_naming import PointerNaming
 from .size_naming import SizeNaming
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from angr.knowledge_plugins.functions.function_manager import FunctionManager
     from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
 
@@ -86,6 +88,7 @@ class SemanticNamingOrchestrator:
         :return: Combined mapping of all renamed variables to their new names
         """
         all_renames: dict[SimVariable, str] = {}
+        prototype_arg_names = get_prototype_arg_names(self._variable_manager, self._functions)
 
         # Sort patterns by priority (lower = higher priority)
         sorted_patterns = sorted(self._patterns, key=lambda p: (p.PRIORITY, p.__name__))
@@ -106,7 +109,7 @@ class SemanticNamingOrchestrator:
                 continue
 
             # Apply names, excluding already-renamed variables
-            renamed = pattern.apply_names(exclude_vars=self.renamed_variables)
+            renamed = pattern.apply_names(exclude_vars=self.renamed_variables, prototype_arg_names=prototype_arg_names)
             self.original_names.update(pattern.original_names)
 
             # Track what was renamed
@@ -119,7 +122,7 @@ class SemanticNamingOrchestrator:
 
             l.debug("Pattern %s renamed %d variables", pattern_class.__name__, len(renamed))
 
-        self.resolve_name_collisions()
+        self.resolve_name_collisions(prototype_arg_names.values())
 
         return all_renames
 
@@ -128,7 +131,7 @@ class SemanticNamingOrchestrator:
     # default naming instead of growing an indistinct run (ptr, ptr1, ..., ptr19).
     MAX_SHARED_NAME = 3
 
-    def resolve_name_collisions(self) -> None:
+    def resolve_name_collisions(self, reserved_names: Collection[str] = ()) -> None:
         """Suffix duplicate names (len, len1, ...) so each variable is unique.
 
         Two distinct variables can get the same name
@@ -146,6 +149,9 @@ class SemanticNamingOrchestrator:
             if base is None:
                 continue
             n = varname_count[base]
+            # apply_names checked the base, but a suffix (e.g. t1) can itself be a parameter name.
+            while 0 < n < self.MAX_SHARED_NAME and f"{base}{n}" in reserved_names:
+                n += 1
             if n >= self.MAX_SHARED_NAME:
                 # Too many variables share this base; revert to default naming by
                 # restoring the original (pre-rename) name, which the default-naming
@@ -157,4 +163,4 @@ class SemanticNamingOrchestrator:
             if n:
                 var.name = f"{base}{n}"
                 var.clear_hash()
-            varname_count[base] += 1
+            varname_count[base] = n + 1
