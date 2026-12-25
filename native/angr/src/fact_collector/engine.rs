@@ -88,6 +88,8 @@ pub struct State {
     pub bp_value: i128,
     /// The block ends with a call, and the call writes the return register once the callee has read its arguments.
     pub call_ret_pending: bool,
+    /// A function call (excluding syscalls) has already returned on this path.
+    pub after_call: bool,
 }
 
 impl State {
