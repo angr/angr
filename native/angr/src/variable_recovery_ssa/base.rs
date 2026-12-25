@@ -169,10 +169,8 @@ impl<'py> Engine<'py> {
         Ok(())
     }
 
-    fn is_special_register(&self, offset: i64, with_lr: bool) -> bool {
-        Some(offset) == self.cfg.ip_offset
-            || Some(offset) == self.cfg.sp_offset
-            || (with_lr && Some(offset) == self.cfg.lr_offset)
+    fn is_special_register(&self, offset: i64) -> bool {
+        Some(offset) == self.cfg.ip_offset || Some(offset) == self.cfg.sp_offset
     }
 
     /// Assign a value to a register.
@@ -184,7 +182,7 @@ impl<'py> Engine<'py> {
         dst: Option<Atom<'_>>,
         create_variable: bool,
     ) -> PyResult<()> {
-        if self.is_special_register(offset, true) || !create_variable {
+        if self.is_special_register(offset) || !create_variable {
             self.register_store(offset, richr.data.clone());
             return Ok(());
         }
@@ -265,9 +263,7 @@ impl<'py> Engine<'py> {
     ) -> PyResult<Option<VarId>> {
         let vvar_id = vvar_id.unwrap_or(vvar.varid);
 
-        if (vvar.was_reg() && self.is_special_register(vvar.reg_offset()?, true))
-            || !create_variable
-        {
+        if (vvar.was_reg() && self.is_special_register(vvar.reg_offset()?)) || !create_variable {
             self.vvar_region.insert(vvar_id, richr.data.clone());
             return Ok(None);
         }
@@ -996,7 +992,7 @@ impl<'py> Engine<'py> {
             values = Some(first);
         }
 
-        if self.is_special_register(offset, false) {
+        if self.is_special_register(offset) {
             let v = match values {
                 Some(v) => v,
                 None => self.top(bits)?,
@@ -1075,7 +1071,7 @@ impl<'py> Engine<'py> {
                 Some(vvar_id),
             );
         }
-        if vvar.was_reg() && self.is_special_register(vvar.reg_offset()?, false) {
+        if vvar.was_reg() && self.is_special_register(vvar.reg_offset()?) {
             let v = match stored {
                 Some(v) => v,
                 None => self.top(vvar.size() as u32)?,
