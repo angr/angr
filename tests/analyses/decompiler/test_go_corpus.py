@@ -303,7 +303,8 @@ class TestGoCorpusDarwinArm64(CorpusChecks, GoDecompilationTarget):
             text,
             re.MULTILINE,
         )
-        assert re.search(r"for \w+ := 0; len\(a1\) > \w+; \w+\+\+ \{", text)
+        # Check the first loop by its use of the index. There is a second range over a1 below.
+        assert re.search(r'for (\w+) := range a1 \{\s*if a1\[\1\]\.Type == "scrypt"', text)
 
     def check_register_parameters_are_bound(self):
         # arm64 calls push nothing: the Go ABIInternal convention must still match (it used to print "() int32" and

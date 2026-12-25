@@ -48,6 +48,7 @@ from angr.analyses.decompiler.optimization_passes import (
 from angr.analyses.decompiler.optimization_passes.expr_op_swapper import OpDescriptor
 from angr.analyses.decompiler.structuring import STRUCTURER_CLASSES, PhoenixStructurer, SAILRStructurer
 from angr.analyses.decompiler.structuring.phoenix import MultiStmtExprMode
+from angr.analyses.decompiler.utils import sequence_to_blocks
 from angr.calling_conventions import default_cc
 from angr.codenode import FuncNode
 from angr.knowledge_base import KnowledgeBaseSnapshot
@@ -192,6 +193,41 @@ class TestDecompiler(unittest.TestCase):
         cfg = p.analyses[CFGFast].prep()(normalize=True, data_references=True)
         f = cfg.functions["loop"]
         return p, cfg, f
+
+    def test_while_header_keeps_phi_inputs(self):
+        # The header contains just a phi and the loop test. Losing the phi would let one-use
+        # folding remove the incoming definition if it also feeds a spill before the loop.
+        p, _, func = self._setup_decompiling_loop_x86_64()
+        manager = ailment.Manager()
+
+        def reg(varid):
+            return ailment.Expr.VirtualVariable(
+                manager.next_atom(), varid, 64, ailment.Expr.VirtualVariableCategory.REGISTER, oident=16
+            )
+
+        def const(value):
+            return ailment.Expr.Const(manager.next_atom(), value, 64)
+
+        entry, head, body, exit_ = (func.addr + i * 16 for i in range(4))
+        start = ailment.Block(entry, 4, statements=[ailment.Stmt.Assignment(0, reg(1), const(5), ins_addr=entry)])
+        phi = ailment.Expr.Phi(manager.next_atom(), 64, [((entry, 0), reg(1)), ((body, 0), reg(3))])
+        test = ailment.BinaryOp(manager.next_atom(), ailment.BinaryOpKind.CmpNE, [reg(2), const(0)], False, bits=1)
+        jump = ailment.Stmt.ConditionalJump(2, test, const(body), const(exit_), ins_addr=head)
+        header = ailment.Block(head, 4, statements=[ailment.Stmt.Assignment(1, reg(2), phi, ins_addr=head), jump])
+        step = ailment.BinaryOp(manager.next_atom(), ailment.BinaryOpKind.Sub, [reg(2), const(1)], False)
+        latch = ailment.Block(body, 4, statements=[ailment.Stmt.Assignment(3, reg(3), step, ins_addr=body)])
+        end = ailment.Block(exit_, 4, statements=[ailment.Stmt.Return(4, [reg(2)], ins_addr=exit_)])
+        graph = networkx.DiGraph([(start, header), (header, latch), (latch, header), (header, end)])
+        ri = p.analyses.RegionIdentifier(func, graph=graph, entry_node_addr=(entry, start.idx), ail_manager=manager)
+        rs = p.analyses.RecursiveStructurer(
+            ri.region, cond_proc=ri.cond_proc, ail_manager=manager, func=func, structurer_cls=SAILRStructurer
+        )
+        assert rs.result is not None and not rs.result_incomplete
+        assert any(
+            isinstance(stmt, ailment.Stmt.Assignment) and stmt.src == phi
+            for block in sequence_to_blocks(rs.result)
+            for stmt in block.statements
+        )
 
     @structuring_algo("dream")
     def test_decompiling_loop_x86_64(self, decompiler_options_dict: DecompilerOptionsDict):
@@ -5150,12 +5186,16 @@ class TestDecompiler(unittest.TestCase):
                 max_run = max(max_run, run)
             assert max_run < 3, f"a callee-saved register spill block survived: {max_run} consecutive copy statements"
 
-            # the "VEN_" tag test is structured as !(a != 'V' || b != 'E' || ...); negate() applies De Morgan
-            assert re.search(
-                r"if \((\w+)\[(\w+)\] == 86 && \1\[1 \+ \2\] == 69 && \1\[2 \+ \2\] == 78 && \1\[3 \+ \2\] == 95\)",
+            # A mismatch on any character of "VEN_" advances cx at 0x133cc. The updated index
+            # feeds both the bounds check and the next iteration, so it must be written back.
+            mismatch = re.search(
+                r"if \((\w+)\[(\w+)\] != 86 \|\| \1\[1 \+ \2\] != 69 \|\| \1\[2 \+ \2\] != 78 \|\| \1\[3 \+ \2\] != 95\)"
+                r"\s*\{\s*\*\(unsigned short \*\)&(\w+) = \(unsigned short\)\3 \+ 1;"
+                r"\s*if \([^\n]*\b\3\b[^\n]* >= [^\n]*\)\s*break;",
                 d.codegen.text,
             )
-            assert "!= 86 ||" not in d.codegen.text
+            assert mismatch is not None
+            assert f"{mismatch[2]} = {mismatch[3]} & 0xffff;" in d.codegen.text
 
     def test_test_binop_ret_dup(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "test.o")
@@ -6116,6 +6156,40 @@ class TestDecompiler(unittest.TestCase):
         assert isinstance(arg2_type, SimTypeLongLong), f"Unexpected arg2 type: {arg2_type}"
         assert arg2_type.signed is False
 
+    def test_decompiling_msvcr120_csqrtf_converted_double_stays_double(self, decompiler_options=None):
+        # ldexp() returns a double in xmm0, `cvtsd2ss xmm0, xmm0` overwrites its low 4 bytes, and `addss xmm0, xmm6`
+        # then reads the whole register. The double's def survives in xmm0's bytes 4..7 only as the base of the
+        # conversion's Insert, so it must not be widened along with the read: it stays a double
+        bin_path = os.path.join(test_location, "x86_64", "windows", "msvcr120.dll")
+        proj, _ = load_project_with_scoped_cfg(bin_path, 0x18008ADE4)
+        f = proj.kb.functions[0x18008ADE4]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+        m = re.search(r"\b(v\d+) = ldexp\(", text)
+        assert m is not None, "the result of ldexp() is not assigned to a variable as is"
+        assert re.search(rf"\bdouble {m.group(1)};", text), f"{m.group(1)} is not declared as a double"
+        assert "__longlong_as_double" not in text
+
+    def test_decompiling_float_reloaded_around_a_loop_stays_float(self, decompiler_options=None):
+        # sub_742eca squares its float argument with mulss, stores it back to the argument's stack slot and passes it
+        # to sub_742f3a in a loop, reloading it with movss after each call. VEX lifts that movss as the value, a 4-byte
+        # zero and an 8-byte zero written into xmm0, and the loop header merges them with the mulss result. Merging
+        # them into one 16-byte variable leaves an Insert chain the narrower cannot undo, so the float is printed as an
+        # integer
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "a71a3c3b922705cb5e2d8aa9c74f5c73c47fb27f10b1327eb2bb054d99a14397"
+        )
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x742ECA, call_tree_depth=1)
+        f = proj.kb.functions[0x742ECA]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+        assert "__float_as_int(" not in text
+        assert "_INSERT(" not in text
+
     def test_decompiling_abnormal_switch_case_within_a_loop_with_redundant_jump(self, decompiler_options=None):
         bin_path = os.path.join(
             test_location, "x86_64", "windows", "0a9bd4898d4c966cda1102952a74b3b829581c5b6bbeb4c4e6a09cefde8c0d26"
@@ -6135,6 +6209,41 @@ class TestDecompiler(unittest.TestCase):
         for i in range(10):
             assert f"case {i}:" in d.codegen.text
         assert "default:" in d.codegen.text
+
+    def test_decompiling_merged_xmm_double_compared_as_a_double(self, decompiler_options=None):
+        # sub_72fbf6 keeps two doubles at [ebp-0x20] and [ebp-0x38]. On the paths into 0x72fdb7 it reloads one of them
+        # into xmm2 (movsd at 0x72fd7b, 0x72fda9 and 0x72fdb2), and `ucomisd xmm2, [1.0]` tests the merged value.
+        # xmm2 is a 16-byte variable typed as an integer, so its low 8 bytes are read as *(unsigned long long *)&v. An
+        # FP compare must read those bytes as a double rather than convert the integer to double.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "a71a3c3b922705cb5e2d8aa9c74f5c73c47fb27f10b1327eb2bb054d99a14397"
+        )
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x72FBF6, call_tree_depth=1)
+        f = proj.kb.functions[0x72FBF6]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        assert d.codegen is not None and d.codegen.text is not None
+        print_decompilation_result(d)
+        text = d.codegen.text
+        cmp_op = r"(?:[=!<>]=|<|>)"
+        tests = re.findall(rf"(\*\([^()]*\)&)?\b(v\d+) {cmp_op} 1\.0\b", text)
+        assert tests, "nothing is compared with 1.0"
+        for view, v in tests:
+            is_double = view == "*(double *)&" or (not view and re.search(rf"\bdouble {v};", text))
+            assert is_double, f"{view}{v} is compared with 1.0 but is not a double"
+        # the 1.0 tests after the join at 0x72fdb7 read the value merged from both slots (angr's [bp-0x24] and
+        # [bp-0x3c]), not the one at [ebp-0x38] alone
+        slots = []
+        for off in ("0x24", "0x3c"):
+            slot = re.search(rf"\b(v\d+);  // \[bp-{off}\]", text)
+            assert slot is not None, f"no variable is declared at [bp-{off}]"
+            slots.append(slot.group(1))
+        assert any(
+            all(re.search(rf"^\s*{v} = .*\b{slot};$", text, re.MULTILINE) for slot in slots) for _, v in tests
+        ), f"no variable compared with 1.0 is assigned from both {slots[0]} and {slots[1]}"
+        # ucomisd/comisd xmm2, xmm4 at 0x72fc77 and 0x72fc9c compare the low doubles too
+        int_view = r"\*\(unsigned long long \*\)&v\d+"
+        m = re.search(rf"{int_view} {cmp_op} | {cmp_op} {int_view}|(isnan|isunordered)\({int_view}", text)
+        assert m is None, f"an FP compare reads an integer: {m.group(0)}"
 
     def test_decompiling_ite_function_arguments_missing_assignments(self, decompiler_options=None):
         # https://github.com/angr/angr/issues/5077

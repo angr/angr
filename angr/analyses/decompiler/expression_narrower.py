@@ -4,6 +4,8 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
+import archinfo
+
 from angr.ailment import AILBlockRewriter, AILBlockWalker, BinaryOpKind, Const
 from angr.ailment.expression import ITE, Atom, BinaryOp, Call, Convert, Extract, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement
@@ -133,9 +135,22 @@ class EffectiveSizeExtractor(AILBlockWalker[None, None, None]):
         super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_Insert(self, expr_idx: int, expr, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        # the base of an Insert is consumed at full width: every byte outside the inserted range is preserved
-        # into the result, so narrowing the base (and zero-extending it back) would destroy those bytes
-        self._handle_expr(0, expr.base, stmt_idx, stmt, block)
+        # Zero-extending a register after narrowing reproduces an explicit upper-lane clear
+        # (e.g. i386 movsd). Keep the full storage width for nonzero writes and stack slots.
+        if (
+            expr.endness == archinfo.Endness.LE
+            and isinstance(expr.base, VirtualVariable)
+            and expr.base.was_reg
+            and isinstance(expr.value, Const)
+            and expr.value.value == 0
+            and isinstance(expr.offset, Const)
+            and isinstance(expr.offset.value, int)
+            and expr.offset.value > 0
+            and expr.offset.value * 8 + expr.value.bits == expr.bits
+        ):
+            self._visit(0, expr.base, (0, expr.offset.value * 8), stmt_idx, stmt, block)
+        else:
+            self._handle_expr(0, expr.base, stmt_idx, stmt, block)
         if isinstance(expr.base, VirtualVariable):
             self.vvars_used_as_insert_base.add(expr.base.varid)
         self._handle_expr(1, expr.offset, stmt_idx, stmt, block)
