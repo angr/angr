@@ -303,7 +303,10 @@ class TestGoCorpusDarwinArm64(CorpusChecks, GoDecompilationTarget):
             text,
             re.MULTILINE,
         )
-        assert re.search(r"for \w+ := 0; len\(a1\) > \w+; \w+\+\+ \{", text)
+        # two loops walk a1. The first prints as a counted loop, or as the range loop RangeLoopRecovery makes of it once
+        # its body is a statement list; the second is a range loop either way. Neither writes a1, so the two forms of
+        # the first run the same iterations
+        assert len(re.findall(r"for \w+ := (?:0; len\(a1\) > \w+; \w+\+\+|range a1) \{", text)) == 2
 
     def check_register_parameters_are_bound(self):
         # arm64 calls push nothing: the Go ABIInternal convention must still match (it used to print "() int32" and

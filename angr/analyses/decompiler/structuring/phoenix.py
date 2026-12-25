@@ -45,6 +45,7 @@ from angr.analyses.decompiler.utils import (
     first_nonlabel_nonphi_statement,
     has_nonlabel_nonphi_statements,
     is_empty_or_label_only_node,
+    is_statement_terminating,
     last_node,
     remove_last_statement,
     remove_last_statements,
@@ -594,17 +595,40 @@ class PhoenixStructurer(StructurerBase):
                         # c = !c
                         if PhoenixStructurer._is_single_statement_block(node):
                             # the single-statement-block check is to ensure we don't execute any code before the
-                            # conditional jump. this way the entire node can be dropped.
+                            # conditional jump. this way the node's statement can be dropped.
                             edge_cond_left = self.cond_proc.recover_edge_condition(full_graph_raw, head_block, left)
-                            new_node = SequenceNode(node.addr, nodes=[left])
+                            # node's phi assignments stay at the start of the loop body, where the other while schemas
+                            # keep the head block. dephication deletes them after structuring; until then they are the
+                            # use that tells expression folding a value feeds the next iteration.
+                            phi_stmts = self._collect_phi_assignments(node)
+                            body: list[BaseNode | Block] = [left]
+                            if phi_stmts:
+                                phi_node = (
+                                    node.copy(statements=phi_stmts)
+                                    if isinstance(node, Block)
+                                    else Block(node.addr, 0, statements=phi_stmts)
+                                )
+                                body.insert(0, phi_node)
+                            new_node = SequenceNode(node.addr, nodes=body)
                             loop_node = LoopNode("while", edge_cond_left, new_node, addr=node.addr)
+                            # node's labels stay in front of the loop: an entry into the loop that becomes a goto later
+                            # still needs its target, and a goto there must test the loop condition again
+                            labels: list[Statement] = list(self._collect_labels(node))
+                            replacement = loop_node
+                            if labels:
+                                label_node = (
+                                    node.copy(statements=labels)
+                                    if isinstance(node, Block)
+                                    else Block(node.addr, 0, statements=labels)
+                                )
+                                replacement = SequenceNode(node.addr, nodes=[label_node, loop_node])
 
                             self.replace_nodes_both(
-                                node, loop_node, old_node_1=left, self_loop=False, drop_refinement_marks=True
+                                node, replacement, old_node_1=left, self_loop=False, drop_refinement_marks=True
                             )
 
                             # ensure the loop has only one successor: the right node
-                            self._remove_edges_except_overlay(loop_node, right)
+                            self._remove_edges_except_overlay(replacement, right)
 
                             return True, loop_node, right
                         # we generate a while-true loop instead
@@ -974,6 +998,8 @@ class PhoenixStructurer(StructurerBase):
 
         continue_edges: list[tuple[BaseNode, BaseNode]] = []
         outgoing_edges: list = []
+        # whether the do-while loop keeps statements of its latch (continue_node) in the loop body
+        latch_keeps_stmts = False
 
         # gotta pick one!
         # for now, we handle the most common case: both successors exist in the graph of the parent region, and
@@ -1008,6 +1034,7 @@ class PhoenixStructurer(StructurerBase):
             assert result_dowhile is not None
             loop_type = "do-while"
             continue_edges, outgoing_edges, continue_node, successor = result_dowhile
+            latch_keeps_stmts = not self._dowhile_latch_folds_into_condition(continue_node)
 
         if loop_type is None:
             # natural loop. select *any* exit edge to determine the successor
@@ -1067,19 +1094,25 @@ class PhoenixStructurer(StructurerBase):
                 else:
                     successor = next(iter(successor_and_edgecounts.keys()))
 
-            # an exit to a region successor whose only entry in the complete graph is this edge must not be virtualized:
-            # the target would be left without any predecessor in the enclosing region, where no schema can place it.
+            # exits to a region successor that has no entry in the complete graph besides this loop's exits must not be
+            # virtualized: the target would be left without any predecessor in the enclosing region, where no schema can
+            # place it.
             # such a target must be the loop successor instead (the loop is the only way into it, so it follows the
             # loop), provided that the current successor keeps an entry from elsewhere once its exits become gotos.
             # otherwise bail so that this region dissolves into its parent, where the target is a member and the
             # acyclic schemas structure it together with the loop (e.g. a shared error block whose other entries,
             # from loops that were structured earlier, have already become gotos).
+            exit_srcs_by_dst = defaultdict(list)
+            for src, dst in outgoing_edges:
+                exit_srcs_by_dst[dst].append(src)
             sole_entry_dsts = sorted(
-                {
+                (
                     dst
-                    for _, dst in outgoing_edges
-                    if dst is not successor and dst not in graph and self._region.complete_graph_entry_count(dst) == 1
-                },
+                    for dst, srcs in exit_srcs_by_dst.items()
+                    if dst is not successor
+                    and dst not in graph
+                    and self._region.complete_graph_entry_count(dst, excluding=srcs) == 0
+                ),
                 key=lambda n: n.addr,
             )
             if sole_entry_dsts:
@@ -1303,6 +1336,8 @@ class PhoenixStructurer(StructurerBase):
                             # drop this node
                             self._region.remove_node(dst)
 
+        # continue edges that stay in the loop body unchanged
+        kept_continue_edges = 0
         if len(continue_edges) > 1:
             # convert all but one (the one that is the farthest from the head, topological-wise) head-going edges into
             # continues
@@ -1325,7 +1360,37 @@ class PhoenixStructurer(StructurerBase):
                 # don't enter loops because we can't rewrite a goto edge as continue if the jump to the loop head is
                 # inside another loop
                 _, _, cont_block = self._find_node_going_to_dst(src, continue_node, enter_loops=False)
+                if latch_keeps_stmts:
+                    # a continue goes to the loop condition and would skip the statements that the latch keeps in the
+                    # loop body, so the edge stays in the loop body, where the latch is reached like any other node.
+                    # an edge from a node that may become the head of a switch (one that holds a switch's dispatch or
+                    # jumps to it; see _compute_switch_candidate) is different: the switch would take the latch in as
+                    # one of its cases and the loop would lose its latch, so that edge keeps its jump, which becomes a
+                    # goto.
+                    if cont_block is not None and self._compute_switch_candidate(src, fullgraph):
+                        self.virtualized_edges.add((src, continue_node))
+                        self._region.detach_edge(src, continue_node)
+                    else:
+                        kept_continue_edges += 1
+                    continue
                 if cont_block is None:
+                    src_succs = list(fullgraph.successors(src))
+                    if (
+                        src.addr not in self.jump_tables
+                        and len(src_succs) == 1
+                        and src_succs[0] is continue_node
+                        and self._may_fall_off_end(src)
+                    ):
+                        # src has no jump left to rewrite because it falls off its end into continue_node, its only
+                        # successor. removing the edge alone would let that path run into whatever follows src in the
+                        # loop body (such as the next case of a switch), so end src with an explicit continue. when
+                        # every path through src already ends in a jump, a return, a break or a continue, nothing
+                        # falls off its end and the continue could never run.
+                        self._region.detach_edge(src, continue_node)
+                        new_src = SequenceNode(src.addr, nodes=[src, ContinueNode(src.addr, continue_node.addr)])
+                        replacements[src] = new_src
+                        self.replace_nodes_both(src, new_src)
+                        continue
                     # cont_block is not found. but it's ok. one possibility is that src is a jump table head with one
                     # case being the loop head. in such cases, we can just remove the edge.
                     if src.addr not in self.jump_tables:
@@ -1392,7 +1457,8 @@ class PhoenixStructurer(StructurerBase):
             self._committed_loop_successors[loop_head.addr] = successor.addr
             self._cyclic_match_failed_version = None
 
-        return bool(outgoing_edges or len(continue_edges) > 1), False
+        # an edge left in the loop body is not a refinement
+        return bool(outgoing_edges or len(continue_edges) - kept_continue_edges > 1), False
 
     def _committed_loop_successor(self, loop_head) -> Any:
         """
@@ -2896,7 +2962,14 @@ class PhoenixStructurer(StructurerBase):
         node, whose conditional jump was consumed when the if-then was structured) falls through to its graph
         successor. When that successor is another case entry, the switch's successor or default node, or lies outside
         the region, the fallthrough must become an explicit jump: case reordering and goto handling only see jump
-        statements, and the case would otherwise fall into the case emitted after it.
+        statements, and the case would otherwise fall into the case emitted after it. The same holds when the switch
+        has a node_b and the body's only successor is some other node of the region, for example the block that every
+        case reaches when node_b is itself one of the cases. Without a node_b, that only successor is normally the
+        switch's own end, which nothing here identifies as such. The rule is left out there: the break that
+        _switch_handle_gotos would make of the jump leaves an empty block behind in the case. So a case that falls to
+        the end of a switch without a node_b still runs into the case emitted after it, unless it is emitted last.
+        Only a path that can go on past its last statement to that successor counts (see _may_continue_past); without
+        one, the jump would never run.
         """
         if not case_node.nodes:
             return
@@ -2904,22 +2977,22 @@ class PhoenixStructurer(StructurerBase):
             last_stmts = self.cond_proc.get_last_statements(case_node)
         except EmptyBlockNotice:
             return
-        if not any(
-            s is None or (isinstance(s, Statement) and not isinstance(s, (Jump, ConditionalJump, Return)))
-            for s in last_stmts
-        ):
-            return
+        successors = [
+            succ for succ in self._region.graph_with_successors.successors(entry_node) if succ is not entry_node
+        ]
         fallthroughs = [
             succ
-            for succ in self._region.graph_with_successors.successors(entry_node)
-            if succ is not entry_node
-            and (
-                succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
-            )
+            for succ in successors
+            if succ in case_entry_nodes or (not case_entries_only and (succ not in graph or succ.addr == node_b_addr))
         ]
+        if not fallthroughs and not case_entries_only and node_b_addr is not None and len(successors) == 1:
+            # the body falls off its end, and the only place that can go is this successor
+            fallthroughs = successors
         if len(fallthroughs) != 1:
             return
         target = fallthroughs[0]
+        if not any(self._may_continue_past(s, target.addr) for s in last_stmts):
+            return
         last = case_node.nodes[-1]
         jump = Jump(
             self.ail_manager.next_atom(),
@@ -2928,6 +3001,34 @@ class PhoenixStructurer(StructurerBase):
             ins_addr=last.addr,
         )
         case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
+
+    def _may_continue_past(self, stmt, successor_addr: int) -> bool:
+        """
+        Whether control can go on past stmt, the last statement on some path through a node, to the successor at
+        successor_addr that the node falls through to. A missing arm (None) can. A break can when it goes to that
+        successor: it leaves a loop or a switch nested in the node, and the node ends there. Any other jump or a return
+        cannot. Any other statement can, unless it is a call that does not return: the callee never returns, or the CFG
+        found no return from this call site, as for error() with a non-zero status, and left the call's block without
+        a fake-return edge.
+        """
+        if stmt is None:
+            return True
+        if isinstance(stmt, (BreakNode, ConditionalBreakNode)):
+            return stmt.target == successor_addr
+        if not isinstance(stmt, Statement) or isinstance(stmt, (Jump, ConditionalJump, Return)):
+            return False
+        if is_statement_terminating(stmt, self.kb.functions):
+            return False
+        ins_addr = stmt.tags.get("ins_addr")
+        if self.function is not None and ins_addr is not None:
+            for callsite in self.function.get_call_sites():
+                node = self.function.get_node(callsite)
+                if node is not None and node.addr <= ins_addr < node.addr + node.size:
+                    return any(
+                        data.get("type") == "fake_return"
+                        for _, _, data in self.function.transition_graph.out_edges(node, data=True)
+                    )
+        return True
 
     def _switch_default_node_needs_stub(self, graph: networkx.DiGraph, head_node, node_a, node_default) -> bool:
         """
@@ -4375,8 +4476,10 @@ class PhoenixStructurer(StructurerBase):
                 new_src = SequenceNode(
                     block.addr, nodes=[self._copy_without_last_statement(block), cond_node, goto1_node]
                 )
-        elif isinstance(last_stmt, Jump) and (
-            not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr
+        elif (
+            isinstance(last_stmt, Jump)
+            and (not isinstance(last_stmt.target, Const) or last_stmt.target.value == target_addr)
+            and not (detach and target_addr == dst.addr and self._falls_through_only_to(block, src, dst))
         ):
             # the jump already goes to dst
             pass
@@ -4423,6 +4526,26 @@ class PhoenixStructurer(StructurerBase):
         final_src = src if owner is not None else (new_src if new_src is not None else block)
         return not self._region.view_with_successors().has_edge(final_src, dst)
 
+    def _falls_through_only_to(self, block, src, dst) -> bool:
+        """
+        Whether a path through block ends without a jump while every edge out of block goes to dst, so that path
+        reaches dst through the edge alone. get_last_statement() returns the jump that ends one arm of a condition;
+        the arm without a jump needs a goto of its own once the edge is gone. An arm that ends in a call to a function
+        that does not return does not reach dst, so it needs no goto.
+        """
+        try:
+            last_stmts = self.cond_proc.get_last_statements(block)
+        except EmptyBlockNotice:
+            return False
+        if all(
+            isinstance(stmt, (Jump, BreakNode, ContinueNode))
+            or (isinstance(stmt, Statement) and is_statement_terminating(stmt, self.kb.functions))
+            for stmt in last_stmts
+        ):
+            return False
+        targets = {v for u, v in self._region.underlying_edge_pairs(src, dst) if u is block}
+        return bool(targets) and set(self._region.manager.graph.successors(block)) <= targets
+
     def _all_paths_transfer_control(self, node) -> bool:
         """Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue."""
         try:
@@ -4434,6 +4557,27 @@ class PhoenixStructurer(StructurerBase):
             or (isinstance(stmt, Jump) and isinstance(stmt.target, Const))
             for stmt in last_stmts
         )
+
+    def _may_fall_off_end(self, node) -> bool:
+        """
+        Whether some path through node reaches its end without a jump, a return, a break or a continue, so that control
+        falls through to whatever follows node. Unlike get_last_statements(), this does not look inside a loop: a loop
+        whose body ends in a jump still falls through when it exits. A node type that is not handled here counts as
+        falling through.
+        """
+        if isinstance(node, (SequenceNode, MultiNode)):
+            nodes = [nn for nn in node.nodes if not (isinstance(nn, Block) and not nn.statements)]
+            return not nodes or self._may_fall_off_end(nodes[-1])
+        if isinstance(node, Block):
+            if not node.statements:
+                return True
+            last_stmt = node.statements[-1]
+            return not (isinstance(last_stmt, Jump) or is_statement_terminating(last_stmt, self.kb.functions))
+        if isinstance(node, ConditionNode):
+            if node.true_node is None or node.false_node is None:
+                return True
+            return self._may_fall_off_end(node.true_node) or self._may_fall_off_end(node.false_node)
+        return not isinstance(node, (BreakNode, ContinueNode))
 
     def _should_use_multistmtexprs(self, node: Block | BaseNode) -> bool:
         """
@@ -4715,6 +4859,24 @@ class PhoenixStructurer(StructurerBase):
             return PhoenixStructurer._count_statements(node) == 1
         return False
 
+    def _dowhile_latch_folds_into_condition(self, latch: BaseNode) -> bool:
+        """
+        Whether a do-while loop that ends in latch keeps none of latch's statements in its body: latch has nothing but
+        its conditional jump and phi assignments, or _match_cyclic_dowhile moves its statements into the loop condition.
+        This mirrors the checks that _match_cyclic_dowhile makes on latch once its conditional jump is removed.
+
+        A continue that skips phi assignments skips nothing: the copies they need were inserted as ordinary statements
+        before structuring (GraphDephicationVVarMapping), and dephication deletes the phi assignments afterwards.
+        """
+        if not self._is_sequential_statement_block(latch):
+            return False
+        r = self._build_multistatementexpr_statements(latch)
+        if r is None:
+            return False
+        stmts, phi_stmts = r
+        # like the matcher, count the phi assignments towards the size limit
+        return not stmts or self._should_use_multistmtexprs(Block(latch.addr, 0, statements=stmts + phi_stmts))
+
     @staticmethod
     def _is_sequential_statement_block(node: BaseNode | Block) -> bool:
         """
@@ -4796,6 +4958,14 @@ class PhoenixStructurer(StructurerBase):
             return [stmt for stmt in node.statements if isinstance(stmt, Label)]
         if isinstance(node, (SequenceNode, MultiNode)):
             return [label for n in node.nodes for label in PhoenixStructurer._collect_labels(n)]
+        return []
+
+    @staticmethod
+    def _collect_phi_assignments(node) -> list[Statement]:
+        if isinstance(node, Block):
+            return [stmt for stmt in node.statements if is_phi_assignment(stmt)]
+        if isinstance(node, (SequenceNode, MultiNode)):
+            return [stmt for n in node.nodes for stmt in PhoenixStructurer._collect_phi_assignments(n)]
         return []
 
     @staticmethod
