@@ -775,7 +775,7 @@ class Decompiler(Analysis):
                     **self.options_to_params(self.options_by_class["codegen"]),
                     **(
                         {"func_prototype": clinic.decompiled_prototype}
-                        if clinic.hidden_result_pointer_upgraded
+                        if (clinic.hidden_result_pointer_upgraded or clinic.reference_args_shown_as_pointers)
                         and issubclass(self._codegen_cls, CStructuredCodeGenerator)
                         else {}
                     ),

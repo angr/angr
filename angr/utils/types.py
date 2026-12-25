@@ -14,6 +14,7 @@ from angr.sim_type import (
     SimTypeFunction,
     SimTypePointer,
     SimTypeRef,
+    SimTypeReference,
     SimUnion,
     TypeRef,
 )
@@ -160,11 +161,19 @@ def dereference_simtype(
         }
         return real_union
     if isinstance(t, SimTypePointer):
+        real_type = resolve_pointer_alias(t, type_collections)
+        if real_type is not None:
+            return dereference_simtype(real_type, type_collections, memo=memo, keep_missing=keep_missing, arch=arch)
         real_ptr = cast(SimTypePointer, _archify(t))
         real_ptr.pts_to = dereference_simtype(
             t.pts_to, type_collections, memo=memo, keep_missing=keep_missing, arch=arch
         )
         return real_ptr
+    if isinstance(t, SimTypeReference):
+        # a C++ reference, such as the const RECT & that MSVC mangles as a reference to struct tagRECT
+        real_ref = cast(SimTypeReference, _archify(t))
+        real_ref.refs = dereference_simtype(t.refs, type_collections, memo=memo, keep_missing=keep_missing, arch=arch)
+        return real_ref
     if isinstance(t, SimTypeArray):
         real_arr = cast(SimTypeArray, _archify(t))
         real_arr.elem_type = dereference_simtype(
@@ -184,6 +193,19 @@ def dereference_simtype(
         )
         return real_func
     return t if arch is None else t.with_arch(arch)
+
+
+def resolve_pointer_alias(t: SimTypePointer, type_collections: list[SimTypeCollection]) -> SimType | None:
+    """
+    The type that pointer `t` is in one of `type_collections` when it points to a struct tag that the collection
+    declares a pointer type for, such as HWND for ``struct HWND__ *``. None otherwise.
+    """
+    if isinstance(t.pts_to, SimTypeRef) and t.pts_to.name is not None:
+        for tc in type_collections:
+            real_type = tc.get_pointer_alias(t.pts_to.name)
+            if real_type is not None:
+                return real_type
+    return None
 
 
 def type_collections_for_lib(libname: str | None) -> list[SimTypeCollection]:

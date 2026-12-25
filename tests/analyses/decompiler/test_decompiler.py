@@ -6331,6 +6331,55 @@ class TestDecompiler(unittest.TestCase):
             is not None
         )
 
+    def test_decompiling_msvc_methods_taking_win32_structs_x86(self, decompiler_options=None):
+        # the exported names spell the tags windef.h declares the types under: SetPos(RECT, bool) is
+        # ?SetPos@CControl@@QAEXUtagRECT@@_N@Z and SetOwner(HWND) is ?SetOwner@CControl@@QAEXPAUHWND__@@@Z
+        bin_path = os.path.join(test_location, "i386", "windows", "msvc_win32_struct_tags.dll")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+
+        f = proj.kb.functions["?SetPos@CControl@@QAEXUtagRECT@@_N@Z"]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        print_decompilation_result(d)
+        assert d.codegen is not None and d.codegen.text is not None
+        text = d.codegen.text
+        # the RECT takes its 16 bytes of the stack, so the flag is read from its own slot after them
+        assert re.search(r"\bRECT arg_0, bool arg_1\)", text) is not None
+        for field in ("left", "top", "right", "bottom"):
+            assert f"arg_0.{field}" in text
+        assert "if (arg_1)" in text
+        assert "&arg_1" not in text
+
+        f = proj.kb.functions["?SetOwner@CControl@@QAEXPAUHWND__@@@Z"]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        print_decompilation_result(d)
+        assert d.codegen is not None and d.codegen.text is not None
+        text = d.codegen.text
+        assert re.search(r"\bHWND arg_0\)", text) is not None
+        assert "HWND__" not in text
+
+    def test_decompiling_msvc_method_taking_win32_struct_by_reference_x64(self, decompiler_options=None):
+        bin_path = os.path.join(test_location, "x86_64", "windows", "msvc_win32_struct_tags.dll")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+
+        f = proj.kb.functions["?SetPos@CControl@@QEAAXUtagRECT@@_N@Z"]
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        print_decompilation_result(d)
+        assert d.codegen is not None and d.codegen.text is not None
+        text = d.codegen.text
+        # a RECT is 16 bytes, so the Microsoft x64 convention passes the address of the caller's copy in rdx, and the
+        # flag stays in r8
+        assert re.search(r"\bRECT \*arg_0, bool arg_1\)", text) is not None
+        for field in ("left", "top", "right", "bottom"):
+            assert f"arg_0->{field}" in text
+        assert "if (!arg_1)" in text
+        # only the decompiled view shows the pointer; the function's prototype still declares the struct by value
+        assert f.prototype is not None
+        assert not isinstance(f.prototype.args[1], SimTypePointer)
+
     def test_decompiling_msvcrt_IsExceptionObjectToBeDestroyed(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "vcruntime_test.exe")
 
