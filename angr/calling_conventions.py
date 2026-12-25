@@ -3536,6 +3536,10 @@ class SimCCPowerPC(SimCC):
     FP_RETURN_VAL = SimLyingRegArg("fpr1")  # single-precision values travel as doubles
     ARCH = archinfo.ArchPPC32
 
+    @property
+    def fp_args(self):
+        return SerializableListIterator([SimRegArg(reg, self.arch.registers[reg][1]) for reg in self.FP_ARG_REGS])
+
 
 class SimCCPowerPCLinuxSyscall(SimCCSyscall):
     # TODO: Make sure all the information is correct
