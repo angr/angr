@@ -65,8 +65,14 @@ class TestCFGFastQueueEmpty(unittest.TestCase):
             assert set_union_order(batches) == list(expected)
 
     def test_rust_stages_match_python_stages(self):
-        for arch in ("x86_64", "i386", "armel"):
-            path = os.path.join(test_location, arch, "fauxware")
+        # the Rust block scan leaves the runtime.deferreturn call sites of langdetect_go.exe to Python
+        for parts in (
+            ("x86_64", "fauxware"),
+            ("i386", "fauxware"),
+            ("armel", "fauxware"),
+            ("i386", "windows", "langdetect_go.exe"),
+        ):
+            path = os.path.join(test_location, *parts)
             proj = angr.Project(path, auto_load_libs=False)
             cfg = proj.analyses.CFGFast(normalize=True)
             assert cfg._block_scan_stats is not None

@@ -227,6 +227,7 @@ struct QueueEmptyStats {
     f_pending_nonempty: u64,
     f_pop_undecided: u64,
     seed_stage_in_python: u64,
+    go_deferreturn_in_python: u64,
     g_eh_enter: u64,
     g_eh_parse_in_python: u64,
     h_enter: u64,
@@ -243,7 +244,7 @@ struct QueueEmptyStats {
 }
 
 impl QueueEmptyStats {
-    fn items(&self) -> [(&'static str, u64); 31] {
+    fn items(&self) -> [(&'static str, u64); 32] {
         [
             ("qe:calls", self.calls),
             ("qe:A.pending_nonempty", self.a_pending_nonempty),
@@ -263,6 +264,7 @@ impl QueueEmptyStats {
             ("qe:F.pending_nonempty", self.f_pending_nonempty),
             ("qe:F.pop_undecided", self.f_pop_undecided),
             ("qe:seed_stage_in_python", self.seed_stage_in_python),
+            ("qe:go_deferreturn_in_python", self.go_deferreturn_in_python),
             ("qe:G.eh_enter", self.g_eh_enter),
             ("qe:G.eh_parse_in_python", self.g_eh_parse_in_python),
             ("qe:H.eh_addrs_enter", self.h_enter),
@@ -3414,6 +3416,17 @@ impl BlockScanner {
             self.qe.seed_stage_in_python += 1;
             return Ok(Step::Return(RUN_SEED_STAGE));
         };
+        if resume != RUN_EH_PARSE_STAGE
+            && ctx
+                .cfg
+                .getattr(intern!(py, "_go_deferreturn_sites"))?
+                .is_truthy()?
+        {
+            // _queue_empty_go_deferreturn_stage attaches the deferreturn call sites of Go functions before any other
+            // source queues a job
+            self.qe.go_deferreturn_in_python += 1;
+            return Ok(Step::Return(RUN_SEED_STAGE));
+        }
         if resume != RUN_EH_PARSE_STAGE && seed.use_eh_frame {
             self.qe.g_eh_enter += 1;
             // the parsers of _queue_empty_eh_parse_stage only work on X86 binaries

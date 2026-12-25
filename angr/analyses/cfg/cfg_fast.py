@@ -16,6 +16,7 @@ import networkx
 import pyvex
 from archinfo import Endness
 from archinfo.arch_arm import ArchARM, get_real_address_if_arm, is_arm_arch
+from cle.address_translator import AT
 from pyvex.lifting.libvex import LibVEXLifter, _libvex_lock
 from pyvex.lifting.lift_function import lifters as pyvex_lifters
 from pyvex.lifting.lift_function import postprocessors as pyvex_postprocessors
@@ -596,6 +597,8 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         self._go_noreturn_funcs: dict[int, str] = {}
         self._go_resuming_funcs: dict[int, str] = {}
         self._go_stack_growth_funcs: dict[int, str] = {}
+        # entry of each Go function -> its runtime.deferreturn call site, from the pclntab
+        self._go_deferreturn_sites: dict[int, int] = {}
 
         # when True, jump/call targets loaded from registered read-only regions (e.g. PE IAT slots) are
         # constant-folded at lift time and consumed in _create_jobs without invoking indirect jump resolvers
@@ -1163,6 +1166,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         ):
             seed_stage = None
             if self._base_state is None and self._methods_unchanged(
+                "_queue_empty_go_deferreturn_stage",
                 "_queue_empty_eh_parse_stage",
                 "_queue_empty_deferred_ijr_stage",
                 "_tidy_new_memory_data",
@@ -1693,6 +1697,7 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                 len(self._go_resuming_funcs),
             )
         self._apply_go_noreturn_funcs(create=True)
+        self._go_deferreturn_sites = self._find_go_deferreturn_sites()
 
         # Initialize variables used during analysis
         self._predecessor_dependent_calls = {}
@@ -2427,6 +2432,9 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                 self._insert_job(job)
                 return
 
+        if self._queue_empty_go_deferreturn_stage():
+            return
+
         if self._queue_empty_eh_parse_stage():
             return
 
@@ -2475,6 +2483,21 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                 self._register_analysis_job(addr, job)
 
         self._queue_empty_deferred_ijr_stage()
+
+    def _queue_empty_go_deferreturn_stage(self) -> bool:
+        """
+        Attach the runtime.deferreturn call sites of Go functions that no branch has reached.
+
+        :return: True if a job was queued. False otherwise.
+        """
+        if not self._go_deferreturn_sites:
+            return False
+
+        jobs = self._create_go_deferreturn_jobs()
+        for job in jobs:
+            self._insert_job(job)
+            self._register_analysis_job(job.func_addr, job)
+        return bool(jobs)
 
     def _queue_empty_eh_parse_stage(self) -> bool:
         """
@@ -7400,6 +7423,60 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         # LanguageDetector is the authority, but it costs seconds on binaries with large symbol
         # tables, so only consult it once a cheap marker suggests Go.
         return has_go_hint(self.project) and "go" in self.project.languages()
+
+    def _find_go_deferreturn_sites(self) -> dict[int, int]:
+        """
+        Map the entry of every Go function that has a runtime.deferreturn call site, as its pclntab record gives it,
+        to that call site.
+        """
+        sites = {}
+        for obj in self.project.loader.all_objects:
+            tab = getattr(obj, "gopclntab", None)
+            if tab is None:
+                continue
+            for func in tab.functions:
+                if not 0 < func.deferreturn < func.size:
+                    continue
+                entry = AT.from_lva(func.addr, obj).to_mva()
+                site = entry + func.deferreturn
+                if self._inside_regions(entry) and self._inside_regions(site):
+                    sites[entry] = site
+        return sites
+
+    def _create_go_deferreturn_jobs(self) -> list[CFGJob]:
+        """
+        Attach every runtime.deferreturn call site that no branch has reached to its Go function.
+
+        When a deferred call recovers a panic, the Go runtime resumes the panicking frame at this call. If all of a
+        function's defers are open-coded, nothing in the function branches there, and the complete scan would make the
+        code a function of its own. Each such site gets an exception edge from the function's last call before it,
+        other than a stack-growth call; after a call in the body the stack pointer is the one the site runs with.
+        """
+        jobs = []
+        sites, self._go_deferreturn_sites = self._go_deferreturn_sites, {}
+        for entry, site in sites.items():
+            # a site that decoded code already covers is reached, possibly inside a block that starts at the nop
+            # before it
+            if self._seg_list.is_occupied(site) or not self.kb.functions.contains_addr(entry):
+                continue
+            func = self.kb.functions.get_by_addr(entry)
+            callsites = [
+                addr
+                for addr in func.get_call_sites()
+                if addr < site and func.get_call_target(addr) not in self._go_stack_growth_funcs
+            ]
+            if not callsites:
+                continue
+            src_addr = max(callsites)
+            src_node = self.model.get_any_node(src_addr)
+            if src_node is None or src_node.function_address != entry or not src_node.instruction_addrs:
+                continue
+            ins_addr = src_node.instruction_addrs[-1]
+            assert isinstance(ins_addr, int)
+            jobs += self._create_jobs(
+                site, "Ijk_Exception", entry, None, src_addr, src_node, ins_addr, DEFAULT_STATEMENT, None
+            )
+        return jobs
 
     def _apply_go_noreturn_funcs(self, create: bool = False) -> None:
         """
