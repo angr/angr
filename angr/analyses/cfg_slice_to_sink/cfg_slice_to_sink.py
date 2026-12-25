@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import reduce
 from typing import Any
 
 from .transitions import merge_transitions
@@ -35,11 +34,7 @@ class CFGSliceToSink:
         """
         :return List[Tuple[int,int]]: The list of transitions as pairs of (source, destination).
         """
-        return reduce(
-            lambda acc, source: acc + [(source, destination) for destination in self._transitions[source]],
-            self._transitions.keys(),
-            [],
-        )
+        return [(src, dst) for src, destinations in self._transitions.items() for dst in destinations]
 
     @property
     def target(self):
@@ -55,7 +50,7 @@ class CFGSliceToSink:
 
     @property
     def _destinations(self):
-        return set(reduce(lambda acc, destinations: acc + destinations, self._transitions.values(), []))
+        return {dst for destinations in self._transitions.values() for dst in destinations}
 
     @property
     def nodes(self) -> list[int]:

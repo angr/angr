@@ -14,9 +14,9 @@ def slice_callgraph(callgraph, cfg_slice_to_sink):
         The representation of the slice, containing the data to update the callgraph from.
     """
 
-    edges_to_remove = list(filter(lambda e: not cfg_slice_to_sink.path_between(*e), callgraph.edges()))
-
-    nodes_to_remove = list(filter(lambda node: node not in cfg_slice_to_sink.nodes, callgraph.nodes()))
+    edges_to_remove = [e for e in callgraph.edges() if not cfg_slice_to_sink.path_between(*e)]
+    keep = set(cfg_slice_to_sink.nodes)
+    nodes_to_remove = [node for node in callgraph.nodes() if node not in keep]
 
     callgraph.remove_edges_from(edges_to_remove)
     callgraph.remove_nodes_from(nodes_to_remove)
@@ -37,16 +37,10 @@ def slice_cfg_graph(graph, cfg_slice_to_sink):
     :return networkx.DiGraph: The sliced graph.
     """
 
-    def _edge_in_slice_transitions(transitions, edge):
-        if edge[0].addr not in transitions:
-            return False
-        return edge[1].addr in cfg_slice_to_sink.transitions[edge[0].addr]
-
-    edges_to_remove = list(
-        filter(lambda edge: not _edge_in_slice_transitions(cfg_slice_to_sink.transitions, edge), graph.edges())
-    )
-
-    nodes_to_remove = list(filter(lambda node: node.addr not in cfg_slice_to_sink.nodes, graph.nodes()))
+    transitions = cfg_slice_to_sink.transitions
+    edges_to_remove = [(u, v) for u, v in graph.edges() if v.addr not in transitions.get(u.addr, ())]
+    keep = set(cfg_slice_to_sink.nodes)
+    nodes_to_remove = [node for node in graph.nodes() if node.addr not in keep]
 
     graph.remove_edges_from(edges_to_remove)
     graph.remove_nodes_from(nodes_to_remove)
@@ -80,7 +74,8 @@ def slice_function_graph(function_graph, cfg_slice_to_sink):
     :return networkx.DiGraph: The sliced graph.
     """
 
-    nodes_to_remove = list(filter(lambda node: node.addr not in cfg_slice_to_sink.nodes, function_graph.nodes()))
+    keep = set(cfg_slice_to_sink.nodes)
+    nodes_to_remove = [node for node in function_graph.nodes() if node.addr not in keep]
 
     function_graph.remove_nodes_from(nodes_to_remove)
 
