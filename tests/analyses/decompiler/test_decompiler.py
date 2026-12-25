@@ -1057,6 +1057,29 @@ class TestDecompiler(unittest.TestCase):
                 re.DOTALL,
             )
 
+    def _setup_decompiling_switch_break_reaches_the_voted_switch_end(self):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "switch_break_tail")
+        p = angr.Project(bin_path, auto_load_libs=False)
+        cfg = p.analyses[CFGFast].prep()(data_references=True, normalize=True)
+        func = cfg.functions["dispatch"]
+        return p, cfg, func
+
+    @structuring_algo("sailr")
+    def test_decompiling_switch_break_reaches_the_voted_switch_end(
+        self, decompiler_options_dict: DecompilerOptionsDict
+    ):
+        # dispatch(): case 3 leaves the switch for "return fallback(p)", which the p->ready guard also reaches. once
+        # that exit is a goto, the switch has no successor and its end is voted; the break it becomes must be
+        # followed by the fallback call, not fall off the end of the function
+        p, cfg, func = self._setup_decompiling_switch_break_reaches_the_voted_switch_end()
+        snapshot = KnowledgeBaseSnapshot(p.kb, included_plugins=SNAPSHOT_PLUGINS)
+        for decompiler_options in decompiler_options_dict.values():
+            snapshot.restore()
+            dec = p.analyses[Decompiler].prep(fail_fast=True)(func, cfg=cfg.model, options=decompiler_options)
+            assert dec.codegen is not None and dec.codegen.text is not None
+            print_decompilation_result(dec)
+            assert re.search(r"\bbreak;.*\n\s*return fallback\([^;]*\);\s*\}\s*$", dec.codegen.text, re.DOTALL)
+
     def _setup_decompiling_no_arguments_in_variable_list(self):
         bin_path = os.path.join(test_location, "x86_64", "test_arrays")
         p = angr.Project(bin_path, auto_load_libs=False)
