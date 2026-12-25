@@ -534,14 +534,16 @@ class ReachingDefinitionsAnalysis(
                 node_parents,
             )
 
-        state = engine.process(
-            state,
-            block=block,
-            fail_fast=self._fail_fast,
-            visited_blocks=self._visited_blocks,
-            dep_graph=self._dep_graph,
-            model=self.model,
-        )
+        # An empty return site still has node observations, but no bytes for VEX to lift.
+        if not (isinstance(block, Block) and block.size == 0):
+            state = engine.process(
+                state,
+                block=block,
+                fail_fast=self._fail_fast,
+                visited_blocks=self._visited_blocks,
+                dep_graph=self._dep_graph,
+                model=self.model,
+            )
 
         self._node_iterations[block_key] += 1
 
