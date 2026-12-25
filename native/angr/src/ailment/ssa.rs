@@ -1508,11 +1508,11 @@ type RegDefs = IndexMap<(i64, u32), (usize, i64)>;
 /// not change it. Blocks are expected to have distinct ``(addr, idx)``.
 #[pyclass(name = "UsesDefs", module = "angr.rustylib.ailment")]
 pub struct UsesDefs {
-    blocks: Vec<Arc<BlockDefUse>>,
+    pub(crate) blocks: Vec<Arc<BlockDefUse>>,
     /// ``(addr, idx)`` of each block -> its index in ``blocks``
     block_index: HashMap<(i64, i64), u32>,
-    defs: IndexMap<i64, SiteRef>,
-    uses: IndexMap<i64, Vec<SiteRef>>,
+    pub(crate) defs: IndexMap<i64, SiteRef>,
+    pub(crate) uses: IndexMap<i64, Vec<SiteRef>>,
     /// ``AILCodeLocation`` of the statements asked about so far, per block
     locs: Vec<Vec<Option<Py<PyAny>>>>,
     /// varid -> the list ``vvar_uses`` returned
@@ -1561,7 +1561,7 @@ impl UsesDefs {
     }
 
     /// A later phi of a varid replaces an earlier one and keeps its position.
-    fn phis(&self) -> &IndexMap<i64, SiteRef> {
+    pub(crate) fn phis(&self) -> &IndexMap<i64, SiteRef> {
         self.phi_index.get_or_init(|| {
             let mut index = IndexMap::new();
             for (bi, du) in self.blocks.iter().enumerate() {
