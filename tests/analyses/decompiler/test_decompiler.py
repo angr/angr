@@ -7428,6 +7428,28 @@ class TestDecompiler(unittest.TestCase):
         assert "__unsupported_jumpkind_Ijk_NoDecode(), " in text
         assert "__unsupported_jumpkind_Ijk_NoDecode();\n," not in text
 
+    def test_decompiling_nuttx_return_type_wider_than_r0(self, decompiler_options=None):
+        # once nxtask_spawn_exec (0x8002295) has been decompiled, type inference gives the value task_spawn
+        # (0x8002309) returns in r0 the type unsigned int[2]. Stored as task_spawn's return type, it reached the
+        # calling convention whenever a later decompilation looked at a call to task_spawn, and posix_spawnattr_init
+        # (0x8004f9d) came out empty
+        bin_path = os.path.join(test_location, "armel", "nuttx_cortexm_stripped")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        for addr in (0x8002295, 0x8002309):
+            proj.analyses.Decompiler(proj.kb.functions[addr], cfg=cfg.model, options=decompiler_options)
+
+        task_spawn = proj.kb.functions[0x8002309]
+        assert task_spawn.prototype is not None and task_spawn.prototype.returnty is not None
+        assert not isinstance(task_spawn.prototype.returnty, SimTypeArray)
+        assert task_spawn.prototype.returnty.with_arch(proj.arch).size == 32
+
+        dec = proj.analyses.Decompiler(proj.kb.functions[0x8004F9D], cfg=cfg.model, options=decompiler_options)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert not dec.errors
+        assert "memset(" in dec.codegen.text
+
     def test_decompiling_assign_ite(self, decompiler_options=None):
         bin_path = os.path.join(test_location, "x86_64", "decompiler", "ite.o")
         proj = angr.Project(bin_path, auto_load_libs=False)
