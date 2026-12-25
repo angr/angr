@@ -11,7 +11,8 @@ import angr
 from angr.analyses.decompiler.cross_function_type_inference import CrossFunctionTypeInference
 from angr.analyses.decompiler.struct_union import pointer_to_layout
 from angr.enums import Flavors
-from angr.sim_type import SimStruct, SimTypeInt, SimTypePointer
+from angr.sim_type import SimStruct, SimTypeFunction, SimTypeInt, SimTypePointer
+from angr.utils.types import dereference_simtype
 from tests.common import bin_location
 
 test_location = os.path.join(bin_location, "tests")
@@ -27,6 +28,23 @@ class TestUnionStructPointerMembers(unittest.TestCase):
         function = project.kb.functions.function(addr=0, create=True)
         assert function is not None
         return project.arch, CrossFunctionTypeInference(project, project.kb, function, Flavors.DEFAULT_FLAVOR)
+
+    def test_union_preserves_named_argument(self):
+        arch, inference = self._inference()
+        angr.procedures.definitions.load_win32_type_collections()
+        win32 = angr.SIM_TYPE_COLLECTIONS["win32"]
+        driver = dereference_simtype(win32.get("DRIVER_OBJECT"), [win32])
+        ptr = SimTypePointer(driver).with_arch(arch)
+        callee = inference.function
+        callee.set_prototype(inference.flavor, SimTypeFunction([ptr], SimTypeInt()).with_arch(arch))
+        key = (callee.addr, 0)
+        inference._state.arg_accessed_fields[key] = {0x60: 64}
+        union = inference._union_of_evidence([ptr, *inference._contributor_evidence(*key, ptr)])
+        assert union is not None
+        inference._propagate_arg_struct_to_callees([key], SimTypePointer(union[0]).with_arch(arch))
+
+        assert callee.get_prototype(inference.flavor).args[0] == ptr
+        assert inference.pushed_union_for_argument(0) is None
 
     def test_member_points_to_the_union_of_the_member_structs(self):
         arch, inference = self._inference()
