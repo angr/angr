@@ -10,7 +10,7 @@ from typing import Any
 import archinfo
 import cle
 
-from angr.angrdb.models import DbObject
+from angr.angrdb.models import DbInformation, DbObject
 from angr.errors import AngrCorruptDBError, AngrDBError
 
 _l = logging.getLogger(__name__)
@@ -96,6 +96,10 @@ class LoaderSerializer:
 
     @staticmethod
     def dump(session, loader):
+        # the database may already hold a value from an earlier dump
+        session.query(DbInformation).filter_by(key="loader_perform_relocations").delete()
+        session.add(DbInformation(key="loader_perform_relocations", value=json.dumps(loader._perform_relocations)))
+
         main_object_in_db = loader.main_object
         skip_mainbin, new_main_obj = LoaderSerializer.should_skip_main_binary(loader)
         if skip_mainbin and new_main_obj is not None:
@@ -182,7 +186,12 @@ class LoaderSerializer:
         if main_bin is None:
             raise AngrCorruptDBError("Corrupt database: No main object.")
 
-        loader = cle.Loader(main_bin, preload_libs=lib_paths, main_opts=main_opts, lib_opts=lib_opts)
+        loader_options = {}
+        perform_relocations = session.query(DbInformation.value).filter_by(key="loader_perform_relocations").scalar()
+        if perform_relocations is not None:
+            loader_options["perform_relocations"] = decoder.decode(perform_relocations)
+
+        loader = cle.Loader(main_bin, preload_libs=lib_paths, main_opts=main_opts, lib_opts=lib_opts, **loader_options)
 
         loader._main_binary_path = main_path
         # fix the binary name of each loaded object
