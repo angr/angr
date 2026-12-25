@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from angr.ailment.expression import Const, Load, RustEnum, StackBaseOffset, Struct, VirtualVariable
-from angr.ailment.statement import Return, Store
+from angr.ailment.statement import ConditionalJump, Jump, Return, Store
 from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
 from angr.analyses.decompiler.mixins.srda_mixin import SRDAMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -19,7 +19,7 @@ from angr.rust.sim_type import (
     RustSimTypeResult,
     RustSimTypeUnit,
 )
-from angr.utils.ail import extract_vvar_and_offset
+from angr.utils.ail import extract_vvar_and_offset, has_call
 
 
 class StructReturnSimplifier(OptimizationPass, SRDAMixin, CFGTransformationMixin):
@@ -118,24 +118,43 @@ class StructReturnSimplifier(OptimizationPass, SRDAMixin, CFGTransformationMixin
                     return RustEnum(self.manager.next_atom(), variant.name, [new_expr], returnty.size)
         return struct
 
-    def collect_ret_expr(self, path):
+    def collect_ret_expr(self, path, kept_stores=()):
+        """
+        Collect the stores to arg0 on a path into the value it returns.
+
+        :param path:        The path, from the block that starts storing to arg0 to a return block.
+        :param kept_stores: Stores an earlier path kept for their call. They are not collected again: on that path
+                            a later store overwrote them, and that path's return already holds the field.
+        :return:            The returned value, the stores to remove from each block, and the stores kept for their
+                            call; (None, None, []) when the path returns nothing through arg0.
+        """
         fields = {}
+        field_stores = {}
         stmts_to_remove = defaultdict(list)
+        kept = []
         for block in path:
             for stmt in block.statements:
-                if isinstance(stmt, Store):
+                if isinstance(stmt, Store) and not any(stmt is k for k in kept_stores):
                     vvar, offset = extract_vvar_and_offset(stmt.addr)
                     if vvar and vvar.was_parameter and vvar.varid == 0:
+                        if offset in field_stores:
+                            prev_block, prev_stmt = field_stores[offset]
+                            if has_call(prev_stmt.data):
+                                # A later store overwrites this field, so this value is not returned. Keep the store
+                                # for its call; only a store in path[0] survives, since _analyze removes path[1:].
+                                stmts_to_remove[prev_block].remove(prev_stmt)
+                                kept.append(prev_stmt)
                         fields[offset] = stmt.data
+                        field_stores[offset] = block, stmt
                         stmts_to_remove[block].append(stmt)
         existing_vvar = self.get_existing_vvar(fields, path[0])
         if existing_vvar:
-            return existing_vvar, stmts_to_remove
+            return existing_vvar, stmts_to_remove, kept
         if 0 in fields:
             struct_ty = self._build_struct_ty(fields)
             result = Struct(self.manager.next_atom(), struct_ty.name, fields, struct_ty.offsets, struct_ty.size)
-            return self.try_convert_to_enum(result), stmts_to_remove
-        return None, None
+            return self.try_convert_to_enum(result), stmts_to_remove, kept
+        return None, None, []
 
     def _analyze(self, cache=None):
         ret_blocks = set()
@@ -144,15 +163,30 @@ class StructReturnSimplifier(OptimizationPass, SRDAMixin, CFGTransformationMixin
                 ret_blocks.add(block)
 
         blocks_to_remove = set()
+        # Paths can share their first block. A store one path kept for its call stays there, and a later path must
+        # not take it for its own return value: its return would replace the first one, and the call the first
+        # return took from a later block would be lost.
+        kept_stores = []
         paths = Pathfinder(self._graph, self).find_ret2arg0_paths()
         for path in paths:
-            ret_expr, stmts_to_remove = self.collect_ret_expr(path)
+            ret_expr, stmts_to_remove, kept = self.collect_ret_expr(path, kept_stores)
             if ret_expr and stmts_to_remove is not None:
+                kept_stores.extend(kept)
                 for block in path[1:]:
                     blocks_to_remove.add(block)
                 head_block = path[0]
-                ret = Return(self.manager.next_atom(), [ret_expr], **head_block.statements[-1].tags)
-                head_block.statements[-1] = ret
+                last_stmt = head_block.statements[-1]
+                if isinstance(last_stmt, (Jump, ConditionalJump, Return)):
+                    # the return replaces the head's exit into the path; a ConditionalJump also loses its other edge
+                    head_block.statements[-1] = Return(self.manager.next_atom(), [ret_expr], **last_stmt.tags)
+                else:
+                    # The head falls through into the rest of the path, so its last statement is work that must
+                    # stay, often a call. The return goes after it. clobber_defs and extra_defs name definitions
+                    # that statement makes (a call defines the registers it clobbers); the return does not make them.
+                    ret_tags = dict(last_stmt.tags)
+                    ret_tags.pop("clobber_defs", None)
+                    ret_tags.pop("extra_defs", None)
+                    head_block.statements.append(Return(self.manager.next_atom(), [ret_expr], **ret_tags))
                 for block, stmts in stmts_to_remove.items():
                     for stmt in stmts:
                         if stmt in block.statements:
