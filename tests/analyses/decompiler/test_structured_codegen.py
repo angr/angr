@@ -108,6 +108,67 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(32, 64, value=3) == "(unsigned long long)3"
 
 
+class TestFPOperandRendering(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(test_location, "decompiler_fp", "fp_basic_amd64_default_O0")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        codegen = proj.analyses.Decompiler(cfg.functions["square_f32"], cfg=cfg.model).codegen
+        assert isinstance(codegen, CStructuredCodeGenerator)
+        cls.codegen = codegen
+
+    def test_negate_low_lane(self):
+        lane = Expr.Convert(1, 64, 32, False, Expr.Const(0, 0x3FC00000, 64))
+        neg = self.codegen._handle(Expr.UnaryOp(2, Expr.UnaryOpKind.NegF, lane))
+        assert neg.c_repr().startswith("-__int_as_float((unsigned int)")
+        assert isinstance(neg.type, SimTypeFloat)
+        integer_neg = self.codegen._handle(Expr.UnaryOp(3, Expr.UnaryOpKind.Neg, lane))
+        assert isinstance(integer_neg.type, SimTypeInt)
+
+    def test_convert_float_bits_to_int(self):
+        lane = Expr.Convert(1, 64, 32, False, Expr.Const(0, 0x3FC00000, 64))
+        conv = Expr.Convert(2, 32, 32, True, lane, Expr.Convert.TYPE_FP, Expr.Convert.TYPE_INT)
+        result = self.codegen._handle(conv)
+        assert isinstance(result.type, SimTypeInt)
+        assert result.c_repr().startswith("(int)__int_as_float(")
+
+    def test_vector_and_half_precision_keep_their_width(self):
+        lane = Expr.Convert(1, 128, 64, False, Expr.Const(0, 0, 128))
+        add = Expr.BinaryOp(2, Expr.BinaryOpKind.AddFV, [lane, lane], vector_count=2, vector_size=32)
+        result = self.codegen._handle(add)
+        assert isinstance(result, CBinaryOp) and isinstance(result.lhs, CTypeCast)
+        sqrt = self.codegen._handle(Expr.UnaryOp(3, Expr.UnaryOpKind.SqrtV, lane))
+        assert isinstance(sqrt, CUnaryOp) and isinstance(sqrt.operand, CTypeCast)
+        half = Expr.Convert(3, 32, 16, False, Expr.Const(0, 0, 32))
+        widen = Expr.Convert(4, 16, 32, False, half, Expr.Convert.TYPE_FP, Expr.Convert.TYPE_FP)
+        result = self.codegen._handle(widen)
+        assert isinstance(result, CTypeCast) and result.src_type.size == 16
+
+    def test_dereference_reads_float_bits(self):
+        cg = self.codegen
+        int_ptr = SimTypePointer(SimTypeInt()).with_arch(cg.project.arch)
+        addr = _RenderedExpression("p", int_ptr, codegen=cg)
+        load = Expr.Load(1, Expr.Const(0, 0, 64), 4, archinfo.Endness.LE)
+        for ptr in (addr, CTypeCast(None, int_ptr, addr, codegen=cg)):
+            deref = CUnaryOp("Dereference", ptr, codegen=cg)
+            assert cg._fp_operand_view(deref, load).c_repr() == "*(float *)p"
+
+    def test_float_argument_in_a_wider_integer_register(self):
+        cg = self.codegen
+        assert cg.cfunc is not None
+        arg = cg.cfunc.arg_list[0]
+        assert isinstance(arg.variable, SimRegisterVariable)
+        reg = CVariable(arg.variable, arg.unified_variable, SimTypeLongLong(signed=False), codegen=cg)
+        cast = CTypeCast(None, SimTypeInt(signed=False), reg, codegen=cg)
+        lane = Expr.Convert(1, 64, 32, False, Expr.Register(0, arg.variable.reg, 64))
+        operand = cg._fp_operand_view(cast, lane)
+        assert operand.c_repr() == arg.name
+        assert isinstance(operand.type, SimTypeFloat)
+        assert isinstance(reg.type, SimTypeLongLong)
+
+
 class TestGotoRendering(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
