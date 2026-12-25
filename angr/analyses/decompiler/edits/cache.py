@@ -68,7 +68,9 @@ def snapshot_user_edits(kb: KnowledgeBase, func_addr: int) -> dict[str, tuple[st
     """
     Capture user renames and manual types for a function, keyed by ``SimVariable.ident``.
 
-    Used to survive the ``dec_variables`` drop that a prototype change requires.
+    Used to survive the ``dec_variables`` drop that a prototype change requires. A name or manual type that the
+    decompiler gave a variable itself (``analysis_names``, ``analysis_manual_types``) and nobody changed since is not a
+    user edit, and the next decompilation gives it again where it applies.
     """
     if not kb.dec_variables.has_function_manager(func_addr):
         return {}
@@ -79,7 +81,11 @@ def snapshot_user_edits(kb: KnowledgeBase, func_addr: int) -> dict[str, tuple[st
         if not var.ident:
             continue
         name = var.name if var.renamed else None
+        if name is not None and varman.analysis_names.get(var.ident) == name:
+            name = None
         ty = varman.get_variable_type(var) if var in varman.variables_with_manual_types else None
+        if ty is not None and varman.analysis_manual_types.get(var.ident) == ty:
+            ty = None
         if name is not None or ty is not None:
             snapshot[var.ident] = (name, ty)
     return snapshot
