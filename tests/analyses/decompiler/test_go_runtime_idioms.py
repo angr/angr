@@ -313,7 +313,7 @@ class TestTypeswitchI386Go127(BoxedValueIdioms, GoDecompilationTarget):
 
     BINARY = go_binary("go1.27.1", "typeswitch", arch="i386")
     FUNCS = (*BoxedValueIdioms.FUNCS, "fmt.(*buffer).writeByte", "reflect.(*bitVector).append")
-    FUNCS += ("strconv.appendQuotedWith",)
+    FUNCS += ("strconv.appendQuotedWith", "internal/abi.Name.Name")
 
     def test_typeswitch(self):
         self.run_checks()
@@ -327,6 +327,11 @@ class TestTypeswitchI386Go127(BoxedValueIdioms, GoDecompilationTarget):
             assert "cap(" not in text and ".ptr = " not in text, name
         # append(buf, `\x`...) stores both bytes with one 16-bit constant store
         assert re.search(r'= append\(.+, "\\\\x"\.\.\.\)$', self.texts["strconv.appendQuotedWith"], re.MULTILINE)
+
+    def check_abi0_stack_results_are_assigned(self):
+        # ReadVarint returns two words on the stack, and both are read after the call
+        text = self.texts["internal/abi.Name.Name"]
+        assert re.search(r"^\s*\w+, \w+ := internal/abi\.Name\.ReadVarint\(n, 1\)$", text, re.MULTILINE), text
 
 
 class TestAtomicsI386Go127(GoDecompilationTarget):
