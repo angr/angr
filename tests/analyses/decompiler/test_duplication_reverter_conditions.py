@@ -14,10 +14,10 @@ from angr.analyses.decompiler.decompiler import Decompiler
 from angr.analyses.decompiler.optimization_passes.duplication_reverter.duplication_reverter import DuplicationReverter
 from tests.common import bin_location, load_project_with_scoped_cfg
 
-# sub_140003a50 tries four duplication candidates; their blocks are guarded through guarding conditions as well as
-# reaching conditions, and one reaching condition is wider than simplify_condition() accepts.
-CANCEL_BIN = os.path.join(bin_location, "tests", "x86_64", "windows", "cancel.sys")
-CANCEL_FUNC = 0x140003A50
+# sub_40ec40 tries five duplication candidates; their blocks are guarded through guarding conditions as well as
+# reaching conditions, and some of their conditions are wider than simplify_condition() accepts.
+GZIP_BIN = os.path.join(bin_location, "tests", "x86_64", "gzip_gcc13.3.0_O2")
+GZIP_FUNC = 0x40EC40
 
 
 def _reference_conditions(cond_proc: ConditionProcessor, graph: nx.DiGraph, source, sinks, max_depth=15) -> dict:
@@ -53,8 +53,8 @@ def _reference_conditions(cond_proc: ConditionProcessor, graph: nx.DiGraph, sour
 
 class TestDuplicationReverterConditions(TestCase):
     def test_selective_simplification_keeps_the_sink_conditions(self):
-        proj, cfg = load_project_with_scoped_cfg(CANCEL_BIN, CANCEL_FUNC)
-        func = cfg.functions[CANCEL_FUNC]
+        proj, cfg = load_project_with_scoped_cfg(GZIP_BIN, GZIP_FUNC)
+        func = cfg.functions[GZIP_FUNC]
 
         simplify_calls = {"n": 0}
         orig_simplify = ConditionProcessor.simplify_condition
