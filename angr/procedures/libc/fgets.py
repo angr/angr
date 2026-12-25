@@ -4,10 +4,13 @@ from cle.backends.externs.simdata.io_file import io_file_data_for_arch
 
 import angr
 from angr import claripy
+from angr.procedures.libc._stdio import read_until
 from angr.storage.memory_mixins.address_concretization_mixin import MultiwriteAnnotation
 
 
 class fgets(angr.SimProcedure):
+    """Read up to one line into a fixed-size buffer."""
+
     # pylint:disable=arguments-differ
 
     def run(self, dst, size, file_ptr):
@@ -25,19 +28,10 @@ class fgets(angr.SimProcedure):
         if self.state.solver.is_true(size == 0):
             return 0
 
-        # case 1: the data is concrete. we should read it a byte at a time since we can't seek for
-        # the newline and we don't have any notion of buffering in-memory
+        # case 1: the data and size are concrete
         if simfd.read_storage.concrete and not size.symbolic:
             size = self.state.solver.eval(size)
-            count = 0
-            while count < size - 1:
-                data, real_size = simfd.read_data(1)
-                if self.state.solver.is_true(real_size == 0):
-                    break
-                self.state.memory.store(dst + count, data)
-                count += 1
-                if self.state.solver.is_true(data == b"\n"):
-                    break
+            count, _ = read_until(self.state, simfd, dst, size - 1, claripy.BVV(b"\n"))
             self.state.memory.store(dst + count, b"\0")
             return count
 
