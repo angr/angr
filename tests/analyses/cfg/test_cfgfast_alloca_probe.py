@@ -16,6 +16,8 @@ NOTEPAD_PATH = os.path.join(
     test_location, "x86_64", "windows", "534530cf9e140bf637950070e3f9b73220a3ac2cc394cb8f9ba5003096e33583"
 )
 ALLOCA_PROBE = 0x140014A30
+IPNATHLP_PATH = os.path.join(test_location, "x86_64", "windows", "ipnathlp.dll")
+STRIPPED_STACK_PROBE = 0x18008BD10
 
 
 class TestCFGFastAllocaProbe(unittest.TestCase):
@@ -28,6 +30,18 @@ class TestCFGFastAllocaProbe(unittest.TestCase):
         assert func is not None
         assert func.info.get("is_alloca_probe") is True
         assert ALLOCA_PROBE in cfg.functions.get_key_func_addrs("alloca_probe")
+
+    def test_stripped_stack_probe_with_below_guard_loop(self):
+        _, cfg = load_project_with_scoped_cfg(
+            IPNATHLP_PATH, STRIPPED_STACK_PROBE, window=0x100, expand_call_tree=False, run_ccc=False
+        )
+
+        func = cfg.functions.function(STRIPPED_STACK_PROBE)
+        assert func is not None
+        assert func.name == "sub_18008bd10"
+        assert func.info.get("is_alloca_probe") is True
+        assert STRIPPED_STACK_PROBE in cfg.functions.get_key_func_addrs("alloca_probe")
+        assert is_stack_probe(func)
 
     def test_deleted_alloca_probe_leaves_key_function_index(self):
         _, cfg = load_project_with_scoped_cfg(

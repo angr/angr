@@ -25,7 +25,7 @@ from angr.calling_conventions import (
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import SimTypeBottom, SimTypeFunction, SimTypeInt, SimTypeLongLong
 from angr.utils.ssa import get_reg_offset_base
-from tests.common import bin_location
+from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -46,6 +46,23 @@ class TestFactCollector(unittest.TestCase):
             force_smart_scan=False,
         )
         return project.analyses.FunctionFactCollector(cfg.kb.functions[base_addr])
+
+    def test_stack_probe_preserves_input_registers(self):
+        bin_path = os.path.join(
+            test_location,
+            "x86_64",
+            "windows",
+            "ddc2b4cbf6ac841524375cdf82b93b9948f8ea09bbf6e8bf3410e6bc410a9d95",
+        )
+        project, cfg = load_project_with_scoped_cfg(bin_path, 0x18000A7F8, window=0x4000, run_ccc=False)
+
+        facts = project.analyses.FunctionFactCollector(cfg.functions[0x18000A7F8])
+        repeated_facts = project.analyses.FunctionFactCollector(cfg.functions[0x18000A7F8])
+
+        input_regs = [arg.reg_name for arg in facts.input_args if isinstance(arg, SimRegArg)]
+        repeated_input_regs = [arg.reg_name for arg in repeated_facts.input_args if isinstance(arg, SimRegArg)]
+        self.assertEqual(input_regs, ["rcx", "rdx", "r8"])
+        self.assertEqual(repeated_input_regs, input_regs)
 
     def test_x86_extra_pop_from_returns(self):
         # `pop ecx; push ecx; ret` pops nothing beyond the return address
