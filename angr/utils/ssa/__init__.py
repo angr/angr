@@ -28,7 +28,7 @@ from angr.ailment.expression import (
     VirtualVariable,
     VirtualVariableCategory,
 )
-from angr.ailment.statement import Assignment, SideEffectStatement, Statement, Store
+from angr.ailment.statement import Assignment, Label, NoOp, SideEffectStatement, Statement, Store
 from angr.code_location import AILCodeLocation
 from angr.knowledge_plugins.key_definitions import atoms
 from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=import-error,no-name-in-module
@@ -334,11 +334,42 @@ def has_load_expr(stmt: Statement, skip_if_contains_vvar: int | None = None) -> 
     return walker.has_blacklisted_exprs
 
 
+def place_after_phis(statements: list[Statement], indices: Iterable[int]) -> list[Statement]:
+    """
+    Move the statements at ``indices``, which replaced phis in the head of a block, to the end of the head: behind the
+    phis that are left and behind the block's labels.
+
+    The head of a block is its phis and labels, before its first statement that is neither. Every phi of a block comes
+    before every statement that is neither a label nor a phi, so a pass that rewrites a phi into an ordinary assignment
+    (a copy of its one remaining source, or a constant) in place breaks that order when more phis follow. The
+    assignment must also follow the labels, which in SSA form come after the phis: a jump to a label runs only what
+    follows it, and the assignment stands for a phi, which takes its value on every edge into the block. A phi reads
+    its sources on the edge into the block, so the assignment computes the same value at the end of the head. NoOp
+    placeholders, which dead-assignment removal leaves until it rebuilds the graph, count as part of the head. Only
+    statements inside the head move; all other statements keep their order.
+
+    :return: The statements in their new order (a new list), or ``statements`` itself when nothing moves.
+    """
+    indices = set(indices)
+    head_end = len(statements)
+    for i, stmt in enumerate(statements):
+        if i not in indices and not isinstance(stmt, (Label, NoOp)) and not is_phi_assignment(stmt):
+            head_end = i
+            break
+    moving = sorted(i for i in indices if i < head_end)
+    order = [i for i in range(head_end) if i not in indices] + moving + list(range(head_end, len(statements)))
+    if order == list(range(len(statements))):
+        return statements
+    return [statements[i] for i in order]
+
+
 def remove_phi_sources_of_predecessor(node: Block, pred: Block) -> None:
     """
     Remove the sources that come from ``pred`` from the phis of ``node``, in place, after the edge from ``pred`` to
-    ``node`` is removed. A phi with one remaining source becomes a copy.
+    ``node`` is removed. A phi with one remaining source becomes a copy, placed behind the remaining phis and the
+    labels of ``node``.
     """
+    copies = []
     for idx in range(len(node.statements)):  # pylint:disable=consider-using-enumerate
         stmt = node.statements[idx]
         if isinstance(stmt, Assignment) and isinstance(stmt.src, Phi) and isinstance(stmt.dst, VirtualVariable):
@@ -346,9 +377,15 @@ def remove_phi_sources_of_predecessor(node: Block, pred: Block) -> None:
             if len(new_src_and_vvars) == 1 and new_src_and_vvars[0][1] is not None:
                 # a single remaining source is a plain copy, which later propagation can see through
                 node.statements[idx] = Assignment(stmt.idx, stmt.dst, new_src_and_vvars[0][1], **stmt.tags, dephi=True)
+                copies.append(idx)
                 continue
             new_phi = Phi(stmt.src.idx, stmt.src.bits, new_src_and_vvars, **stmt.src.tags)
             node.statements[idx] = Assignment(stmt.idx, stmt.dst, new_phi, **stmt.tags)
+    if copies:
+        statements = node.statements
+        ordered = place_after_phis(statements, copies)
+        if ordered is not statements:
+            node.statements = ordered
 
 
 def phi_assignment_get_src(stmt: Statement) -> Phi | None:
@@ -597,4 +634,5 @@ __all__ = (
     "is_phi_assignment",
     "is_vvar_eliminatable",
     "phi_assignment_get_src",
+    "place_after_phis",
 )

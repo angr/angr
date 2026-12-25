@@ -930,6 +930,10 @@ def _merge_ail_nodes(graph, node_a: ailment.Block, node_b: ailment.Block) -> ail
     return new_node
 
 
+def _has_phi(block: ailment.Block) -> bool:
+    return any(is_phi_assignment(stmt) for stmt in block.statements)
+
+
 def to_ail_supergraph(transition_graph: networkx.DiGraph, allow_fake=False) -> networkx.DiGraph:
     """
     Takes an AIL graph and converts it into a AIL graph that treats calls and redundant jumps
@@ -958,8 +962,13 @@ def to_ail_supergraph(transition_graph: networkx.DiGraph, allow_fake=False) -> n
             type_ = transition_graph.edges[src, dst].get("type", None)
 
             if transition_graph.out_degree(src) == 1 and transition_graph.in_degree(dst) == 1:
-                # calls in the middle of blocks OR boring jumps
-                if (type_ == "fake_return") or (src.addr + src.original_size == dst.addr) or allow_fake:
+                # calls in the middle of blocks OR boring jumps. A block with phis stays a block of its own: merged
+                # into its predecessor, its phis would follow the predecessor's statements, and every phi of a block
+                # must come before every statement that is neither a label nor a phi. Such a block has one
+                # predecessor only when a pass removed or redirected its other in-edges.
+                if (
+                    (type_ == "fake_return") or (src.addr + src.original_size == dst.addr) or allow_fake
+                ) and not _has_phi(dst):
                     new_node = _merge_ail_nodes(transition_graph, src, dst)
                     # the merged node and its neighbors may now be mergeable
                     worklist.append(new_node)
