@@ -5856,6 +5856,32 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 rhs = self._fp_view_of_int_lvalue(
                     self._fp_constant(rhs, expr.operands[1], scalar), expr.operands[1].bits
                 )
+            if (
+                scalar
+                and expr.op in {BinaryOpKind.MaxF, BinaryOpKind.MinF}
+                and expr.bits in {32, 64}
+                and self.project.arch.name in {"AMD64", "X86"}
+            ):
+                # SSE selects the second operand on ties (including signed zeros) and unordered inputs.
+                is_max = expr.op == BinaryOpKind.MaxF
+                simple = (CVariable, CConstant)
+                if all(
+                    isinstance(arg, simple)
+                    or (isinstance(arg, CBinaryOp) and isinstance(arg.lhs, simple) and isinstance(arg.rhs, simple))
+                    for arg in (lhs, rhs)
+                ):
+                    op = BinaryOpKind.CmpGTF if is_max else BinaryOpKind.CmpLTF
+                    cond = CBinaryOp(op, lhs, rhs, codegen=self)
+                    return CITE(
+                        cond, lhs, rhs, tags=expr.tags, codegen=self, collapsed=expr.depth > self.binop_depth_cutoff
+                    )
+                # Keep complex operands (especially calls) single-evaluation.
+                suffix = "ss" if expr.bits == 32 else "sd"
+                vec = self._m128_type("float" if expr.bits == 32 else "double")
+                args = [self._sse_call(f"_mm_set_{suffix}", [arg], vec) for arg in (lhs, rhs)]
+                result = self._sse_call(f"_mm_{'max' if is_max else 'min'}_{suffix}", args, vec)
+                ty = _FP_TYPES_BY_BITS[expr.bits]().with_arch(self.project.arch)
+                return self._sse_call(f"_mm_cvt{suffix}_f{expr.bits}", [result], ty, expr.tags)
         else:
             # an integer operation on an FP-typed operand works on its bit pattern
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)

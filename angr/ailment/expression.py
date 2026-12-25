@@ -338,12 +338,9 @@ else:
             BinaryOpKind.CmpGE: BinaryOpKind.CmpLT,
             BinaryOpKind.CmpLE: BinaryOpKind.CmpGT,
             BinaryOpKind.CmpGT: BinaryOpKind.CmpLE,
+            # Both a relational float comparison and its apparent opposite are false on NaN.
             BinaryOpKind.CmpEQF: BinaryOpKind.CmpNEF,
             BinaryOpKind.CmpNEF: BinaryOpKind.CmpEQF,
-            BinaryOpKind.CmpLTF: BinaryOpKind.CmpGEF,
-            BinaryOpKind.CmpGEF: BinaryOpKind.CmpLTF,
-            BinaryOpKind.CmpLEF: BinaryOpKind.CmpGTF,
-            BinaryOpKind.CmpGTF: BinaryOpKind.CmpLEF,
         }
 
         def __new__(  # type: ignore[misc]
