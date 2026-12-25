@@ -222,14 +222,45 @@ def int_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
     return size, ty.signed
 
 
+_HEX_LITERAL = re.compile(r"0x[0-9a-fA-F]+")
+
+
+def _unsigned_literal_bits(expr: CExpression) -> int | None:
+    """
+    The width of the unsigned type C gives a hex literal that fits no signed type of that width: 32 for 0x80000000
+    (unsigned int), 64 for 0x8000000000000000. None for any other expression, including those values printed in
+    decimal: C gives a decimal literal the first signed type that holds it, never an unsigned one.
+    """
+    if not isinstance(expr, CConstant) or not isinstance(expr.value, int):
+        return None
+    if 1 << 31 <= expr.value < 1 << 32:
+        bits = 32
+    elif 1 << 63 <= expr.value < 1 << 64:
+        bits = 64
+    else:
+        return None
+    # only a constant in those ranges is rendered: how it prints decides how C types it
+    text = "".join(chunk for chunk, _ in expr.c_repr_chunks())
+    if _HEX_LITERAL.fullmatch(text) is None or int(text, 16) != expr.value:
+        return None
+    return bits
+
+
 def int_operand_signedness(expr: CExpression) -> bool | None:
     """
     The signedness of an integer expression as C reads it. Constants are neutral (None): an int literal does not make
-    (int)a - 1 unsigned, even though the common type the codegen computes for it is.
+    (int)a - 1 unsigned, even though the common type the codegen computes for it is. A hex literal that C types as
+    unsigned does make an operation unsigned when the other operand is no wider: (int)a + 0x80000000 is unsigned int.
     """
     if isinstance(expr, CConstant):
         return None
     if isinstance(expr, CBinaryOp) and expr.op in {"Add", "Sub", "Mul", "Div", "Mod", "And", "Or", "Xor", "Shl"}:
+        if expr.op != "Shl":
+            for literal, other in ((expr.lhs, expr.rhs), (expr.rhs, expr.lhs)):
+                bits = _unsigned_literal_bits(literal)
+                other_ws = int_width_and_signedness(unpack_typeref(other.type))
+                if bits is not None and other_ws is not None and other_ws[0] <= bits:
+                    return False
         lhs = int_operand_signedness(expr.lhs)
         rhs = int_operand_signedness(expr.rhs)
         if lhs is None:
@@ -2812,11 +2843,13 @@ class CBinaryOp(CExpression, BinaryOpNode):
     def _c_repr_chunks_right_shift(self, signed: bool):
         # C's >> uses the left operand's signedness. Cast at render time so same-width cast collapsing cannot
         # erase the distinction between AIL's logical Shr and arithmetic Sar.
+        # The operand's computed type and the signedness C reads it with can differ: `(int)a + 7` has the computed
+        # type unsigned int when the constant is unsigned, but C reads it as int. Cast when either one differs.
         lhs_ty = unpack_typeref(self.lhs.type)
         if (
             isinstance(lhs_ty, (SimTypeInt, SimTypeChar, SimTypeNum))
-            and getattr(lhs_ty, "signed", None) is (not signed)
             and lhs_ty.size is not None
+            and (getattr(lhs_ty, "signed", None) is (not signed) or int_operand_signedness(self.lhs) is (not signed))
         ):
             cast_ty = self.codegen.default_simtype_from_bits(lhs_ty.size, signed=signed)
             paren = CClosingObject("(")
