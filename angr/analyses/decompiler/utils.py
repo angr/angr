@@ -5,7 +5,7 @@ import contextlib
 import logging
 import pathlib
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, cast
 
@@ -759,6 +759,29 @@ def find_dispatch_jump_target(node, block_addr: int) -> ailment.Expr.Expression 
     if isinstance(node, CodeNode):
         return find_dispatch_jump_target(node.node, block_addr)
     return None
+
+
+def switch_jump_tables(jump_tables: Mapping[int, IndirectJump], nodes: Iterable) -> dict[int, IndirectJump]:
+    """
+    Remove the jump tables whose indirect jumps Clinic has replaced with conditional jumps.
+
+    :param jump_tables: A dict of block addresses -> jump tables.
+    :param nodes:       Nodes of an AIL graph. We only check Block and MultiNode instances.
+    :return:            A dict of block addresses -> jump tables.
+    """
+    replaced = set()
+    for node in nodes:
+        for block in node.nodes if isinstance(node, MultiNode) else (node,):
+            if not isinstance(block, Block) or block.addr not in jump_tables or not block.statements:
+                continue
+            last_stmt = block.statements[-1]
+            if (
+                isinstance(last_stmt, ailment.Stmt.ConditionalJump)
+                and isinstance(last_stmt.true_target, ailment.Expr.Const)
+                and isinstance(last_stmt.false_target, ailment.Expr.Const)
+            ):
+                replaced.add(block.addr)
+    return {addr: jump_table for addr, jump_table in jump_tables.items() if addr not in replaced}
 
 
 def get_ast_subexprs(claripy_ast):

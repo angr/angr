@@ -73,6 +73,7 @@ from angr.errors import AngrDecompilationComplexityError, AngrDecompilationError
 from angr.go.sim_type import GoSimType
 from angr.go.typehoon.translator import GoTypeTranslator
 from angr.knowledge_base import KnowledgeBase
+from angr.knowledge_plugins.cfg.indirect_jump import IndirectJumpType
 from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.functions import Function
 from angr.knowledge_plugins.functions.function import PrototypeSource
@@ -150,6 +151,7 @@ from .stackarg_offset_manager import StackArgOffsetManager
 from .utils import (
     copy_expr_with_tags,
     replace_statement,
+    switch_jump_tables,
     type_fits_variable,
     update_conditional_jump_target,
     update_jump_target,
@@ -849,6 +851,7 @@ class Clinic(Analysis, Serializable):
         # We should be able to resolve all indirect register loads by this point
 
         self._remove_redundant_jump_blocks(ail_graph, self.entry_node_addr)
+        self._replace_boolean_indexed_jumps(ail_graph)
         # _fix_abnormal_switch_case_heads may re-lift from VEX blocks, so it should be placed as high up as possible
         self._fix_abnormal_switch_case_heads(ail_graph)
         self._remove_redundant_jump_blocks(ail_graph, self.entry_node_addr)
@@ -2266,6 +2269,133 @@ class Clinic(Analysis, Serializable):
         except Exception:  # pylint: disable=broad-except
             l.debug("convert_from_lift fast path failed at %#x; falling back", block.addr, exc_info=True)
             return None
+
+    def _replace_boolean_indexed_jumps(self, ail_graph: networkx.DiGraph) -> None:
+        """
+        Replace indirect jumps through two-entry jump tables with conditional jumps when the jump table indices are
+        one-bit conditions, e.g., `xor ecx, ecx; cmp eax, edx; setne cl; jmp [ecx*4+table]`.
+        """
+        if self._cfg is None:
+            return
+
+        for block in ail_graph:
+            jump_table = self._cfg.jump_tables.get(block.addr)
+            if jump_table is None or jump_table.type != IndirectJumpType.Jumptable_AddressLoadedFromMemory:
+                continue
+            entries = jump_table.jumptable_entries
+            table_addr = jump_table.jumptable_addr
+            entry_size = jump_table.jumptable_entry_size
+            if entries is None or table_addr is None or entry_size is None:
+                continue
+            if len(entries) != 2 or entries[0] == entries[1] or not block.statements:
+                continue
+            last_stmt = block.statements[-1]
+            if not isinstance(last_stmt, ailment.Stmt.Jump) or isinstance(last_stmt.target, ailment.Expr.Const):
+                continue
+            cond = self._boolean_jump_table_index(block, table_addr, entry_size)
+            if cond is None:
+                continue
+            bits = last_stmt.target.bits
+            block.statements[-1] = ailment.Stmt.ConditionalJump(
+                last_stmt.idx,
+                cond,
+                ailment.Expr.Const(self._ail_manager.next_atom(), entries[1], bits, **last_stmt.tags),
+                ailment.Expr.Const(self._ail_manager.next_atom(), entries[0], bits, **last_stmt.tags),
+                **last_stmt.tags,
+            )
+
+    def _boolean_jump_table_index(self, block: ailment.Block, table_addr: int, entry_size: int) -> Tmp | None:
+        """
+        Find the one-bit condition that the last statement of a block uses as the index of a jump table.
+
+        :param block:       A block of the initial AIL graph that ends with an indirect jump.
+        :param table_addr:  Address of the jump table.
+        :param entry_size:  Bytes of each jump table entry.
+        :return:            The tmp of the condition, or None if the index is not the zero-extension of a condition.
+        """
+        if self.project.arch.register_endness != "Iend_LE":
+            return None
+
+        tmp_defs: dict[int, tuple[int, Expression]] = {}
+        for stmt_idx, stmt in enumerate(block.statements):
+            if isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, Tmp):
+                tmp_defs[stmt.dst.tmp_idx] = stmt_idx, stmt.src
+
+        def _resolve(expr: Expression, pos: int) -> tuple[Expression, int]:
+            while isinstance(expr, Tmp) and expr.tmp_idx in tmp_defs:
+                pos, expr = tmp_defs[expr.tmp_idx]
+            return expr, pos
+
+        pos = len(block.statements) - 1
+        target, pos = _resolve(block.statements[pos].target, pos)
+        if not isinstance(target, ailment.Expr.Load) or target.size != entry_size:
+            return None
+        addr, pos = _resolve(target.addr, pos)
+        if not (isinstance(addr, ailment.Expr.BinaryOp) and addr.op == BinaryOpKind.Add):
+            return None
+        base, scaled = addr.operands[1], addr.operands[0]
+        if not isinstance(base, ailment.Expr.Const):
+            base, scaled = scaled, base
+        if not isinstance(base, ailment.Expr.Const) or base.value != table_addr:
+            return None
+        scaled, pos = _resolve(scaled, pos)
+        if not (isinstance(scaled, ailment.Expr.BinaryOp) and isinstance(scaled.operands[1], ailment.Expr.Const)):
+            return None
+        scale = scaled.operands[1].value
+        if (scaled.op, scale) not in {(BinaryOpKind.Shl, entry_size.bit_length() - 1), (BinaryOpKind.Mul, entry_size)}:
+            return None
+
+        # the index must be the zero-extension of a condition
+        expr = scaled.operands[0]
+        while True:
+            expr, pos = _resolve(expr, pos)
+            if isinstance(expr, ailment.Expr.Convert):
+                if expr.is_signed and expr.to_bits > expr.from_bits:
+                    return None
+                if expr.from_bits == 1:
+                    return expr.operand if isinstance(expr.operand, Tmp) else None
+                expr = expr.operand
+            elif isinstance(expr, AILRegister):
+                reg_write = self._last_zero_extended_register_write(block, pos, expr)
+                if reg_write is None:
+                    return None
+                expr, pos = reg_write
+            else:
+                return None
+
+    @staticmethod
+    def _last_zero_extended_register_write(
+        block: ailment.Block, pos: int, reg: AILRegister
+    ) -> tuple[Expression, int] | None:
+        """
+        Find the last value that a block writes to a register before a statement. The value may be written to the low
+        bytes of the register after the block writes zero to the register.
+
+        :param block:   The block.
+        :param pos:     Index of the statement that reads the register.
+        :param reg:     The register.
+        :return:        The value and the index of the statement that writes it, or None if we cannot tell the value.
+        """
+        low_write: tuple[Expression, int] | None = None
+        for stmt_idx in range(pos - 1, -1, -1):
+            stmt = block.statements[stmt_idx]
+            if not (isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, AILRegister)):
+                continue
+            dst = stmt.dst
+            if dst.reg_offset + dst.size <= reg.reg_offset or reg.reg_offset + reg.size <= dst.reg_offset:
+                continue
+            if dst.reg_offset != reg.reg_offset or dst.size > reg.size:
+                return None
+            if dst.size == reg.size:
+                if low_write is None:
+                    return stmt.src, stmt_idx
+                if isinstance(stmt.src, ailment.Expr.Const) and stmt.src.value == 0:
+                    return low_write
+                return None
+            if low_write is not None:
+                return None
+            low_write = stmt.src, stmt_idx
+        return None
 
     @timethis
     def _replace_single_target_indirect_transitions(self, ail_graph: networkx.DiGraph) -> networkx.DiGraph:
@@ -5650,7 +5780,7 @@ class Clinic(Analysis, Serializable):
             node_dict[node.addr].append(node)
 
         candidates = []
-        for block_addr in self._cfg.jump_tables:
+        for block_addr in switch_jump_tables(self._cfg.jump_tables, ail_graph):
             block_nodes = node_dict[block_addr]
             for block_node in block_nodes:
                 if ail_graph.in_degree[block_node] > 1:
