@@ -295,59 +295,10 @@ class CallSiteMaker:
         # Remove the old call statement
         new_stmts = self.block.statements[:-1]
 
-        # remove the statement that stores the return address
-        if self.project.arch.call_pushes_ret:
-            # check if the last statement is storing the return address onto the top of the stack
-            for stmt_idx_r, the_stmt in enumerate(reversed(new_stmts)):
-                stmt_idx = len(new_stmts) - 1 - stmt_idx_r
-                if isinstance(the_stmt, Stmt.SideEffectStatement):
-                    break
-                if isinstance(the_stmt, Stmt.Assignment):
-                    if not (isinstance(the_stmt.dst, Expr.VirtualVariable) and the_stmt.dst.was_stack):
-                        continue
-                    src = the_stmt.src
-                    varid = the_stmt.dst.varid
-                elif isinstance(the_stmt, Stmt.Store):
-                    src = the_stmt.data
-                    varid = None
-                else:
-                    continue
-                if isinstance(src, Expr.Const) and src.value == self.block.addr + self.block.original_size:
-                    # yes it is!
-                    if varid is not None:
-                        self.removed_vvar_ids.add(varid)
-                    new_stmts = new_stmts[:stmt_idx] + new_stmts[stmt_idx + 1 :]
-                    break
-        else:
-            # if there is an lr register...
-            lr_offset = None
-            if archinfo.arch_arm.is_arm_arch(self.project.arch) or self.project.arch.name in {"PPC32", "PPC64"}:
-                lr_offset = self.project.arch.registers["lr"][0]
-            elif self.project.arch.name in {"MIPS32", "MIPS64"}:
-                lr_offset = self.project.arch.registers["ra"][0]
-            # remove the assignment to the lr register
-            if lr_offset is not None:
-                for stmt_idx_r, the_stmt in enumerate(reversed(new_stmts)):
-                    stmt_idx = len(new_stmts) - 1 - stmt_idx_r
-                    if isinstance(the_stmt, Stmt.SideEffectStatement):
-                        break
-                    if not isinstance(the_stmt, Stmt.Assignment):
-                        continue
-                    if isinstance(the_stmt.dst, Expr.Register) and the_stmt.dst.reg_offset == lr_offset:
-                        varid = None
-                    elif (
-                        isinstance(the_stmt.dst, Expr.VirtualVariable)
-                        and the_stmt.dst.was_reg
-                        and the_stmt.dst.reg_offset == lr_offset
-                    ):
-                        varid = the_stmt.dst.varid
-                    else:
-                        continue
-                    # found it
-                    new_stmts = new_stmts[:stmt_idx] + new_stmts[stmt_idx + 1 :]
-                    if varid is not None:
-                        self.removed_vvar_ids.add(varid)
-                    break
+        # Clinic makes call sites more than once. An earlier live write may have the very same value.
+        tags = call_expr.tags.copy()
+        if not tags.get("return_addr_assignment_removed") and self._remove_return_addr_assignment(new_stmts):
+            tags["return_addr_assignment_removed"] = True
 
         # calculate stack offsets for arguments that are put on the stack. these offsets will be consumed by
         # simplification steps in the future, which may decide to remove statements that store arguments on the stack.
@@ -441,7 +392,6 @@ class CallSiteMaker:
                     fp_ret_expr = fp_ret_expr.copy()
                     fp_ret_expr.bits = ret_type_bits
 
-        tags = call_expr.tags.copy()
         tags.pop("arg_vvars", None)
         if func is not None:
             tags["is_prototype_guessed"] = func.is_prototype_guessed_for(self.flavor)
@@ -512,6 +462,48 @@ class CallSiteMaker:
         new_block = self.block.copy(statements=new_stmts)
 
         self.result_block = new_block
+
+    def _remove_return_addr_assignment(self, stmts: list[Stmt.Statement]) -> bool:
+        """Remove the call's write of its fall-through address, if present."""
+        arch = self.project.arch
+        if self.block.original_size is None or (not arch.call_pushes_ret and arch.lr_offset is None):
+            return False
+
+        return_addr = self.block.addr + self.block.original_size
+        for idx in range(len(stmts) - 1, -1, -1):
+            stmt = stmts[idx]
+            if isinstance(stmt, Stmt.SideEffectStatement):
+                break
+            if arch.call_pushes_ret:
+                if isinstance(stmt, Stmt.Store):
+                    src = stmt.data
+                elif (
+                    isinstance(stmt, Stmt.Assignment)
+                    and isinstance(stmt.dst, Expr.VirtualVariable)
+                    and stmt.dst.was_stack
+                ):
+                    src = stmt.src
+                else:
+                    continue
+                if not isinstance(src, Expr.Const) or src.value != return_addr:
+                    continue
+            else:
+                if not isinstance(stmt, Stmt.Assignment):
+                    continue
+                dst = stmt.dst
+                if not (isinstance(dst, Expr.Register) or (isinstance(dst, Expr.VirtualVariable) and dst.was_reg)):
+                    continue
+                if dst.reg_offset != arch.lr_offset:
+                    continue
+                # Only the last definition reaches the call. Earlier writes may be scratch values.
+                if not isinstance(stmt.src, Expr.Const) or stmt.src.value != return_addr:
+                    break
+
+            if isinstance(stmt, Stmt.Assignment) and isinstance(stmt.dst, Expr.VirtualVariable):
+                self.removed_vvar_ids.add(stmt.dst.varid)
+            del stmts[idx]
+            return True
+        return False
 
     def _is_declared_void(self, func: Function) -> bool:
         """
