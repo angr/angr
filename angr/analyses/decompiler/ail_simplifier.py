@@ -1609,7 +1609,9 @@ class AILSimplifier(Analysis):
                         and isinstance(eq.atom1, VirtualVariable)
                         and eq.atom1.was_parameter
                     ):
-                        # stack_var == parameter
+                        # An x87 argument stored as a double must survive until X87NarrowingStore can round it.
+                        if eq.atom1.bits == 80 and eq.atom0.bits == 64:
+                            continue
                         filtered_eqs.append((eq, eq.atom0, True))
                     elif (
                         isinstance(eq.atom1, Convert)
@@ -1771,6 +1773,16 @@ class AILSimplifier(Analysis):
                     def_eq_rel = DefEqRelation.DEF_IN_EQ_PRED_BLOCK
 
                 if isinstance(eq.atom0, VirtualVariable) and eq.atom0.was_stack:
+                    # VEX gives x87 registers 64 bits even when loaded from a long double. Using the rounded
+                    # stack copy in place of the still-live register would also round subsequent arithmetic.
+                    if eq.atom0.bits == 64 and isinstance(eq.atom1, VirtualVariable) and eq.atom1.was_reg:
+                        loc = the_def.codeloc
+                        assert loc.block_addr is not None and loc.stmt_idx is not None
+                        def_block = addr_and_idx_to_block[(loc.block_addr, loc.block_idx)]
+                        def_stmt = self.blocks.get(def_block, def_block).statements[loc.stmt_idx]
+                        if isinstance(def_stmt, Assignment) and def_stmt.src.bits == 80:
+                            continue
+
                     # create the replacement expression
                     if isinstance(eq.atom1, VirtualVariable) and eq.atom1.was_parameter:
                         # replacing atom0
@@ -1857,11 +1869,16 @@ class AILSimplifier(Analysis):
                     # only when all uses are determined by the same definition will we continue with the simplification
                     continue
 
-                # one more check: there can be at most one assignment in all these use locations if the expression is
-                # not going to be replaced with a parameter. the assignment can be an Assignment statement, but may also
-                # be a Store if it's a global variable (via Load) that we are replacing with
-
-                if not (isinstance(replace_with, VirtualVariable) and replace_with.was_parameter):
+                # An x87 load can feed both a store and a calculation. Both uses need the original precision,
+                # which the F64 register alone cannot express.
+                extended_load = (
+                    isinstance(replace_with, VirtualVariable)
+                    and replace_with.was_stack
+                    and replace_with.bits == 80
+                    and to_replace.was_reg
+                    and to_replace.bits == 64
+                )
+                if not extended_load and not (isinstance(replace_with, VirtualVariable) and replace_with.was_parameter):
                     assignment_ctr = 0
                     all_use_locs = {use_loc for _, use_loc in all_uses}
                     for use_loc in all_use_locs:
