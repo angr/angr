@@ -116,6 +116,59 @@ def has_niche_decoded_index(irsb: pyvex.IRSB) -> bool:
     return False
 
 
+def has_count_decoded_index(irsb: pyvex.IRSB) -> bool:
+    """
+    Check if the block computes the trailing-zero count of a zero-extended value, loads through an address computed
+    from the count, and jumps to a target computed from the loaded value, without branching on the count first. That
+    is how ``tzcnt`` or ``bsf`` of a 32-bit or narrower value indexes a jump table when nothing compares the count with
+    the table size; VEX zero-extends every 32-bit operand to 64 bits, so any such count matches. The compiler knows the
+    count is in range from what it knows about the operand, for example that it has exactly one bit set, and the slice
+    does not see that. What the slice can prove has a gap that a strided interval cannot hold (a nonzero byte gives 0
+    to 7, zero gives the register width), so the abstract bound covers every count up to the width, and the table size
+    must come from the data instead.
+
+    A count that only picks the slot of another load (a hash table group's bit mask, say) and a jump through a table
+    indexed by what that slot holds does not match: the count does not index the table.
+    """
+    defs = {stmt.tmp: stmt.data for stmt in irsb.statements if isinstance(stmt, pyvex.IRStmt.WrTmp)}
+
+    def zero_extended(expr) -> bool:
+        while isinstance(expr, pyvex.IRExpr.RdTmp) and expr.tmp in defs:
+            expr = defs[expr.tmp]
+        return isinstance(expr, pyvex.IRExpr.Unop) and re.fullmatch(r"Iop_\d+Uto\d+", expr.op) is not None
+
+    def reads(expr) -> set[int]:
+        return {e.tmp for e in (expr, *expr.child_expressions) if isinstance(e, pyvex.IRExpr.RdTmp)}
+
+    # temporaries computed from the count with no load in between, and from a value loaded through such an address
+    count: set[int] = set()
+    entry: set[int] = set()
+    for stmt in irsb.statements:
+        if isinstance(stmt, pyvex.IRStmt.WrTmp):
+            data = stmt.data
+            if (
+                isinstance(data, pyvex.IRExpr.Unop)
+                and data.op in {"Iop_CtzNat32", "Iop_CtzNat64"}
+                and zero_extended(data.args[0])
+            ):
+                count.add(stmt.tmp)
+                continue
+            loads = [expr for expr in (data, *data.child_expressions) if isinstance(expr, pyvex.IRExpr.Load)]
+            if loads:
+                if any(reads(load.addr) & count for load in loads):
+                    entry.add(stmt.tmp)
+                continue
+            used = reads(data)
+            if used & count:
+                count.add(stmt.tmp)
+            if used & entry:
+                entry.add(stmt.tmp)
+        elif isinstance(stmt, pyvex.IRStmt.Exit) and reads(stmt.guard) & (count | entry):
+            # the block itself branches on the count
+            return False
+    return bool(reads(irsb.next) & entry)
+
+
 class NotAJumpTableNotification(AngrError):
     """
     Exception raised to indicate this is not (or does not appear to be) a jump table.
@@ -806,7 +859,8 @@ class BitCountHook:
 
     angr lowers CtzNat and ClzNat to a chain of conditions over every bit of the operand, so the VSA result of `bsf`
     on a nonzero 16-bit mask is [0, 64]. This hook only counts the bits below the maximum value of the operand, so
-    that the count of a nonzero 16-bit mask is at most 15.
+    that the count of a nonzero 16-bit mask is at most 15. It writes that count as a fresh value in its range, which a
+    compare on the count can narrow.
 
     `bsf r, r` and `bsr r, r` are lifted to `ITE(x != 0, count(x), x)`, and VSA joins both arms. This hook uses 0 as
     the result of a zero operand, so that the result is not the range of the operand.
@@ -896,6 +950,9 @@ class BitCountHook:
             return
         is_ctz, operand = count
         x = state.scratch.tmp_expr(operand)
+        if state.solver.single_valued(x):
+            # An operand with one value has one count, which the lifted expression already is
+            return
         width = x.size()
         k = state.solver.max(x).bit_length()
         if k >= width:
@@ -904,15 +961,12 @@ class BitCountHook:
             return
         if k == 0:
             return
-        # A nonzero operand below 2**k has a set bit below bit k
-        if is_ctz:
-            r = claripy.BVV(k - 1, width)
-            for bit in reversed(range(k - 1)):
-                r = claripy.If(x[bit] == 1, claripy.BVV(bit, width), r)
-        else:
-            r = claripy.BVV(width - 1, width)
-            for bit in range(1, k):
-                r = claripy.If(x[bit] == 1, claripy.BVV(width - bit - 1, width), r)
+        # A nonzero operand below 2**k has a set bit below bit k, so its count is one of k values. We write that count as
+        # a fresh value in their range and not as a chain of conditions over the bits of the operand: a compare on the
+        # count, like `cmp r10b, 3; ja` after `tzcnt r10d, r10d`, narrows a value, but it cannot narrow a chain of
+        # constants, which leaves the count of the jump in [0, width]
+        lo, hi = (0, k - 1) if is_ctz else (width - k, width - 1)
+        r = state.solver.BVS("bit_count", width, min=lo, max=hi, stride=1, inspect=False, events=False)
         state.inspect.attrs.tmp_write_expr = claripy.If(x == 0, claripy.BVV(width, width), r)
 
 
@@ -1277,8 +1331,18 @@ class JumpTableResolver(IndirectJumpResolver):
             and not potential_call_table
             and has_niche_decoded_index(b.get_block(addr).vex)
         )
+        # and a trailing-zero count computed in the jump's own block has no compare between it and the jump
+        count_index = (
+            func_graph_complete
+            and not is_arm
+            and not potential_call_table
+            and has_count_decoded_index(cast(pyvex.IRSB, b.get_block(addr).vex))
+        )
         unbounded_jumptable = (
-            func_graph_complete and not is_arm and not potential_call_table and (not pred_endaddrs or niche_index)
+            func_graph_complete
+            and not is_arm
+            and not potential_call_table
+            and (not pred_endaddrs or niche_index or count_index)
         )
         if unbounded_jumptable and cfg._defer_unbounded_jumptables and not cfg._unbounded_jumptable_final_pass:
             # Sizing an unbounded table depends on the data references collected so far, and resolving it now would

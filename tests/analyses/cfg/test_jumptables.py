@@ -3186,6 +3186,80 @@ class TestJumpTableResolver(unittest.TestCase):
         assert len(cfg.model.jump_tables[0x4E63D8].jumptable_entries) == 6
         assert len(cfg.model.jump_tables[0x4E6439].jumptable_entries) == 6
 
+    def test_amd64_rust_tzcnt_indexed_jumptables(self):
+        # Both switches index a four-entry table with a trailing-zero count bounded by a byte compare:
+        # `tzcnt r10d, r10d; cmp r10b, 3; ja` before the jump at 0x14001a2be.
+        p = angr.Project(
+            os.path.join(test_location, "x86_64", "windows", "rust_tzcnt_indexed_jump_tables.exe"),
+            auto_load_libs=False,
+        )
+        cfg = p.analyses[CFGFast].prep()(
+            regions=[(0x140018EE0, 0x14001B2B3), (0x14001B3B0, 0x14001C742)],
+            function_starts=[0x140018EE0, 0x14001B3B0],
+            start_at_entry=False,
+        )
+
+        self._compare(
+            cfg.model.jump_tables,
+            [
+                J(0x14001A2BE, 0x140038834, [0x14001A2D1, 0x14001A490, 0x14001A451, 0x14001A45E]),
+                J(0x14001BAE8, 0x140038D38, [0x14001BAF8, 0x14001C675, 0x14001C605, 0x14001C62A]),
+            ],
+        )
+
+    def test_amd64_trailing_zero_count_jumptables_without_bounds_check(self):
+        # Each switch checks that a byte or a 16-bit word has exactly one bit set, then indexes its table with `tzcnt`
+        # in the block that ends in the jump. Nothing compares the count with the table size, and the slice cannot see
+        # why the value is nonzero, so its count may be anything from 0 to 32. The tables are sized from data instead:
+        # each one ends where the next one starts, and the last one ends at the strings after it.
+        p = angr.Project(os.path.join(test_location, "x86_64", "switch_on_trailing_zero_count"), auto_load_libs=False)
+        groundtruth = [
+            J(0x40121B, 0x402004, [0x40122F, 0x401283, 0x40124F, 0x40126F, 0x401247, 0x401297, 0x401257, 0x4012B7]),
+            J(0x4012CF, 0x402024, [0x4012E3, 0x401332, 0x401303, 0x40131E, 0x4012FB, 0x401346, 0x40130B, 0x401366]),
+            J(
+                0x40138E,
+                0x402044,
+                [
+                    0x4013A2,
+                    0x40140E,
+                    0x4013E3,
+                    0x4013FA,
+                    0x4013D8,
+                    0x40147F,
+                    0x401422,
+                    0x4013D1,
+                    0x4013BA,
+                    0x401435,
+                    0x4013EB,
+                    0x40144B,
+                    0x4013C6,
+                    0x40145F,
+                    0x4013F3,
+                    0x40149F,
+                ],
+            ),
+        ]
+        cfg = p.analyses[CFGFast].prep()(normalize=True)
+        self._compare(cfg.model.jump_tables, groundtruth)
+        for j in groundtruth:
+            assert cfg.model.jump_tables[j.block_addr].jumptable_entries == j.entries
+            assert cfg.model.jump_tables[j.block_addr].jumptable_size == len(j.entries) * 4
+
+    def test_count_decoded_index_must_index_the_table(self):
+        from angr.analyses.cfg.indirect_jump_resolvers.jumptable import has_count_decoded_index
+
+        # `tzcnt eax, eax` indexes the table that the jump at 0x4012cf reads
+        p = angr.Project(os.path.join(test_location, "x86_64", "switch_on_trailing_zero_count"), auto_load_libs=False)
+        irsb = p.factory.block(0x4012CF, opt_level=1).vex
+        assert isinstance(irsb, pyvex.IRSB)
+        assert has_count_decoded_index(irsb)
+        # `tzcnt eax, ebx; shl eax, 5` picks a hash table slot, and the jump goes through a table indexed by a value
+        # loaded from that slot
+        p = angr.Project(os.path.join(test_location, "x86_64", "rust", "xsv"), auto_load_libs=False)
+        irsb = p.factory.block(0x59FFF2, opt_level=1).vex
+        assert isinstance(irsb, pyvex.IRSB)
+        assert not has_count_decoded_index(irsb)
+
     def test_arm_thumb_jumptable_multi_variable_ranges(self):
         # Correctly resolving this indirect jump requires Balancer (in claripy) to handle the range of the addition of
         # two symbolic variables.
@@ -3658,6 +3732,43 @@ class TestJumpTableResolverBitCounts(unittest.TestCase):
         assert jump.jumptable_addr == 0x578860
         assert len(jump.jumptable_entries) == 16
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
+
+    def test_count_of_an_operand_with_one_value(self):
+        # BitCountHook writes the count of an operand with many values as a fresh value in the range of its counts. An
+        # operand with one value has one count, which the lifted expression already is: the count of 4 is 2, not one
+        # of 0, 1 and 2.
+        from types import SimpleNamespace
+        from typing import cast
+
+        import networkx
+
+        from angr import claripy
+        from angr.analyses.cfg.indirect_jump_resolvers.jumptable import BitCountHook
+        from angr.blade import Blade
+        from angr.engines.vex.claripy.irop import vexop_to_simop
+
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64", "windows", "rust_tzcnt_indexed_jump_tables.exe"), auto_load_libs=False
+        )
+
+        def counts(make_operand):
+            # the hook as JumpTableResolver installs it, for `t1 = CtzNat32(t0)` in a block at 0x1000. The slice is
+            # empty and the count is registered here, as BitCountHook.__init__ registers each count in a slice.
+            hook = BitCountHook(cast(Blade, SimpleNamespace(slice=networkx.DiGraph())))
+            hook.counts[(0x1000, 1)] = (True, 0)
+            state = proj.factory.blank_state(mode="static")
+            state.scratch.bbl_addr = 0x1000
+            operand = make_operand(state)
+            state.scratch.temps = [operand, None]
+            state.inspect.b("tmp_write", when=angr.BP_BEFORE, action=hook.hook)
+            state.scratch.store_tmp(1, vexop_to_simop("Iop_CtzNat32").calculate(operand))
+            return sorted(state.solver.eval_upto(state.scratch.temps[1], 64))
+
+        assert counts(lambda state: claripy.BVV(4, 32)) == [2]
+        assert counts(lambda state: claripy.BVV(0x40, 32)) == [6]
+        assert counts(lambda state: state.solver.BVS("x", 32, min=4, max=4, stride=1)) == [2]
+        # a nonzero operand below 16 has a set bit below bit 4
+        assert counts(lambda state: state.solver.BVS("x", 32, min=1, max=15, stride=1)) == [0, 1, 2, 3]
 
 
 class TestJumpTableResolverLoopPredecessor(unittest.TestCase):
