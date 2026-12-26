@@ -3889,6 +3889,10 @@ class Clinic(Analysis, Serializable):
             func_args, arg_list = self._merge_adjacent_stack_args_to_doubles(func_args, arg_list)
 
         returnty = variables.get_variable_type(self.func_ret_var)
+        if returnty is not None and not self._return_type_fits_returned_value(returnty):
+            # resilience, as for the arguments above: a struct, union or array wider than the value the function
+            # returns is not its return type, and no calling convention can place it there
+            returnty = None
         if returnty is None or isinstance(returnty, SimTypeBottom):
             if existing_proto is not None and existing_proto.returnty is not None:
                 returnty = existing_proto.returnty
@@ -3915,6 +3919,25 @@ class Clinic(Analysis, Serializable):
             SimTypeFunction(func_args, returnty, variadic=variadic).with_arch(self.project.arch),
             source=PrototypeSource.CCA_DECOMPILER,
         )
+
+    def _return_type_fits_returned_value(self, returnty: SimType) -> bool:
+        """
+        Check that a type recovered for the return variable fits the value the function returns.
+
+        Variable recovery types the return variable from return statements that return a single expression (the
+        pieces of a value split across registers do not constrain it), so the type has to fit in the widest of
+        those expressions, the same way an argument's type has to fit its variable.
+        """
+        widths = [
+            stmt.ret_exprs[0].bits
+            for block in self._ail_graph
+            for stmt in block.statements
+            if isinstance(stmt, ailment.Stmt.Return) and len(stmt.ret_exprs) == 1
+        ]
+        if not widths:
+            return True
+        arch = self.project.arch
+        return type_fits_variable(returnty, SimVariable(max(widths) // arch.byte_width), arch)
 
     def _merge_adjacent_stack_args_to_doubles(
         self,
