@@ -409,8 +409,9 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert "866340489" not in text
 
         # (5 + *a0) - 12  ==>  *a0 - 7
+        # movzx zero-extends the byte, and *a0 is a char *, so the cast stays.
         text = decompile("load_const_plus_pointer_unequal")
-        assert "return *(*a0 - 7);" in text
+        assert "return (uint8_t)*(*a0 - 7);" in text
 
     def test_eager_eval_ite(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
