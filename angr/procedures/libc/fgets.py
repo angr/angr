@@ -19,7 +19,7 @@ class fgets(angr.SimProcedure):
         fd = self.state.mem[file_ptr + fd_offset :].int.resolved
         simfd = self.state.posix.get_fd(fd)
         if simfd is None:
-            return -1
+            return 0
 
         # case 0: empty read
         if self.state.solver.is_true(size == 0):
@@ -39,7 +39,8 @@ class fgets(angr.SimProcedure):
                 if self.state.solver.is_true(data == b"\n"):
                     break
             self.state.memory.store(dst + count, b"\0")
-            return count
+            # NULL means that the file ended before any byte was read. size == 1 leaves no room to read one.
+            return dst if count > 0 or size == 1 else 0
 
         # case 2: symbolic data. Find the first newline before consuming memory-backed files.
         # Packet streams use SHORT_READS for a variable read length.
@@ -71,7 +72,8 @@ class fgets(angr.SimProcedure):
         end_address = end_address.annotate(MultiwriteAnnotation())
         self.state.memory.store(end_address, b"\0")
 
-        return real_size
+        null = claripy.BVV(0, self.state.arch.bits)
+        return claripy.If(claripy.And(real_size == 0, size != 1), null, dst)
 
 
 fgets_unlocked = fgets
