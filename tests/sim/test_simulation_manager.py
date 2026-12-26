@@ -34,8 +34,8 @@ class TestSimulationManager(unittest.TestCase):
         # step until the backdoor split occurs
         pg2 = pg.step(until=lambda lpg: len(lpg.active) > 1, step_func=lambda lpg: lpg.prune())
         assert len(pg2.active) == 2
-        assert any(b"SOSNEAKY" in s for s in pg2.mp_active.posix.dumps(0).mp_items)
-        assert not all(b"SOSNEAKY" in s for s in pg2.mp_active.posix.dumps(0).mp_items)
+        assert any(b"SOSNEAKY" in s.posix.dumps(0) for s in pg2.active)
+        assert not all(b"SOSNEAKY" in s.posix.dumps(0) for s in pg2.active)
 
         # separate out the backdoor and normal paths
         pg3 = pg2.stash(lambda path: b"SOSNEAKY" in path.posix.dumps(0), to_stash="backdoor").move("active", "auth")
@@ -64,7 +64,7 @@ class TestSimulationManager(unittest.TestCase):
         assert len(pg6.backdoor) == 0
         assert len(pg6.auth) == 0
 
-        assert len(set(pg6.mp_active.addr.mp_items)) == 1
+        assert len({s.addr for s in pg6.active}) == 1
 
         # now merge them!
         pg7 = pg6.merge()
