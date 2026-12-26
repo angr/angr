@@ -30,6 +30,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CUnaryOp,
     CVariable,
     CVariableField,
+    _define_structs_before_their_holders,
     c_return_type,
     int_operand_signedness,
     qualifies_for_simple_cast,
@@ -782,6 +783,60 @@ class TestTypeLayoutKey(unittest.TestCase):
         forward = [type_layout_key(s) for s in structs]
         backward = [type_layout_key(s) for s in reversed(structs)]
         assert backward[::-1] == forward
+
+
+class TestStructDefinitionOrder(unittest.TestCase):
+    """
+    A struct that another struct holds by value has to be defined first, whatever order the layout key gives.
+    """
+
+    def _assert_order(self, given: list, expected: list):
+        ordered = _define_structs_before_their_holders(given)
+        assert [id(ty) for ty in ordered] == [id(ty) for ty in expected], [ty.name for ty in ordered]
+
+    def test_a_member_held_by_value_moves_ahead_of_its_holder(self):
+        link = SimStruct({"next": SimTypeInt()}, name="link")
+        head = SimStruct({"list": link, "offset": SimTypeInt()}, name="head")
+        other = SimStruct({"v": SimTypeInt()}, name="other")
+        self._assert_order([head, other, link], [link, head, other])
+
+    def test_an_order_that_already_works_is_kept(self):
+        link = SimStruct({"next": SimTypeInt()}, name="link")
+        head = SimStruct({"list": link}, name="head")
+        other = SimStruct({"v": SimTypeInt()}, name="other")
+        self._assert_order([other, link, head], [other, link, head])
+
+    def test_a_pointer_member_does_not_move_anything(self):
+        link = SimStruct({"v": SimTypeInt()}, name="link")
+        head = SimStruct({"p": SimTypePointer(link)}, name="head")
+        self._assert_order([head, link], [head, link])
+
+    def test_array_union_and_anonymous_members_hold_by_value(self):
+        elem = SimStruct({"v": SimTypeInt()}, name="elem")
+        in_union = SimStruct({"v": SimTypeInt()}, name="in_union")
+        in_anon = SimStruct({"v": SimTypeInt()}, name="in_anon")
+        anon = SimStruct({"x": in_anon}, anonymous=True)
+        union = SimUnion({"u": in_union, "w": SimTypeInt()})
+        holder = SimStruct({"a": SimTypeArray(elem, 2), "b": union, "c": anon}, name="holder")
+        self._assert_order([holder, in_anon, in_union, elem], [elem, in_union, in_anon, holder])
+
+    def test_a_chain_is_defined_innermost_first(self):
+        inner = SimStruct({"v": SimTypeInt()}, name="inner")
+        middle = SimStruct({"i": inner}, name="middle")
+        outer = SimStruct({"m": middle}, name="outer")
+        self._assert_order([outer, middle, inner], [inner, middle, outer])
+
+    def test_a_reference_by_name_moves_the_definition_of_that_name(self):
+        # an empty struct of the same name stands for a definition made elsewhere
+        defined = SimStruct({"next": SimTypeInt()}, name="link")
+        reference = SimStruct({}, name="link")
+        head = SimStruct({"list": reference}, name="head")
+        self._assert_order([head, defined], [defined, head])
+
+    def test_a_struct_that_holds_itself_does_not_recurse(self):
+        loop = SimStruct({}, name="loop")
+        loop.fields["self"] = loop
+        self._assert_order([loop], [loop])
 
 
 class TestArrayReturnType(unittest.TestCase):

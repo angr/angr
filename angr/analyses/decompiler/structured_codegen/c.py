@@ -55,6 +55,7 @@ from angr.sim_type import (
     SimTypeChar,
     SimTypeDouble,
     SimTypeEnum,
+    SimTypeFd,
     SimTypeFixedSizeArray,
     SimTypeFloat,
     SimTypeFloat128,
@@ -499,6 +500,60 @@ def _is_anonymous_struct_or_union(ty) -> bool:
     if isinstance(ty, SimStruct):
         return bool(ty.anonymous) or ty.name == "<anon>"
     return isinstance(ty, SimUnion) and ty.name == "<anon>"
+
+
+def _struct_members_held_by_value(ty, memo: set[int] | None = None):
+    """
+    Yield the named structs that a struct or a union holds by value: as a member, as the element of an array member,
+    or inside a union or an anonymous struct member, which print inline. A pointer member is left out, since C lets a
+    pointer name a struct that is defined later.
+    """
+    if memo is None:
+        memo = set()
+    memo.add(id(ty))
+    members = ty.members if isinstance(ty, SimUnion) else ty.fields
+    for member in members.values():
+        member = unpack_typeref(member)
+        while isinstance(member, SimTypeArray):
+            member = unpack_typeref(member.elem_type)
+        if isinstance(member, SimUnion) or (isinstance(member, SimStruct) and _is_anonymous_struct_or_union(member)):
+            if id(member) not in memo:
+                yield from _struct_members_held_by_value(member, memo)
+        elif isinstance(member, SimStruct):
+            yield member
+
+
+def _define_structs_before_their_holders(types: list) -> list:
+    """
+    Reorder struct definitions so that every named struct that a definition holds by value is defined before it, as C
+    needs a complete type there. Everything else keeps its place in ``types``. Where several structs share a name, a
+    member of that name stands for the first of them, which is the one that is defined.
+    """
+    first_by_name: dict[str, SimStruct] = {}
+    for ty in types:
+        if isinstance(ty, SimStruct) and ty.name and not _is_anonymous_struct_or_union(ty):
+            first_by_name.setdefault(ty.name, ty)
+    listed = {id(ty) for ty in types}
+    ordered = []
+    placed: set[int] = set()
+
+    def place(ty, holders: set[int]):
+        if id(ty) in placed or id(ty) in holders:
+            # placed already, or a struct that holds itself, which no C type can do
+            return
+        if isinstance(ty, SimStruct):
+            holders.add(id(ty))
+            for member in _struct_members_held_by_value(ty):
+                member = first_by_name.get(member.name, member) if member.name else member
+                if id(member) in listed:
+                    place(member, holders)
+            holders.discard(id(ty))
+        placed.add(id(ty))
+        ordered.append(ty)
+
+    for ty in types:
+        place(ty, set())
+    return ordered
 
 
 def _anonymous_struct_union_to_c_repr_chunks(ty, name, name_type, indent_str: str, indent_delta: int, memo: set[int]):
@@ -1058,8 +1113,10 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
                 )
                 return (type_layout_key(ty, layout_key_memo), tiebreak)
 
+            # The layout order does not follow nesting, so a struct held by value is then moved ahead of the first
+            # struct that holds it, which C cannot compile otherwise.
             emitted_struct_names: set[str] = set()
-            for ty in sorted(local_types, key=_local_type_sort_key):
+            for ty in _define_structs_before_their_holders(sorted(local_types, key=_local_type_sort_key)):
                 # drop unreferenced structs and anonymous ones
                 if (
                     not isinstance(ty, SimStruct)
@@ -2291,14 +2348,28 @@ class CIndexedVariable(CExpression, IndexedVariableNode):
             return
 
         bracket = CClosingObject("[")
-        if not isinstance(self.variable, (CVariable, CVariableField)):
+        paren = not self._prints_as_a_name(self.variable)
+        if paren:
             yield "(", None
         yield from self.variable.c_repr_chunks()
-        if not isinstance(self.variable, (CVariable, CVariableField)):
+        if paren:
             yield ")", None
         yield "[", bracket
         yield from CExpression._try_c_repr_chunks(self.index)
         yield "]", bracket
+
+    @staticmethod
+    def _prints_as_a_name(expr: CExpression) -> bool:
+        if isinstance(expr, (CVariable, CVariableField)):
+            return True
+        # &array prints as the array's own name (CUnaryOp._c_repr_chunks_reference)
+        return (
+            isinstance(expr, CUnaryOp)
+            and expr.op == "Reference"
+            and isinstance(expr.operand, (CVariable, CVariableField))
+            and expr.operand.type is not None
+            and isinstance(unpack_typeref(expr.operand.type), SimTypeArray)
+        )
 
 
 class CVariableField(CExpression, VariableFieldNode):
@@ -2373,7 +2444,12 @@ class CUnaryOp(CExpression, UnaryOpNode):
         elif operand.type is not None:
             var_type = unpack_typeref(operand.type)
             if op == "Reference":
-                self._type = SimTypePointer(var_type).with_arch(self.codegen.project.arch)
+                if isinstance(var_type, SimTypeArray):
+                    # &array prints as the array itself (_c_repr_chunks_reference), which in C decays to a pointer
+                    # to its first element, so that is its type: offsetting it steps by the element, not the array
+                    self._type = SimTypePointer(var_type.elem_type).with_arch(self.codegen.project.arch)
+                else:
+                    self._type = SimTypePointer(var_type).with_arch(self.codegen.project.arch)
             elif op == "Dereference":
                 if isinstance(var_type, SimTypePointer):
                     self._type = unpack_typeref(var_type.pts_to)
@@ -3009,6 +3085,33 @@ def prefix_unary_operand_needs_parens(operand: CExpression, op: str) -> bool:
             CMultiStatementExpression,
         ),
     )
+
+
+def addressed_array(cexpr: CExpression) -> SimTypeArray | None:
+    """
+    The array an address points to as a whole: the pointee of a pointer to an array, or the operand of &array, which
+    is typed as a pointer to the array's first element because it prints as the array (CUnaryOp).
+    """
+    if isinstance(cexpr, CUnaryOp) and cexpr.op == "Reference" and cexpr.operand is not None:
+        operand_ty = unpack_typeref(cexpr.operand.type) if cexpr.operand.type is not None else None
+        if isinstance(operand_ty, SimTypeArray):
+            return operand_ty
+    ty = unpack_typeref(cexpr.type) if cexpr.type is not None else None
+    if isinstance(ty, SimTypePointer):
+        pointee = unpack_typeref(ty.pts_to)
+        if isinstance(pointee, SimTypeArray):
+            return pointee
+    return None
+
+
+def prints_as_an_array(cexpr: CExpression) -> bool:
+    """
+    Whether the expression prints as an array: an array-typed expression, or its address, which prints as the array
+    itself (CUnaryOp._c_repr_chunks_reference).
+    """
+    if isinstance(cexpr, CUnaryOp) and cexpr.op == "Reference":
+        cexpr = cexpr.operand
+    return cexpr is not None and cexpr.type is not None and isinstance(unpack_typeref(cexpr.type), SimTypeArray)
 
 
 def is_addressable_lvalue(cexpr: CExpression) -> bool:
@@ -4477,6 +4580,24 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         base_expr = expr.operand if isinstance(expr, CUnaryOp) and expr.op == "Reference" else None
 
+        array_type = unpack_typeref(base_expr.type) if base_expr is not None and base_expr.type is not None else None
+        if base_expr is not None and isinstance(array_type, SimTypeArray):
+            # &array is typed as a pointer to the array's first element, as it prints (CUnaryOp). At the array's start,
+            # an access of the array's type is the array, and another access at least as wide reads through its address;
+            # a narrower one is into its elements, so it goes on from &array[0]. The access type is not renegotiated to
+            # the array's: a load never yields an array, which in C stands for its address
+            if offset == 0 and (
+                type_equals(array_type, data_type)
+                or (array_type.size is not None and data_type.size is not None and array_type.size <= data_type.size)
+            ):
+                if not type_equals(array_type, data_type):
+                    return _force_type_cast(array_type, data_type, base_expr)
+                return base_expr
+            base_expr = CIndexedVariable(
+                base_expr, CConstant(0, SimTypeInt(), codegen=self), variable_type=array_type.elem_type, codegen=self
+            )
+            expr = CUnaryOp("Reference", base_expr, codegen=self)
+
         if isinstance(base_type, SimTypeArray) and base_type.length is None and base_type.elem_type.size:
             # An unknown-length array does not have a size, so we index it using its element size
             elem_bytes = base_type.elem_type.size // self.project.arch.byte_width or 1
@@ -5203,7 +5324,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     ):
                         type_ = guess_value_type(arg.value, self.project) or type_
 
-                    new_arg = self._handle_Expr_Const(arg, type_=type_)
+                    new_arg = self._handle_Expr_Const(arg, type_=type_, reference_values=self._fd_argument(arg, type_))
                 else:
                     new_arg = self._handle(arg, type_=type_)
                 args.append(new_arg)
@@ -5245,6 +5366,19 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # Standalone call statement
         return CExpressionStatement(call_expr, returning=returning, tags=stmt.tags, codegen=self)
 
+    @staticmethod
+    def _fd_argument(
+        arg: Expr.Const, type_: SimType | None
+    ) -> dict[SimType, str | bytes | int | float | Function | MemoryData] | None:
+        """
+        The value of a constant passed for a file descriptor parameter, which is an int: AT_FDCWD is -100, not
+        0xffffff9c. Only an argument: a comparison of an fd keeps the sign its operator uses, as in the unsigned
+        syscall error check `fd > 0xfffff000`.
+        """
+        if isinstance(type_, SimTypeFd) and isinstance(arg.value, int) and not isinstance(arg.value, bool):
+            return {type_: u2s(arg.value, arg.bits)}
+        return None
+
     def _handle_Expr_Call(self, expr: Expr.Call, **kwargs):
         """Handle a Call expression (not wrapped in SideEffectStatement)."""
         try:
@@ -5280,7 +5414,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                         type_ is None or is_machine_word_size_type(type_, self.project.arch)
                     ):
                         type_ = guess_value_type(arg.value, self.project) or type_
-                    new_arg = self._handle_Expr_Const(arg, type_=type_)
+                    new_arg = self._handle_Expr_Const(arg, type_=type_, reference_values=self._fd_argument(arg, type_))
                 else:
                     new_arg = self._handle(arg, type_=type_)
                 args.append(new_arg)
@@ -6087,10 +6221,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             child_ref = child.operand
             while isinstance(child_ref, CTypeCast) and isinstance(child_ref.type, SimTypePointer):
                 child_ref = child_ref.expr
-            ref_ty = unpack_typeref(child_ref.type)
-            if isinstance(ref_ty, SimTypePointer) and isinstance(
-                array_ty := unpack_typeref(ref_ty.pts_to), SimTypeArray
-            ):
+            if (array_ty := addressed_array(child_ref)) is not None:
                 end_bits = None if offset is None else offset * self.project.arch.byte_width + expr.bits
                 if end_bits is None or array_ty.size is None or array_ty.size < end_bits:
                     # We do not add an offset to a pointer to an array that does not hold the extracted bytes
@@ -6592,6 +6723,8 @@ class PointerArithmeticFixer(CStructuredCodeWalker):
                 and out.op == "Reference"
                 and isinstance(out.operand, CIndexedVariable)
                 and isinstance(out.operand.index, CConstant)
+                # an element of an array stays &array[1]: the rewrite is for a pointer
+                and not prints_as_an_array(out.operand.variable)
             ):
                 # rewrite &a[1] to a + 1
                 const = out.operand.index
