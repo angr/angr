@@ -775,6 +775,30 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert r.operands[0] == x
         assert isinstance(r.operands[1], Const) and r.operands[1].value == 12
 
+    def test_optimized_division_simplifier_narrow_subtraction(self):
+        # gcc's `x % 0x7fffffff` for an unsigned 32-bit x computes n - q in 32 bits:
+        # mov ecx, edi; lea rsi, [rcx+rcx*2]; shr rsi, 32; sub ecx, esi; shr ecx, 1; add ecx, esi; shr ecx, 30
+        def quotient(mgr, n, extension_signed=False, subtracted=None):
+            wide = Convert(mgr.next_atom(), 32, 64, extension_signed, n)
+            mul = BinaryOp(mgr.next_atom(), BinaryOpKind.Mul, [wide, Const(mgr.next_atom(), 3, 64)], False)
+            q = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [mul, Const(mgr.next_atom(), 32, 8)], False)
+            low_q = [Convert(mgr.next_atom(), 64, 32, False, q) for _ in range(2)]
+            n_minus_q = BinaryOp(mgr.next_atom(), BinaryOpKind.Sub, [subtracted or n, low_q[0]], False)
+            half = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [n_minus_q, Const(mgr.next_atom(), 1, 8)], False)
+            t = BinaryOp(mgr.next_atom(), BinaryOpKind.Add, [half, low_q[1]], False)
+            return BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [t, Const(mgr.next_atom(), 30, 8)], False)
+
+        mgr = Manager()
+        x = Register(mgr.next_atom(), 16, 32)
+        r = OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x))
+        assert isinstance(r, BinaryOp) and r.op == BinaryOpKind.Div and not r.signed and r.bits == 32
+        assert r.operands[0] == x
+        assert isinstance(r.operands[1], Const) and r.operands[1].value == 0x7FFFFFFF
+        # the product must zero-extend the same value the subtraction reads
+        assert OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x, extension_signed=True)) is None
+        y = Register(mgr.next_atom(), 24, 32)
+        assert OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x, subtracted=y)) is None
+
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a
         # zero-extending bitmask. Regression test for the simplifier dropping the sign bit, decompiling
