@@ -199,7 +199,7 @@ impl Block {
             let ins_addr = stmt
                 .cast::<Statement>()
                 .ok()
-                .and_then(|st| st.get().stmt.header.tags.ins_addr)
+                .and_then(|st| st.get().stmt.tags.ins_addr)
                 .unwrap_or(0);
             parts.push(format!(
                 "{indent_str}{i:02} | {ins_addr:#x} | {}",

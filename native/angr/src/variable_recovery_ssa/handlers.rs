@@ -269,7 +269,7 @@ impl<'py> Engine<'py> {
             }
             let stmt = &stmt.get().stmt;
             self.stmt_idx = stmt_idx;
-            self.ins_addr = stmt.header.tags.ins_addr;
+            self.ins_addr = stmt.tags.ins_addr;
             self.stmt(stmt)?;
         }
         Ok(())
@@ -320,7 +320,7 @@ impl<'py> Engine<'py> {
                 let addr_r = self.expr(addr)?;
                 let data_r = self.expr(data)?;
                 let size = *size as i64;
-                if tag_str(&s.header.tags, "data_type") == Some("Ity_F128")
+                if tag_str(&s.tags, "data_type") == Some("Ity_F128")
                     && let Some(tv) = data_r.tv
                     && let Some(ft) = self.fp_type(size as u32 * 8)
                 {
@@ -743,7 +743,7 @@ impl<'py> Engine<'py> {
                 CFGTarget::Expr(t) => matches!(t.inner, ExprInner::Const { .. }),
                 CFGTarget::Symbol(_) => true,
             };
-            if direct || !prototype_guessed(&s.header.tags) {
+            if direct || !prototype_guessed(&s.tags) {
                 let empty = Vec::new();
                 self.call_arg_constraints(&info, &arg_rs, args.as_ref().unwrap_or(&empty))?;
             }
