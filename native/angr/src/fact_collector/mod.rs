@@ -180,6 +180,8 @@ struct TailWalk {
     addr: u64,
     graph: FunctionGraph,
     startpoint: u32,
+    /// The sole successor if the entire target is an unconditional jump with no argument effects.
+    forward_to: Option<u32>,
     bp_as_gpr: bool,
     /// The [start, end) register offsets of the target's guessed register arguments.
     reg_spans: Vec<(i64, i64)>,
@@ -671,10 +673,29 @@ impl FactCollectorCore {
                 }
             }
         }
+        // A jump-only thunk provides no evidence about which arguments are passed. In this case we can
+        // replace its walk (including the filter on reads) with the next target's walk at the next depth.
+        let forward_to = if let [succ] = graph.successors(startpoint)?.as_slice()
+            && graph.edge_kind(startpoint, *succ) == Some(EdgeKind::Transition)
+            && graph.edge_is_outside(startpoint, *succ) == Some(true)
+            && let (NodeKind::Block, entry, size, _) = graph.node(startpoint)?
+            && size != 0
+        {
+            let block = self.lift(py, entry, size, false)?;
+            (block.jumpkind == JumpKind::Boring
+                && block
+                    .stmts
+                    .iter()
+                    .all(|stmt| matches!(stmt, Stmt::IMark { .. } | Stmt::NoOp)))
+            .then_some(*succ)
+        } else {
+            None
+        };
         Ok(Some(Rc::new(TailWalk {
             addr,
             graph,
             startpoint,
+            forward_to,
             bp_as_gpr,
             reg_spans,
             stack_spans,
@@ -737,10 +758,9 @@ impl FactCollectorCore {
                 }
                 if func.is_none() {
                     if (tail_func.has_cc && tail_func.has_proto() && tail_func.proto_trusted)
-                        || walk.is_some()
+                        || walk.as_ref().is_some_and(|w| w.forward_to != Some(node))
                     {
-                        // A tail jump goes to a block node. We treat it as a call if the prototype of the target is
-                        // trustworthy, or if it leaves a target we are walking: we walk one level only.
+                        // Stop at a trusted prototype or a nested tail jump out of a nontrivial target.
                         func = Some(tail_func);
                     } else if let Some(w) = self.tail_walk(py, addr, &state)? {
                         // Otherwise the target's prototype is a guess, which can be too wide, and its first block
@@ -748,7 +768,9 @@ impl FactCollectorCore {
                         // target's entry block has no successors) and keep a read made there only when one of the
                         // guessed arguments covers it; see `TailWalk`.
                         node = w.startpoint;
-                        traversed.insert((Some(w.addr), node));
+                        if !traversed.insert((Some(w.addr), node)) {
+                            continue;
+                        }
                         (kind, addr, size, _) = w.graph.node(node)?;
                         walk = Some(w);
                         if kind != NodeKind::Block || size == 0 {
@@ -766,6 +788,9 @@ impl FactCollectorCore {
                         for offset in written {
                             state.simple_regs.insert(offset, None);
                         }
+                    } else if walk.is_some() {
+                        // An unwalkable target behind a thunk is still a nested call.
+                        func = Some(tail_func);
                     }
                 }
             }

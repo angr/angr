@@ -1071,6 +1071,22 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert regerror9.calling_convention is not None and regerror9.prototype is not None
         assert _reg_names(regerror9.calling_convention.arg_locs(regerror9.prototype)) == ["rdi"]
 
+    def test_amd64_tail_jump_chain_passes_both_arguments(self):
+        # Three jumps forward rdi and rsi unchanged to 0x456d70. Neither intermediate thunk reads a register.
+        binary_path = os.path.join(test_location, "x86_64", "rust", "FakeCrypt-stripped")
+        proj, _ = load_project_with_scoped_cfg(
+            binary_path,
+            0x456AF0,
+            extra_func_addrs=[0x456B00, 0x456FE0, 0x456D70],
+            window=0x50,
+            cfg_kwargs={"data_references": True},
+        )
+
+        for addr in (0x456AF0, 0x456B00, 0x456FE0):
+            thunk = proj.kb.functions[addr]
+            assert thunk.calling_convention is not None and thunk.prototype is not None
+            assert _reg_names(thunk.calling_convention.arg_locs(thunk.prototype)) == ["rdi", "rsi"]
+
     def test_amd64_tail_jump_target_does_not_pass_on_its_callees_guesses(self):
         # __open64_2 is `test sil, 0x40; jne fail; xor eax, eax; jmp open`. open's first block jumps to its syscall
         # path, which CFGFast makes a function of its own, and that function's guessed prototype takes rdi, rsi and
