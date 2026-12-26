@@ -128,6 +128,7 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         # bp-0x8 and restored from bp-0x8. But the check reads the reloaded value, so the load is not a restore. If
         # the pass pairs them, it deletes the cookie reload, WinStackCanarySimplifier no longer recognizes the check,
         # and the output computes `_security_cookie ^ &v5` and passes the live-in ecx to `_security_check_cookie`.
+        # Once the check is removed, the push's store into the cookie slot goes with it: the cookie overwrote it.
         bin_path = os.path.join(
             test_location, "i386", "windows", "9888704382abfb694984c1c7a7707a45b4ebc406fc98d35622461077553aa797"
         )
@@ -141,12 +142,14 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         assert all(ecx not in info for info in caches)
         assert "_security_cookie" not in dec.codegen.text
         assert "_security_check_cookie" not in dec.codegen.text
+        assert "[bp-0x8]" not in dec.codegen.text
 
     def test_frame_slot_holding_the_stack_cookie_single_push(self):
         # The same frame with one `push ecx`: sub_5792b0 stores the /GS cookie into the only pushed slot and reloads
         # it into ecx for _security_check_cookie, so ecx looks stored and restored at bp-0x8 alone. That pair used to
         # pass the pass's single-offset rule, so the cookie check stayed in the output even before stores and restores
-        # were matched by offset.
+        # were matched by offset. With the check removed, the push of ecx is a store nothing reads, and printing it
+        # would declare a local assigned from the live-in ecx.
         bin_path = os.path.join(
             test_location, "i386", "windows", "a71a3c3b922705cb5e2d8aa9c74f5c73c47fb27f10b1327eb2bb054d99a14397"
         )
@@ -160,6 +163,7 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         assert all(ecx not in info for info in caches)
         assert "_security_cookie" not in dec.codegen.text
         assert "_security_check_cookie" not in dec.codegen.text
+        assert "// ecx" not in dec.codegen.text
 
     def test_frame_slot_reused_after_push_is_removed(self):
         # sub_419c80 makes room for one stack argument with `push ecx`, writes the argument over the pushed slot with
