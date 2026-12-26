@@ -939,229 +939,6 @@ impl Statement {
     }
 }
 
-/// Field updates behind ``Statement.copy_with``. Not exposed to Python: statements are immutable there.
-impl Statement {
-    fn set_tags(&mut self, value: Tags) -> PyResult<()> {
-        self.stmt.header.tags = value;
-        self.stmt.header.cached_hash.take();
-        Ok(())
-    }
-
-    fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::Jump { target, .. } => {
-                self.stmt.header.cached_hash.take();
-                *target = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'target' on this Statement")),
-        }
-    }
-
-    fn set_target_idx(&mut self, value: i64) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::Jump { target_idx, .. } => {
-                self.stmt.header.cached_hash.take();
-                *target_idx = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'target_idx' on this Statement",
-            )),
-        }
-    }
-
-    fn set_condition(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::ConditionalJump { condition, .. } => {
-                self.stmt.header.cached_hash.take();
-                *condition = Arc::new(value);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'condition' on this Statement",
-            )),
-        }
-    }
-
-    fn set_true_target(&mut self, value: Option<CFGTarget>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::ConditionalJump { true_target, .. } => {
-                self.stmt.header.cached_hash.take();
-                *true_target = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'true_target' on this Statement",
-            )),
-        }
-    }
-
-    fn set_false_target(&mut self, value: Option<CFGTarget>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::ConditionalJump { false_target, .. } => {
-                self.stmt.header.cached_hash.take();
-                *false_target = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'false_target' on this Statement",
-            )),
-        }
-    }
-
-    fn set_true_target_idx(&mut self, value: i64) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::ConditionalJump {
-                true_target_idx, ..
-            } => {
-                self.stmt.header.cached_hash.take();
-                *true_target_idx = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'true_target_idx' on this Statement",
-            )),
-        }
-    }
-
-    fn set_false_target_idx(&mut self, value: i64) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::ConditionalJump {
-                false_target_idx, ..
-            } => {
-                self.stmt.header.cached_hash.take();
-                *false_target_idx = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'false_target_idx' on this Statement",
-            )),
-        }
-    }
-
-    fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::SideEffectStatement { expr, .. } => {
-                self.stmt.header.cached_hash.take();
-                *expr = Arc::new(value);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'expr' on this Statement")),
-        }
-    }
-
-    fn set_ret_exprs(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::Return { ret_exprs } => {
-                self.stmt.header.cached_hash.take();
-                *ret_exprs = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'ret_exprs' on this Statement",
-            )),
-        }
-    }
-
-    fn set_ret_expr(&mut self, value: Option<AilExpression>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::SideEffectStatement { ret_expr, .. } => {
-                self.stmt.header.cached_hash.take();
-                *ret_expr = value.map(Arc::new);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'ret_expr' on this Statement")),
-        }
-    }
-
-    fn set_fp_ret_expr(&mut self, value: Option<AilExpression>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::SideEffectStatement { fp_ret_expr, .. } => {
-                self.stmt.header.cached_hash.take();
-                *fp_ret_expr = value.map(Arc::new);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'fp_ret_expr' on this Statement",
-            )),
-        }
-    }
-
-    fn set_dst(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::Assignment { dst, .. } | StmtInner::WeakAssignment { dst, .. } => {
-                self.stmt.header.cached_hash.take();
-                *dst = Arc::new(value);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'dst' on this Statement")),
-        }
-    }
-
-    fn set_src(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::Assignment { src, .. } | StmtInner::WeakAssignment { src, .. } => {
-                self.stmt.header.cached_hash.take();
-                *src = Arc::new(value);
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'src' on this Statement")),
-        }
-    }
-
-    /// The ``copy_with`` fields that never had a setter.
-    fn set_other_field(&mut self, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let expr = || value.extract::<AilExpression>().map(Arc::new);
-        let opt_expr = || PyResult::Ok(value.extract::<Option<AilExpression>>()?.map(Arc::new));
-        match (&mut self.stmt.inner, field) {
-            (_, "idx") => self.stmt.header.idx = value.extract()?,
-            (StmtInner::Label { name }, "name") => *name = value.extract()?,
-            (StmtInner::Store { addr, .. } | StmtInner::CAS { addr, .. }, "addr") => {
-                *addr = expr()?;
-            }
-            (StmtInner::Store { data, .. }, "data") => *data = expr()?,
-            (StmtInner::Store { size, .. }, "size") => *size = value.extract()?,
-            (StmtInner::Store { endness, .. } | StmtInner::CAS { endness, .. }, "endness") => {
-                *endness = value.extract()?;
-            }
-            (StmtInner::Store { guard, .. }, "guard") => *guard = opt_expr()?,
-            (StmtInner::CAS { data_lo, .. }, "data_lo") => *data_lo = expr()?,
-            (StmtInner::CAS { data_hi, .. }, "data_hi") => *data_hi = opt_expr()?,
-            (StmtInner::CAS { expd_lo, .. }, "expd_lo") => *expd_lo = expr()?,
-            (StmtInner::CAS { expd_hi, .. }, "expd_hi") => *expd_hi = opt_expr()?,
-            (StmtInner::CAS { old_lo, .. }, "old_lo") => *old_lo = expr()?,
-            (StmtInner::CAS { old_hi, .. }, "old_hi") => *old_hi = opt_expr()?,
-            (StmtInner::DirtyStatement { dirty }, "dirty") => *dirty = expr()?,
-            (
-                StmtInner::IncompleteSwitchCaseHeadStatement {
-                    switch_variable, ..
-                },
-                "switch_variable",
-            ) => *switch_variable = expr()?,
-            _ => {
-                return Err(PyTypeError::new_err(format!(
-                    "copy_with() got an unexpected field '{field}' for this Statement"
-                )));
-            }
-        }
-        self.stmt.header.cached_hash.take();
-        Ok(())
-    }
-
-    fn set_case_addrs(&mut self, value: Vec<SwitchCase>) -> PyResult<()> {
-        match &mut self.stmt.inner {
-            StmtInner::IncompleteSwitchCaseHeadStatement { cases, .. } => {
-                *cases = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'case_addrs' on this Statement",
-            )),
-        }
-    }
-}
-
 #[pymethods]
 impl Statement {
     // --- Per-variant constructor factories ----------------------------
@@ -1825,29 +1602,92 @@ impl Statement {
     #[pyo3(signature = (**fields))]
     fn copy_with(&self, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut new = self.clone();
-        if let Some(fields) = fields {
-            for (key, value) in fields.iter() {
-                let name: String = key.extract()?;
-                match name.as_str() {
-                    "tags" => new.set_tags(value.extract()?)?,
-                    "target" => new.set_target(value.extract()?)?,
-                    "target_idx" => new.set_target_idx(value.extract()?)?,
-                    "condition" => new.set_condition(value.extract()?)?,
-                    "true_target" => new.set_true_target(value.extract()?)?,
-                    "false_target" => new.set_false_target(value.extract()?)?,
-                    "true_target_idx" => new.set_true_target_idx(value.extract()?)?,
-                    "false_target_idx" => new.set_false_target_idx(value.extract()?)?,
-                    "expr" => new.set_expr(value.extract()?)?,
-                    "ret_exprs" => new.set_ret_exprs(value.extract()?)?,
-                    "ret_expr" => new.set_ret_expr(value.extract()?)?,
-                    "fp_ret_expr" => new.set_fp_ret_expr(value.extract()?)?,
-                    "dst" => new.set_dst(value.extract()?)?,
-                    "src" => new.set_src(value.extract()?)?,
-                    "case_addrs" => new.set_case_addrs(value.extract()?)?,
-                    _ => new.set_other_field(&name, &value)?,
+        let Some(fields) = fields else {
+            return Ok(new);
+        };
+        let AilStatement { header, inner } = &mut new.stmt;
+        for (key, value) in fields.iter() {
+            let name: String = key.extract()?;
+            let expr = || value.extract::<AilExpression>().map(Arc::new);
+            let opt_expr = || PyResult::Ok(value.extract::<Option<AilExpression>>()?.map(Arc::new));
+            match (&mut *inner, name.as_str()) {
+                (_, "idx") => header.idx = value.extract()?,
+                (_, "tags") => header.tags = value.extract()?,
+                (
+                    StmtInner::Assignment { dst, .. } | StmtInner::WeakAssignment { dst, .. },
+                    "dst",
+                ) => *dst = expr()?,
+                (
+                    StmtInner::Assignment { src, .. } | StmtInner::WeakAssignment { src, .. },
+                    "src",
+                ) => *src = expr()?,
+                (StmtInner::Label { name: n }, "name") => *n = value.extract()?,
+                (StmtInner::Store { addr, .. } | StmtInner::CAS { addr, .. }, "addr") => {
+                    *addr = expr()?;
+                }
+                (StmtInner::Store { data, .. }, "data") => *data = expr()?,
+                (StmtInner::Store { size, .. }, "size") => *size = value.extract()?,
+                (StmtInner::Store { endness, .. } | StmtInner::CAS { endness, .. }, "endness") => {
+                    *endness = value.extract()?;
+                }
+                (StmtInner::Store { guard, .. }, "guard") => *guard = opt_expr()?,
+                (StmtInner::Jump { target, .. }, "target") => *target = value.extract()?,
+                (StmtInner::Jump { target_idx, .. }, "target_idx") => {
+                    *target_idx = value.extract()?;
+                }
+                (StmtInner::ConditionalJump { condition, .. }, "condition") => {
+                    *condition = expr()?;
+                }
+                (StmtInner::ConditionalJump { true_target, .. }, "true_target") => {
+                    *true_target = value.extract()?;
+                }
+                (StmtInner::ConditionalJump { false_target, .. }, "false_target") => {
+                    *false_target = value.extract()?;
+                }
+                (
+                    StmtInner::ConditionalJump {
+                        true_target_idx, ..
+                    },
+                    "true_target_idx",
+                ) => *true_target_idx = value.extract()?,
+                (
+                    StmtInner::ConditionalJump {
+                        false_target_idx, ..
+                    },
+                    "false_target_idx",
+                ) => *false_target_idx = value.extract()?,
+                (StmtInner::SideEffectStatement { expr: e, .. }, "expr") => *e = expr()?,
+                (StmtInner::SideEffectStatement { ret_expr, .. }, "ret_expr") => {
+                    *ret_expr = opt_expr()?;
+                }
+                (StmtInner::SideEffectStatement { fp_ret_expr, .. }, "fp_ret_expr") => {
+                    *fp_ret_expr = opt_expr()?;
+                }
+                (StmtInner::Return { ret_exprs }, "ret_exprs") => *ret_exprs = value.extract()?,
+                (StmtInner::CAS { data_lo, .. }, "data_lo") => *data_lo = expr()?,
+                (StmtInner::CAS { data_hi, .. }, "data_hi") => *data_hi = opt_expr()?,
+                (StmtInner::CAS { expd_lo, .. }, "expd_lo") => *expd_lo = expr()?,
+                (StmtInner::CAS { expd_hi, .. }, "expd_hi") => *expd_hi = opt_expr()?,
+                (StmtInner::CAS { old_lo, .. }, "old_lo") => *old_lo = expr()?,
+                (StmtInner::CAS { old_hi, .. }, "old_hi") => *old_hi = opt_expr()?,
+                (StmtInner::DirtyStatement { dirty }, "dirty") => *dirty = expr()?,
+                (
+                    StmtInner::IncompleteSwitchCaseHeadStatement {
+                        switch_variable, ..
+                    },
+                    "switch_variable",
+                ) => *switch_variable = expr()?,
+                (StmtInner::IncompleteSwitchCaseHeadStatement { cases, .. }, "case_addrs") => {
+                    *cases = value.extract()?;
+                }
+                _ => {
+                    return Err(PyTypeError::new_err(format!(
+                        "copy_with() got an unexpected field '{name}' for this Statement"
+                    )));
                 }
             }
         }
+        new.stmt.header.cached_hash.take();
         Ok(new)
     }
 
