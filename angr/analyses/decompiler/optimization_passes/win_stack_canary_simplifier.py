@@ -10,9 +10,8 @@ from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
 from angr.calling_conventions import is_stack_probe
 from angr.rustylib.ailment import BinaryOpKind
-from angr.utils.ail import has_call
 from angr.utils.funcid import is_function_security_check_cookie
-from angr.utils.ssa import get_dirty_exprs, get_vvar_uselocs, stmt_is_simple_call
+from angr.utils.ssa import is_stack_slot_loaded, stmt_is_simple_call
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -50,26 +49,6 @@ class _StackReadFinder(ailment.AILBlockViewer):
         finder = cls()
         finder.walk_statement(stmt)
         return finder.found
-
-
-class _SlotLoadFinder(ailment.AILBlockViewer):
-    """
-    Whether a statement loads from a stack slot. `get_offset(addr, ins_addr)` gives the stack offset an address names,
-    or None.
-    """
-
-    def __init__(self, get_offset, offset: int, size: int):
-        super().__init__()
-        self._get_offset = get_offset
-        self._lo = offset
-        self._hi = offset + size
-        self.found = False
-
-    def _handle_Load(self, expr_idx, expr, stmt_idx, stmt, block):
-        offset = self._get_offset(expr.addr, stmt.tags.get("ins_addr") if stmt is not None else None)
-        if offset is not None and offset < self._hi and self._lo < offset + expr.size:
-            self.found = True
-        super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
 
 
 class WinStackCanarySimplifier(OptimizationPass):
@@ -204,7 +183,7 @@ class WinStackCanarySimplifier(OptimizationPass):
             slot = self._signed_offset(store_offset)
             overwritten = (
                 []
-                if self._canary_slot_is_loaded(slot, canary_init_stmt.size)
+                if self._canary_slot_is_loaded(first_block, canary_init_stmt_ids[-1], slot, canary_init_stmt.size)
                 else self._find_stores_overwritten_by_canary(
                     first_block, canary_init_stmt_ids[-1], slot, canary_init_stmt.size
                 )
@@ -361,32 +340,15 @@ class WinStackCanarySimplifier(OptimizationPass):
                 found.append(idx)
         return found
 
-    def _canary_slot_is_loaded(self, canary_offset: int, canary_size: int) -> bool:
+    def _canary_slot_is_loaded(self, block: ailment.Block, stmt_idx: int, canary_offset: int, canary_size: int) -> bool:
         """
-        Whether anything left in the function loads from the canary's slot, such as a stack argument angr gives a
-        callee there. On the machine that load reads the canary; once the canary store is gone, it reads whatever was
-        stored in the slot before, so those stores stay.
+        Whether anything left in the function can load the canary that statement `stmt_idx` of `block` stores, such as
+        a stack argument angr gives a callee at the canary's slot. On the machine that load reads the canary; once the
+        canary store is gone, it reads whatever was stored in the slot before, so those stores stay.
         """
+        # by now the checks are gone from out_graph, so the cookie reloads they read count as unused
         graph = self.out_graph if self.out_graph is not None else self._graph
-        blocks = list(graph)
-        vvar_uses = get_vvar_uselocs(blocks)
-        finder = _SlotLoadFinder(self._get_signed_bp_offset, canary_offset, canary_size)
-        for block in blocks:
-            for idx, stmt in enumerate(block.statements):
-                if (
-                    isinstance(stmt, ailment.Stmt.Assignment)
-                    and isinstance(stmt.dst, ailment.Expr.VirtualVariable)
-                    and stmt.dst.varid not in vvar_uses
-                    and not has_call(stmt.src, include_macro=True)
-                    and not get_dirty_exprs(stmt)
-                ):
-                    # nothing reads what this loads, such as the cookie reload a removed check leaves behind. A call
-                    # stays even when its result is unused, and so do the arguments it loads.
-                    continue
-                finder.walk_statement(stmt, block=block, stmt_idx=idx)
-                if finder.found:
-                    return True
-        return False
+        return is_stack_slot_loaded(graph, block, stmt_idx, canary_offset, canary_size, self._get_signed_bp_offset)
 
     def _signed_offset(self, offset: int) -> int:
         bits = self.project.arch.bits

@@ -12,7 +12,7 @@ from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
 from angr.calling_conventions import SimRegArg
 from angr.code_location import CodeLocation
-from angr.utils.ssa import get_vvar_uselocs
+from angr.utils.ssa import get_vvar_uselocs, is_stack_slot_loaded
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -225,6 +225,7 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
         # (b) restored but not stored
         # (c) never restored from a stack offset they were stored at
         # (d) the same as the return value register
+        # (e) stored or restored at more than one offset, and saved in a slot the function also reads
 
         cc = self._func.calling_convention
         if cc is not None and isinstance(cc.RETURN_VAL, SimRegArg):
@@ -276,7 +277,28 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
                 del result[reg]
                 continue
 
+            if len(stored_offsets | restored_offsets) > 1:
+                # (e) With more than one offset, this is not the plain save area the pass expects, so remove a paired
+                # save only if nothing else reads its slot. angr sometimes gives a callee a stack argument where a
+                # register is saved; on the machine that argument reads the saved value, and removing the save would
+                # leave it reading a slot nothing writes. The restores do not count, since nothing uses what they load.
+                matched = {offset for offset in matched if not self._is_save_slot_loaded(offset, info["stored"])}
+                if not matched:
+                    del result[reg]
+                    continue
+
             info["stored"] = [item for item in info["stored"] if item[0] in matched]
             info["restored"] = [item for item in info["restored"] if item[0] in matched]
 
         return result
+
+    def _is_save_slot_loaded(self, stack_offset: int, stored: list[tuple[int, CodeLocation]]) -> bool:
+        for offset, codeloc in stored:
+            if offset != stack_offset:
+                continue
+            block = self._get_block(codeloc.block_addr, idx=codeloc.block_idx)
+            assert block is not None and codeloc.stmt_idx is not None
+            size = block.statements[codeloc.stmt_idx].size
+            if is_stack_slot_loaded(self._graph, block, codeloc.stmt_idx, stack_offset, size):
+                return True
+        return False

@@ -43,11 +43,15 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
 
     @staticmethod
     def _decompile_recording_save_areas(
-        bin_path: str, func_addr: int, function_starts: list[int] | None = None, scoped: bool = False
+        bin_path: str,
+        func_addr: int,
+        function_starts: list[int] | None = None,
+        scoped: bool = False,
+        call_tree_depth: int = 1,
     ):
         """Decompile one function, returning the result and every save-area cache handed to the pass."""
         if scoped:
-            proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, call_tree_depth=1)
+            proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, call_tree_depth=call_tree_depth)
         else:
             proj = angr.Project(bin_path, auto_load_libs=False)
             cfg = proj.analyses.CFGFast(normalize=True, data_references=True, function_starts=function_starts)
@@ -103,20 +107,33 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         self._assert_save_areas_have_both_halves(caches)
         assert caches, "dropping the link register must not disable the pass entirely"
 
-    def test_register_restored_from_two_stack_offsets(self):
+    def test_argument_load_at_jumpout_is_not_a_restore(self):
         # pthread_rwlock_tryrdlock pushes edi into bp-0x4 and esi into bp-0x8, then reads its only stack argument
         # with `mov 0xc(%esp), %esi` -- bp+0x4, because esp is bp-0x8 there. Its one return site pops both. The CFG
         # makes _L_lock_25 a function of its own, so the entry block ends in a jumpout, and
-        # _find_registers_restored_from_stack, which scans jumpout sites too, takes that argument load for a restore.
-        # esi is then stored at {-8} and "restored" from {-8, 4}. The pass must keep the -8 pair and ignore the
-        # argument load. If it drops esi instead, the store stays in the body as `v0 = v1;` with v1 the live-in esi.
+        # _find_registers_restored_from_stack, which scans jumpout sites too, sees that argument load. The function
+        # goes on to use the value it loads, so it is not a restore of esi. Taken for one, it made esi look restored
+        # from bp-0x8 and bp+0x4, and the pass used to give up on esi and leave the push in the body as `v0 = v1;`
+        # with v1 the live-in esi. Pairing saves with restores by offset removes that push either way, so the output
+        # alone cannot tell whether the load was taken for a restore; the restores the pass records can.
         bin_path = os.path.join(test_location, "i386", "libpthread.so.0")
-        dec, caches = self._decompile_recording_save_areas(bin_path, 0x40A840)
+        restores = []
+        original_find = RegisterSaveAreaSimplifier._find_registers_restored_from_stack
+
+        def record_restores(self):
+            found = original_find(self)
+            restores.extend(item for site in found for item in site)
+            return found
+
+        with patch.object(RegisterSaveAreaSimplifier, "_find_registers_restored_from_stack", record_restores):
+            dec, caches = self._decompile_recording_save_areas(bin_path, 0x40A840)
 
         assert not dec.errors
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         self._assert_save_areas_have_both_halves(caches)
+        esi = dec.project.arch.registers["esi"][0]
+        assert {stack_offset for reg, stack_offset, _ in restores if reg == esi} == {-8}
         # Two save areas: edi at bp-0x4 and esi at bp-0x8.
         assert len(caches) == 1
         assert len(caches[0]) == 2
@@ -182,6 +199,48 @@ class TestRegisterSaveAreaSimplifierAdv(unittest.TestCase):
         ecx = dec.project.arch.registers["ecx"][0]
         assert any(ecx in info for info in caches)
         assert "// ecx" not in dec.codegen.text
+
+    def test_register_save_read_as_a_stack_argument_is_kept(self):
+        # sub_40735b pushes ebx twice, into bp-0x20 and bp-0x24, pops the second copy after its cpuid sequence and the
+        # first at its return site. It calls sub_40730b with esp at bp-0x20, and angr gives sub_40730b one stack
+        # argument, so in the decompiled code that argument reads the slot the first push wrote. The push and the pop
+        # at bp-0x20 look like a save and a restore, but removing the push would leave the argument reading a stack
+        # variable nothing writes, `sub_40730b(v3)` with v3 at [bp-0x20]. The pass must keep the save.
+        # sub_40730b gets that argument from the prototype of the SEH prolog helper it calls, so the scoped CFG has to
+        # reach two calls deep.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "56f41bc38419e26de02bfb9438d7ddefd8561c668018fd29dc56521c060ab3e3"
+        )
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x40735B, scoped=True, call_tree_depth=2)
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        self._assert_save_areas_have_both_halves(caches)
+        ebx = dec.project.arch.registers["ebx"][0]
+        assert all(ebx not in info for info in caches)
+        assert "sub_40730b(" in dec.codegen.text
+        assert "[bp-0x20]" not in dec.codegen.text
+
+    def test_register_pushed_twice_is_paired_by_offset(self):
+        # sub_43c078 is the CRT's _NLG_Notify1: `push ebx; push ecx` at entry, then `push ebp; push ecx; push eax` in a
+        # later block, then five pops in reverse order and `ret 4`. ecx is pushed twice, so the ret site restores it
+        # from bp-0x10 and from bp-0x8, while the only ecx save the pass records is the entry push at bp-0x8. Asking for
+        # a single offset across saves and restores gives up on ecx and leaves the entry push in the body as
+        # `v0 = v2;`, a store of the live-in ecx into bp-0x8. Pairing each save with the restore at its own offset
+        # keeps bp-0x8, nothing else reads that slot, and the save goes.
+        bin_path = os.path.join(
+            test_location, "i386", "windows", "736cb27201273f6c4f83da362c9595b50d12333362e02bc7a77dd327cc6b045a"
+        )
+        dec, caches = self._decompile_recording_save_areas(bin_path, 0x43C078, scoped=True)
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        self._assert_save_areas_have_both_halves(caches)
+        ecx = dec.project.arch.registers["ecx"][0]
+        assert any(ecx in info for info in caches)
+        assert "[bp-0x8]" not in dec.codegen.text
 
 
 if __name__ == "__main__":
