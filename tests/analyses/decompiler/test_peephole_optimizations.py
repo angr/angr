@@ -105,6 +105,35 @@ class TestPeepholeOptimizations(unittest.TestCase):
         mul = BinaryOp(4, BinaryOpKind.Mul, [lhs, rhs], False, bits=32)
         assert opt.optimize(Convert(5, 32, 64, True, mul)) is None
 
+    def test_extension_of_narrow_arithmetic(self):
+        # Widening a 32-bit result differs from the 64-bit operation on the wide inputs, e.g. 0xffffffff + 1 is 0
+        # in 32 bits but 0x100000000 in 64 bits, whichever extension follows.
+        manager = Manager()
+        opt = RemoveRedundantConversions(None, None, manager)
+        a = Register(manager.next_atom(), 8, 64)
+        b = Register(manager.next_atom(), 16, 64)
+        narrow = [Convert(manager.next_atom(), 64, 32, False, x) for x in (a, b)]
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul, BinaryOpKind.Shl):
+            for signed in (False, True):
+                with self.subTest(op=op, signed=signed):
+                    expr = BinaryOp(manager.next_atom(), op, narrow, False, bits=32)
+                    assert opt.optimize(Convert(manager.next_atom(), 32, 64, signed, expr)) is None
+
+    def test_truncation_of_wide_arithmetic(self):
+        # The low 32 bits of a 64-bit sum, difference, product or left shift depend only on the low 32 bits of its
+        # inputs, so truncating the result is the 32-bit operation on the original values.
+        manager = Manager()
+        opt = RemoveRedundantConversions(None, None, manager)
+        operands = tuple(Register(manager.next_atom(), offset, 32) for offset in (8, 16))
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul, BinaryOpKind.Shl):
+            for signed in (False, True):
+                with self.subTest(op=op, signed=signed):
+                    wide = [Convert(manager.next_atom(), 32, 64, signed, x) for x in operands]
+                    expr = BinaryOp(manager.next_atom(), op, wide, False, bits=64)
+                    result = opt.optimize(Convert(manager.next_atom(), 64, 32, False, expr))
+                    assert isinstance(result, BinaryOp) and result.op == op and result.bits == 32
+                    assert result.operands == operands
+
     def test_fp_arithmetic_keeps_single_precision_rounding(self):
         # (double)((float)a * (float)b) rounds both inputs and the product before widening.
         opt = RemoveRedundantConversions(None, None, Manager())

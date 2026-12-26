@@ -320,9 +320,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 if (
                     isinstance(op0, Convert)
                     and isinstance(op1, Convert)
-                    # Only the low bits of a full-width product agree with the narrow product.
-                    # A sign extension reads the top bit of that narrow result.
-                    and not (operand_expr.op == BinaryOpKind.Mul and expr.is_signed and expr.from_bits < expr.to_bits)
+                    # Only the low bits of the wide operation agree with the narrow one, so the conversions
+                    # cancel only when the outer one narrows. Widening the narrow result, by either extension,
+                    # gives its carry, borrow or high product bits a value the wide operation does not have.
+                    and expr.to_bits < expr.from_bits
                     and op0.from_bits == op1.from_bits
                     and op0.to_bits == op1.to_bits
                     and expr.from_bits == op0.to_bits
