@@ -10,6 +10,7 @@ import re
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import archinfo
 
@@ -25,8 +26,10 @@ from angr.analyses.decompiler.structured_codegen.c import (
     CGoto,
     CIndexedVariable,
     CReturn,
+    CStatements,
     CStructField,
     CStructuredCodeGenerator,
+    CSwitchCase,
     CTypeCast,
     CUnaryOp,
     CVariable,
@@ -38,6 +41,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     type_layout_key,
     type_to_c_repr_chunks,
 )
+from angr.analyses.decompiler.variable_map import VariableMap
 from angr.calling_conventions import SimComboArg
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
@@ -154,6 +158,86 @@ class TestConvertRendering(unittest.TestCase):
         cmp = Expr.BinaryOp(2, Expr.BinaryOpKind.CmpLT, [a, b], False)
         expr = self.codegen._handle(Expr.Convert(3, 1, 32, False, cmp))
         assert "uint8_t" not in MakeTypecastsImplicit().handle(expr).c_repr()
+
+    def test_extensions_of_an_unsigned_char(self):
+        # An unsigned char prints as char, which angr and x86-64 compilers read as signed. A zero extension needs
+        # (uint8_t); a sign extension, such as movsx rdx, bl before add rdx, -6, must not get one.
+        gen = self.codegen
+        uchar = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        schar = SimTypeChar(signed=True).with_arch(gen.project.arch)
+        wide = SimTypeLongLong().with_arch(gen.project.arch)
+        c = CVariable(SimRegisterVariable(0, 1, name="c"), variable_type=uchar, codegen=gen)
+        y = CVariable(SimRegisterVariable(8, 8, name="y"), variable_type=wide, codegen=gen)
+        for signed in (True, False):
+            with self.subTest(signed=signed):
+                byte = CTypeCast(uchar, schar, c, codegen=gen) if signed else c
+                extended = CTypeCast(schar if signed else uchar, wide, byte, codegen=gen)
+                diff = CBinaryOp("Sub", extended, CConstant(6, wide, codegen=gen), codegen=gen)
+                text = MakeTypecastsImplicit().handle(CAssignment(y, diff, codegen=gen)).rhs.c_repr()
+                assert ("uint8_t" in text) is not signed, text
+
+    def test_wider_read_of_an_unsigned_char_variable(self):
+        # A 64-bit vvar can map to a variable of one byte, and ldr x3, [sp, #0x1c0] then reads the whole slot. The
+        # printer forces a cast to the vvar's width. That cast widens no byte, so it must not become (uint8_t).
+        gen = self.codegen
+        uchar = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        wide = SimTypeLongLong(signed=False).with_arch(gen.project.arch)
+        slot = Expr.VirtualVariable(0, 0x7FFF, 64, Expr.VirtualVariableCategory.STACK, oident=-0x40)
+        variables = VariableMap()
+        variables.set_variable(slot, SimStackVariable(-0x40, 1, name="v"))
+        with (
+            mock.patch.object(gen, "_variable_map", variables),
+            mock.patch.object(gen, "_get_variable_type", return_value=uchar),
+            mock.patch.object(gen, "_variables_in_use", {}),
+        ):
+            read = gen._handle(slot)
+        assert isinstance(read, CTypeCast) and read.dst_type.size == 64
+        y = CVariable(SimRegisterVariable(8, 8, name="y"), variable_type=wide, codegen=gen)
+        text = MakeTypecastsImplicit().handle(CAssignment(y, read, codegen=gen)).c_repr()
+        assert "uint8_t" not in text, text
+
+    def test_unsigned_char_below_0x80(self):
+        # c & 7 is between 0 and 7, which a byte holds the same signed or unsigned, so its extension needs no
+        # (uint8_t). The value of c & 0x80 does need it.
+        gen = self.codegen
+        uchar = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        wide = SimTypeLongLong().with_arch(gen.project.arch)
+        c = CVariable(SimRegisterVariable(0, 1, name="c"), variable_type=uchar, codegen=gen)
+        y = CVariable(SimRegisterVariable(8, 8, name="y"), variable_type=wide, codegen=gen)
+        for mask, cast in ((7, False), (0x80, True)):
+            with self.subTest(mask=mask):
+                masked = CBinaryOp("And", c, CConstant(mask, uchar, codegen=gen), codegen=gen)
+                extended = CTypeCast(uchar, wide, masked, codegen=gen)
+                text = MakeTypecastsImplicit().handle(CAssignment(y, extended, codegen=gen)).rhs.c_repr()
+                assert ("uint8_t" in text) is cast, text
+
+    def test_switch_on_an_unsigned_char(self):
+        # When every label is below 0x80, a byte reaches the same case whichever way C extends it, and every other
+        # byte goes to the default, so the switch needs no (uint8_t). A label of 0x80 or more does need it.
+        gen = self.codegen
+        uchar = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        c = CVariable(SimRegisterVariable(0, 1, name="c"), variable_type=uchar, codegen=gen)
+        for labels, expected in (((10, (35, 0x7F)), "c"), ((10, 0x80), "(uint8_t)c")):
+            with self.subTest(labels=labels):
+                extended = CTypeCast(uchar, SimTypeInt().with_arch(gen.project.arch), c, codegen=gen)
+                cases = [(label, CStatements([], codegen=gen)) for label in labels]
+                switch = CSwitchCase(extended, cases, None, codegen=gen)
+                assert MakeTypecastsImplicit().handle(switch).switch.c_repr() == expected
+
+    def test_unsigned_char_in_a_signed_compare(self):
+        # BZ2_decompress zero-extends a byte and then compares it signed (movzx; cmp; jge). A signed compare visits
+        # its operands again after the (uint8_t) is inserted, and the (uint8_t) must stay.
+        gen = self.codegen
+        uchar = SimTypeChar(signed=False).with_arch(gen.project.arch)
+        sint = SimTypeInt(signed=True).with_arch(gen.project.arch)
+        uint = SimTypeInt(signed=False).with_arch(gen.project.arch)
+        for signed in (True, None):
+            with self.subTest(signed=signed):
+                c = CVariable(SimRegisterVariable(0, 1, name="c"), variable_type=uchar, codegen=gen)
+                v = CVariable(SimRegisterVariable(8, 4, name="v"), variable_type=sint, codegen=gen)
+                operand = CTypeCast(uint, sint, CTypeCast(uchar, uint, c, codegen=gen), codegen=gen)
+                cmp = CBinaryOp("CmpLT", v, operand, signed=signed, codegen=gen)
+                assert MakeTypecastsImplicit().handle(cmp).c_repr() == "v < (uint8_t)c"
 
     def test_widening_logical_and_bitwise_negation(self):
         # !x is always zero or one, but (int)~x can be negative even when x is unsigned.

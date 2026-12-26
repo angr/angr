@@ -62,7 +62,11 @@ class TestStructuringDecBenchCoreutils(unittest.TestCase):
     def test_cat_main_absorbed_loop_exit_kept(self):
         # the loop exit absorbed by an ITE inside the failed loop region must stay visible to the parent
         _, text = self._decompile("decbench_coreutils_cat_O2_noinline_stripped", 0x403130)
-        assert "write error" in text and "cannot do ioctl on %s" in text and "return v" in text
+        # movzx eax, byte ptr [rsp + 0x4c] before ret zero-extends the returned byte, which only holds 0 or 1, so
+        # it may print with or without (uint8_t)
+        assert (
+            "write error" in text and "cannot do ioctl on %s" in text and re.search(r"return (?:\(uint8_t\))?v", text)
+        )
 
     def test_shred_dopass(self):
         _, text = self._decompile("decbench_coreutils_shred_O2_noinline_stripped", 0x403A20)

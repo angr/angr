@@ -31,8 +31,17 @@ class TestMIPSBranchLikely(unittest.TestCase):
         print_decompilation_result(dec)
         assert not dec.structuring_failures
         # the alignment loop returns the pointer whose byte matched
-        loop_bodies = re.findall(r"while \(1\)\s*\{([^{}]*)\}", dec.codegen.text)
-        assert any(re.search(r"if \(\*\(char \*\)(\w+) == \w+\)\s+return \1;", body) for body in loop_bodies)
+        text = dec.codegen.text
+        loop_bodies = re.findall(r"while \(1\)\s*\{([^{}]*)\}", text)
+        match = r"if \((\(uint8_t\))?\*\(char \*\)(\w+) == (\w+)\)\s+return \2;"
+        compares = [m for body in loop_bodies for m in re.finditer(match, body)]
+        assert compares
+        # lbu zero-extends the byte and "andi $t3, $a1, 0xff" the character, so both sides of the compare must extend
+        # the same way: a (uint8_t) on the byte only would sign-extend a character of 0x80 or more from a char a1
+        for m in compares:
+            character = re.search(rf"\b{m.group(3)} = (\(uint8_t\))?a1;", text)
+            assert character is not None
+            assert (m.group(1) is None) == (character.group(1) is None)
 
     def test_delay_slot_runs_on_the_taken_path(self):
         # "beql $a2, $a1, 0x412f44" at 0x412fc8 of _dl_sort_fini decrements s3 in its delay slot, which runs only when

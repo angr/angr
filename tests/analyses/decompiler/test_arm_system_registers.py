@@ -34,10 +34,15 @@ class TestArmSystemRegisters(unittest.TestCase):
             pos += len(snippet)
 
     def test_system_register_accesses_become_intrinsic_calls(self):
-        # nxsched_process_scheduler in NuttX: mrs r4, basepri; movs r3, #0x80; msr basepri, r3; bl ...; msr basepri, r4
+        # nxsched_process_scheduler in NuttX: mrs r4, basepri; movs r3, #0x80; msr basepri, r3; bl ...; uxtb r4, r4;
+        # msr basepri, r4
         # the writes to basepri used to be removed as dead assignments
+        # uxtb zero-extends the saved byte, which prints as char. (uint8_t) shows that whichever way a reader
+        # extends char: angr reads it as signed, an ARM compiler as unsigned
         text = self._decompile(NUTTX, 0x80100F1)
-        self._assert_in_order(text, ["= __get_BASEPRI();", "__set_BASEPRI(128);", "sub_80100d5()", "__set_BASEPRI(v"])
+        self._assert_in_order(
+            text, ["= __get_BASEPRI();", "__set_BASEPRI(128);", "sub_80100d5()", "__set_BASEPRI((uint8_t)v"]
+        )
         assert "basepri" not in text
 
     def test_interrupt_masking_becomes_intrinsic_calls(self):
