@@ -48,17 +48,14 @@ class StructBuilder:
         if bits < data.bits:
             if isinstance(data, Const):
                 bv = claripy.BVV(data.value_int, data.bits)
-                leftover = data.copy()
-                data = data.copy()
-                data.bits = bits
-                leftover.bits = bv.size() - bits
                 if self._arch.memory_endness == Endness.LE:
-                    data.value = bv[bits - 1 : 0].concrete_value
-                    leftover.value = bv[bv.size() - 1 : bits].concrete_value
+                    value = bv[bits - 1 : 0].concrete_value
+                    leftover_value = bv[bv.size() - 1 : bits].concrete_value
                 else:
-                    data.value = bv[bv.size() - 1 : bv.size() - bits].concrete_value
-                    leftover.value = bv[bv.size() - bits - 1 : 0].concrete_value
-                return data, leftover
+                    value = bv[bv.size() - 1 : bv.size() - bits].concrete_value
+                    leftover_value = bv[bv.size() - bits - 1 : 0].concrete_value
+                leftover = data.copy_with(bits=bv.size() - bits, value=leftover_value)
+                return data.copy_with(bits=bits, value=value), leftover
             if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == UnaryOpKind.Reference:
                 size = bits // self.context.project.arch.byte_width
                 leftover_size = (data.bits - bits) // self.context.project.arch.byte_width
@@ -113,9 +110,9 @@ class StructBuilder:
         if isinstance(len_expr, Const):
             if isinstance(ptr_expr, Const):
                 for i in range(len_expr.value_int):
-                    ele_expr = ptr_expr.copy()
-                    ele_expr.value = ptr_expr.value + ele_ty.size // 8 * i
-                    ele_expr.tags["type"] = ele_ty
+                    ele_expr = ptr_expr.copy_with(
+                        value=ptr_expr.value + ele_ty.size // 8 * i, tags={**ptr_expr.tags, "type": ele_ty}
+                    )
                     elements.append(ele_expr)
             elif vvar := unwrap_stack_vvar_reference(ptr_expr):
                 for i in range(len_expr.value_int):
@@ -263,7 +260,7 @@ class StructInstantiationSimplifier(OptimizationPass, SRDAMixin, CFAMixin, DFAMi
                 first_stack_def = used_defs[0]
                 new_vvar = self.new_stack_vvar(vvar.stack_offset, struct.bits, vvar.tags)
                 src = self._convert_to_stack_vvar(struct) or struct
-                src.tags["type"] = struct_ty  # pyright: ignore[reportGeneralTypeIssues]
+                src = src.copy_with(tags={**src.tags, "type": struct_ty})
                 new_stmt = Assignment(self.manager.next_atom(), new_vvar, src, **first_stack_def.stmt.tags)
 
                 # Collect type hints
@@ -392,9 +389,7 @@ class StructInstantiationSimplifier(OptimizationPass, SRDAMixin, CFAMixin, DFAMi
                         new_args.append(arg)
                         cur_offset += arg.size
                 if changed:
-                    expr = expr.copy()
-                    expr.args = new_args
-                    return expr
+                    return expr.copy_with(args=new_args)
             return None
 
         walker = CallRewriter(callback)

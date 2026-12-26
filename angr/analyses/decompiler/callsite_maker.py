@@ -431,15 +431,13 @@ class CallSiteMaker:
                     and not isinstance(ret_expr, Expr.VirtualVariable)
                     and ret_expr.bits > ret_type_bits
                 ):
-                    ret_expr = ret_expr.copy()
-                    ret_expr.bits = ret_type_bits
+                    ret_expr = ret_expr.copy_with(bits=ret_type_bits)
                 if (
                     fp_ret_expr is not None
                     and not isinstance(fp_ret_expr, Expr.VirtualVariable)
                     and fp_ret_expr.bits > ret_type_bits
                 ):
-                    fp_ret_expr = fp_ret_expr.copy()
-                    fp_ret_expr.bits = ret_type_bits
+                    fp_ret_expr = fp_ret_expr.copy_with(bits=ret_type_bits)
 
         tags = call_expr.tags.copy()
         tags.pop("arg_vvars", None)
@@ -465,12 +463,12 @@ class CallSiteMaker:
                 hidden_result = None
         if isinstance(last_stmt, Stmt.Assignment):
             if not new_call.bits:
-                new_call.bits = last_stmt.src.bits
+                new_call = new_call.copy_with(bits=last_stmt.src.bits)
             new_stmt = Stmt.Assignment(last_stmt.idx, last_stmt.dst, new_call, **last_stmt.tags)
         elif stack_result is not None:
             # the callee leaves its result in the caller's frame (Go's ABI0): the call defines that slot
             sp_offset, size = stack_result
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = new_call.copy_with(bits=size * self.project.arch.byte_width)
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 Expr.StackBaseOffset(self._atom_idx(), self.project.arch.bits, sp_offset),
@@ -484,7 +482,7 @@ class CallSiteMaker:
             ptr_loc, size = hidden_result
             if ret_expr is not None:
                 new_stmts.append(Stmt.Assignment(self._atom_idx(), ret_expr, self._reg_expr(ptr_loc, tags), **tags))
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = new_call.copy_with(bits=size * self.project.arch.byte_width)
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 self._reg_expr(ptr_loc, tags),
@@ -496,9 +494,9 @@ class CallSiteMaker:
         else:
             if not new_call.bits:
                 if ret_expr is not None:
-                    new_call.bits = ret_expr.bits
+                    new_call = new_call.copy_with(bits=ret_expr.bits)
                 elif fp_ret_expr is not None:
-                    new_call.bits = fp_ret_expr.bits
+                    new_call = new_call.copy_with(bits=fp_ret_expr.bits)
             new_stmt = Stmt.SideEffectStatement(
                 call_expr.idx,
                 new_call,

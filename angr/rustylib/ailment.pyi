@@ -336,16 +336,21 @@ class Expression:
     def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
     # --- Header accessors (common to every variant) --------------------
-    idx: int
-    bits: int
-    depth: int
-    variable_offset: int
+    @property
+    def idx(self) -> int: ...
+    @property
+    def bits(self) -> int: ...
+    @property
+    def depth(self) -> int: ...
+    @property
+    def variable_offset(self) -> int: ...
     @property
     def size(self) -> int: ...
     @property
     def tags(self) -> TagsView: ...
-    @tags.setter
-    def tags(self, value: Any) -> None: ...
+    def copy_with(self, *, idx: int = ..., bits: int = ..., tags: Mapping[str, Any] = ...) -> Self:
+        """A copy with the given fields replaced: ``idx``, ``bits``, ``tags`` (all of them) or one of the variant's
+        fields that its ``copy_with`` lists. Expressions are immutable; this is how a changed expression is made."""
     @property
     def kind(self) -> ExpressionKind:
         """Variant discriminator. Python-side metaclass uses this for ``isinstance(load, Load)`` dispatch."""
@@ -778,8 +783,9 @@ class Op(Expression):
 # --- Atom subclasses -------------------------------------------------------
 
 class Const(Atom):
-    value: Any
-    """Const.value (literal)"""
+    @property
+    def value(self) -> Any:
+        """Const.value (literal)"""
     @property
     def value_int(self) -> int:
         """``Const.value_int`` -- the int value (errors on float constants)."""
@@ -793,30 +799,64 @@ class Const(Atom):
     def sign_bit(self) -> int:
         """``Const.sign_bit`` -- the top bit of the int value at the Const's declared width. Computed as a bit-extract (not an arithmetic shift) so values stored as their u64 two's-complement form -- e.g. ``-8`` carried as ``2^64 - 8`` from the lifter -- correctly report ``1``."""
     def __init__(self, idx: int | None, value: float, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        value: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Tmp(Atom):
     @property
     def tmp_idx(self) -> int:
         """Tmp.tmp_idx (i64)"""
     def __init__(self, idx: int | None, tmp_idx: int, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        tmp_idx: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Register(Atom):
     @property
     def reg_offset(self) -> int:
         """Register.reg_offset"""
     def __init__(self, idx: int | None, reg_offset: int, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        reg_offset: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class ComboRegister(Atom):
-    registers: list[Expression]
-    """ComboRegister.registers -- list of Register Expression instances."""
+    @property
+    def registers(self) -> list[Expression]:
+        """ComboRegister.registers -- list of Register Expression instances."""
     def __init__(self, idx: int | None, registers: list[Expression], **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        registers: list[Expression] = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class IRegister(Atom):
     """A register addressed through a VEX GetI/PutI register array:
     ``array_base + (((ix + array_bias) % array_nElems) << array_shift)``."""
 
-    reg_offset: Expression
-    """IRegister.reg_offset -- the raw index expression (ix)"""
+    @property
+    def reg_offset(self) -> Expression:
+        """IRegister.reg_offset -- the raw index expression (ix)"""
     @property
     def array_base(self) -> int: ...
     @property
@@ -839,6 +879,14 @@ class IRegister(Atom):
         array_shift: int = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        reg_offset: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class VirtualVariable(Atom):
     @property
@@ -900,11 +948,20 @@ class VirtualVariable(Atom):
         reg_vvars: list[VirtualVariable] | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        varid: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Phi(Atom):
     """Phi.src_and_vvars  Returns a Python list of ``((src_addr, src_idx), vvar)`` tuples. The ``vvar`` slot is a ``VirtualVariable`` Expression (or ``None``)."""
 
-    src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]
+    @property
+    def src_and_vvars(self) -> Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]: ...
     def __init__(
         self,
         idx: int | None,
@@ -912,14 +969,24 @@ class Phi(Atom):
         src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]],
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]] = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 # --- Op subclasses ---------------------------------------------------------
 
 class UnaryOp(Op):
-    operand: Expression
-    """UnaryOp.operand"""
-    operands: Any
-    """UnaryOp.operands (single-element list, legacy quirk)"""
+    @property
+    def operand(self) -> Expression:
+        """UnaryOp.operand"""
+    @property
+    def operands(self) -> Any:
+        """UnaryOp.operands (single-element list, legacy quirk)"""
     @property
     def op(self) -> UnaryOpKind:
         """UnaryOp.op"""
@@ -931,11 +998,20 @@ class UnaryOp(Op):
         bits: int | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        operand: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class BinaryOp(Op):
     COMPARISON_NEGATION: ClassVar[dict[BinaryOpKind, BinaryOpKind]]
-    operands: Any
-    """BinaryOp.operands"""
+    @property
+    def operands(self) -> Any:
+        """BinaryOp.operands"""
     @property
     def op(self) -> BinaryOpKind:
         """BinaryOp.op"""
@@ -964,14 +1040,25 @@ class BinaryOp(Op):
         vector_size: int | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        operands: Any = ...,
+        signed: bool = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Convert(Op):
     TYPE_INT: ClassVar[ConvertType]
     TYPE_FP: ClassVar[ConvertType]
-    operand: Expression
-    """Convert.operand"""
-    operands: Any
-    """Convert.operands"""
+    @property
+    def operand(self) -> Expression:
+        """Convert.operand"""
+    @property
+    def operands(self) -> Any:
+        """Convert.operands"""
     @property
     def from_bits(self) -> int:
         """Convert.from_bits"""
@@ -1006,12 +1093,24 @@ class Convert(Op):
         vector_count: int | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        operand: Expression = ...,
+        from_bits: int = ...,
+        is_signed: bool = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Reinterpret(Op):
-    operand: Expression
-    """Reinterpret.operand"""
-    operands: Any
-    """Reinterpret.operands (same single-element wrap for legacy compat)"""
+    @property
+    def operand(self) -> Expression:
+        """Reinterpret.operand"""
+    @property
+    def operands(self) -> Any:
+        """Reinterpret.operands (same single-element wrap for legacy compat)"""
     @property
     def from_bits(self) -> int:
         """Reinterpret.from_bits"""
@@ -1034,6 +1133,14 @@ class Reinterpret(Op):
         operand: Expression,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        operand: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Let(Op):
     @property
@@ -1043,30 +1150,67 @@ class Let(Op):
     def src(self) -> Expression:
         """Let.src"""
     def __init__(self, idx: int | None, defs: Any, src: Expression, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 # --- Expression subclasses -------------------------------------------------
 
 class Array(Expression):
-    elements: Any
-    """Array.elements  Returns a fresh ``list[Expression]`` built from the inner ``Vec<Arc<AilExpression>>`` -- each call mints new ``Py<Expression>`` wrappers, matching the wrapper-minting semantics of ``.operands``."""
+    @property
+    def elements(self) -> Any:
+        """Array.elements  Returns a fresh ``list[Expression]`` built from the inner ``Vec<Arc<AilExpression>>`` -- each call mints new ``Py<Expression>`` wrappers, matching the wrapper-minting semantics of ``.operands``."""
     @property
     def length(self) -> int:
         """Array.length"""
     def __init__(self, idx: int | None, elements: Any, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        elements: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class BasePointerOffset(Expression):
-    base: Any
-    """BasePointerOffset.base (str)"""
-    offset: Any
-    """BasePointerOffset.offset (int)"""
+    @property
+    def base(self) -> Any:
+        """BasePointerOffset.base (str)"""
+    @property
+    def offset(self) -> Any:
+        """BasePointerOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, base: str, offset: Any, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        base: Any = ...,
+        offset: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class StackBaseOffset(Expression):
-    base: Any
-    """StackBaseOffset.base (== ``"stack_base"``, the legacy contract)"""
-    offset: Any
-    """StackBaseOffset.offset (int)"""
+    @property
+    def base(self) -> Any:
+        """StackBaseOffset.base (== ``"stack_base"``, the legacy contract)"""
+    @property
+    def offset(self) -> Any:
+        """StackBaseOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, offset: Any, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        offset: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Call(Expression):
     """Call expression. Represents a function call that produces a value.
@@ -1074,11 +1218,14 @@ class Call(Expression):
     When used as a standalone statement (not part of an assignment), wrap it in a SideEffectStatement.
     """
 
-    target: Any
-    """Call.target"""
-    args: Any
-    arg_vvars: Any
-    """Call.arg_vvars"""
+    @property
+    def target(self) -> Any:
+        """Call.target"""
+    @property
+    def args(self) -> Any: ...
+    @property
+    def arg_vvars(self) -> Any:
+        """Call.arg_vvars"""
     def __init__(
         self,
         idx: int | None,
@@ -1088,14 +1235,27 @@ class Call(Expression):
         arg_vvars: Any | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        target: Any = ...,
+        args: Any = ...,
+        arg_vvars: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class DirtyExpression(Expression):
-    callee: str
-    """DirtyExpression.callee"""
-    operands: Any
-    """DirtyExpression.operands"""
-    guard: Expression | None
-    """DirtyExpression.guard"""
+    @property
+    def callee(self) -> str:
+        """DirtyExpression.callee"""
+    @property
+    def operands(self) -> Any:
+        """DirtyExpression.operands"""
+    @property
+    def guard(self) -> Expression | None:
+        """DirtyExpression.guard"""
     @property
     def mfx(self) -> str | None:
         """DirtyExpression.mfx"""
@@ -1118,22 +1278,45 @@ class DirtyExpression(Expression):
         bits: int,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        callee: str = ...,
+        operands: Any = ...,
+        guard: Expression | None = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Extract(Expression):
-    base: Any
-    """Extract.base (Expression)"""
-    offset: Any
-    """Extract.offset (Expression)"""
+    @property
+    def base(self) -> Any:
+        """Extract.base (Expression)"""
+    @property
+    def offset(self) -> Any:
+        """Extract.offset (Expression)"""
     @property
     def endness(self) -> str:
         """Extract.endness"""
     def __init__(
         self, idx: int | None, bits: int, base: Expression, offset: Expression, endness: str, **tags: Any
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        base: Any = ...,
+        offset: Any = ...,
+        endness: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class FunctionLikeMacro(Expression):
-    args: Any
-    """FunctionLikeMacro.args"""
+    @property
+    def args(self) -> Any:
+        """FunctionLikeMacro.args"""
     @property
     def name(self) -> str:
         """FunctionLikeMacro.name"""
@@ -1149,37 +1332,75 @@ class FunctionLikeMacro(Expression):
         delimiter: str = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        args: Any = ...,
+        name: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class ITE(Expression):
-    cond: Expression
-    """ITE.cond"""
-    iftrue: Expression
-    """ITE.iftrue"""
-    iffalse: Expression
-    """ITE.iffalse"""
+    @property
+    def cond(self) -> Expression:
+        """ITE.cond"""
+    @property
+    def iftrue(self) -> Expression:
+        """ITE.iftrue"""
+    @property
+    def iffalse(self) -> Expression:
+        """ITE.iffalse"""
     def __init__(
         self, idx: int | None, cond: Expression, iftrue: Expression, iffalse: Expression, **tags: Any
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        cond: Expression = ...,
+        iftrue: Expression = ...,
+        iffalse: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Insert(Expression):
-    base: Any
-    """Insert.base (Expression)"""
-    offset: Any
-    """Insert.offset (Expression)"""
-    value: Any
-    """Insert.value (Expression operand)"""
+    @property
+    def base(self) -> Any:
+        """Insert.base (Expression)"""
+    @property
+    def offset(self) -> Any:
+        """Insert.offset (Expression)"""
+    @property
+    def value(self) -> Any:
+        """Insert.value (Expression operand)"""
     @property
     def endness(self) -> str:
         """Insert.endness"""
     def __init__(
         self, idx: int | None, base: Expression, offset: Expression, value: Expression, endness: str, **tags: Any
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        base: Any = ...,
+        offset: Any = ...,
+        value: Any = ...,
+        endness: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Load(Expression):
-    addr: Expression
-    """Load.addr"""
-    guard: Expression | None
-    """Load.guard"""
+    @property
+    def addr(self) -> Expression:
+        """Load.addr"""
+    @property
+    def guard(self) -> Expression | None:
+        """Load.guard"""
     @property
     def endness(self) -> str:
         """Load.endness"""
@@ -1197,6 +1418,17 @@ class Load(Expression):
         alt: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        addr: Expression = ...,
+        guard: Expression | None = ...,
+        endness: str = ...,
+        alt: Expression | None = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Macro(Expression):
     @property
@@ -1206,33 +1438,71 @@ class Macro(Expression):
     def delimiter(self) -> str:
         """Macro.delimiter"""
     def __init__(self, idx: int | None, name: str, delimiter: str = ..., **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        name: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class MultiStatementExpression(Expression):
     """For representing comma-separated statements and expression in C."""
 
-    stmts: Any
-    """MultiStatementExpression.stmts -- materializes a fresh ``list[Statement]`` on each read; setter accepts any iterable of ``Statement`` instances."""
-    expr: Expression
-    """MultiStatementExpression.expr"""
+    @property
+    def stmts(self) -> Any:
+        """MultiStatementExpression.stmts -- materializes a fresh ``list[Statement]`` on each read."""
+    @property
+    def expr(self) -> Expression:
+        """MultiStatementExpression.expr"""
     def __init__(self, idx: int | None, stmts: Any, expr: Expression, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        stmts: Any = ...,
+        expr: Expression = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class RustEnum(Expression):
-    fields: Any
-    """RustEnum.fields (list)"""
+    @property
+    def fields(self) -> Any:
+        """RustEnum.fields (list)"""
     @property
     def name(self) -> str:
         """RustEnum.name"""
     def __init__(self, idx: int | None, name: str, fields: Any, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        fields: Any = ...,
+        name: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class StringLiteral(Expression):
     @property
     def data(self) -> Any:
         """StringLiteral.data"""
     def __init__(self, idx: int | None, data: str, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        data: str = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class Struct(Expression):
-    fields: Any
-    """Struct.fields (dict)"""
+    @property
+    def fields(self) -> Any:
+        """Struct.fields (dict)"""
     @property
     def name(self) -> str:
         """Struct.name"""
@@ -1245,13 +1515,32 @@ class Struct(Expression):
     def get_field(self, name: str) -> Any | None:
         """Struct.get_field(name) -- dotted-path lookup through nested Structs"""
     def __init__(self, idx: int | None, name: str, fields: Any, field_offsets: Any, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        fields: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 class VEXCCallExpression(Expression):
-    callee: str
-    """VEXCCallExpression.callee"""
-    operands: Any
-    """VEXCCallExpression.operands"""
+    @property
+    def callee(self) -> str:
+        """VEXCCallExpression.callee"""
+    @property
+    def operands(self) -> Any:
+        """VEXCCallExpression.operands"""
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
+    def copy_with(
+        self,
+        *,
+        idx: int = ...,
+        bits: int = ...,
+        callee: str = ...,
+        operands: Any = ...,
+        tags: Mapping[str, Any] = ...,
+    ) -> Self: ...
 
 # ---------------------------------------------------------------------------
 # Statement variant marker classes

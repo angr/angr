@@ -64,21 +64,18 @@ def type_fits_variable(ty: SimType, variable: SimVariable, arch: Arch) -> bool:
 
 def const_with_value(expr: ailment.Expr.Const, value: int) -> ailment.Expr.Const:
     """
-    Return a copy of ``expr`` carrying ``value``. AIL expressions must not be mutated in place: attribute access on a
-    statement returns a fresh wrapper, so ``stmt.target.value = x`` silently updates a throwaway copy.
+    Return a copy of ``expr`` carrying ``value``. AIL expressions are immutable.
     """
-    return ailment.Expr.Const(expr.idx, value, expr.bits, **expr.tags)
+    return expr.copy_with(value=value)
 
 
 def copy_expr_with_tags(expr: ailment.Expr.Expression, **tags) -> ailment.Expr.Expression:
     """
     Return a copy of expr (same idx) with tags merged in.
 
-    Note that `stmt.src.tags[k] = v` is a no-op because stmt.src returns a fresh copy of the expression.
+    AIL expressions are immutable, tags included: this is how an expression gets a tag.
     """
-    new_expr = expr.copy()
-    new_expr.tags.update(tags)
-    return new_expr
+    return expr.copy_with(tags={**expr.tags, **tags})
 
 
 def replace_statement(block: ailment.Block, old_stmt: ailment.Stmt.Statement, new_stmt: ailment.Stmt.Statement) -> None:

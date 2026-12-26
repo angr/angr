@@ -1035,9 +1035,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed = addr != addr_in
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.addr = addr
-            return new_expr
+            return expr.copy_with(addr=addr)
         return expr
 
     def _handle_ComboRegister(
@@ -1055,9 +1053,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 new_regs.append(reg)
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.registers = new_regs
-            return new_expr
+            return expr.copy_with(registers=new_regs)
 
         return expr
 
@@ -1080,10 +1076,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
             changed |= any(old is not new for new, old in zip(new_args, args_in))
 
         if changed:
-            expr = expr.copy()
-            expr.target = new_target
-            expr.args = new_args
-            return expr
+            return expr.copy_with(target=new_target, args=new_args)
         return expr
 
     def _handle_BinaryOp(
@@ -1098,11 +1091,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed |= operand_1 != op1_in
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.operands = (operand_0, operand_1)
-            assert operand_0 is not None
-            new_expr.depth = max(operand_0.depth, operand_1.depth) + 1
-            return new_expr
+            return expr.copy_with(operands=(operand_0, operand_1))
         return expr
 
     def _handle_UnaryOp(
@@ -1113,9 +1102,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed = new_operand != operand_in
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.operand = new_operand
-            return new_expr
+            return expr.copy_with(operand=new_operand)
         return expr
 
     def _handle_IRegister(
@@ -1124,9 +1111,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         reg_offset_in = expr.reg_offset
         new_reg_offset = self._handle_expr(0, reg_offset_in, stmt_idx, stmt, block)
         if new_reg_offset != reg_offset_in:
-            new_expr = expr.copy()
-            new_expr.reg_offset = new_reg_offset
-            return new_expr
+            return expr.copy_with(reg_offset=new_reg_offset)
         return expr
 
     def _handle_Convert(
@@ -1180,11 +1165,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed |= iffalse != iffalse_in
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.cond = cond
-            new_expr.iftrue = iftrue
-            new_expr.iffalse = iffalse
-            return new_expr
+            return expr.copy_with(cond=cond, iftrue=iftrue, iffalse=iffalse)
         return expr
 
     def _handle_Phi(
@@ -1249,9 +1230,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed = any(new is not old for new, old in zip(new_operands, operands_in))
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.operands = tuple(new_operands)
-            return new_expr
+            return expr.copy_with(operands=tuple(new_operands))
         return expr
 
     def _handle_MultiStatementExpression(
@@ -1266,10 +1245,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed |= new_expr != expr_in
 
         if changed:
-            expr_ = expr.copy()
-            expr_.expr = new_expr
-            expr_.stmts = new_statements
-            return expr_
+            return expr.copy_with(expr=new_expr, stmts=new_statements)
         return expr
 
     def _handle_Extract(
@@ -1281,10 +1257,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         new_offset = self._handle_expr(1, offset_in, stmt_idx, stmt, block)
 
         if new_base != base_in or new_offset != offset_in:
-            result = expr.copy()
-            result.base = new_base
-            result.offset = new_offset
-            return result
+            return expr.copy_with(base=new_base, offset=new_offset)
         return expr
 
     def _handle_Insert(
@@ -1298,11 +1271,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         new_value = self._handle_expr(2, value_in, stmt_idx, stmt, block)
 
         if new_base != base_in or new_offset != offset_in or new_value != value_in:
-            result = expr.copy()
-            result.base = new_base
-            result.offset = new_offset
-            result.value = new_value
-            return result
+            return expr.copy_with(base=new_base, offset=new_offset, value=new_value)
         return expr
 
     def _handle_RustEnum(
@@ -1319,9 +1288,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 new_fields.append(field)
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.fields = tuple(new_fields)
-            return new_expr
+            return expr.copy_with(fields=tuple(new_fields))
         return expr
 
     def _handle_StringLiteral(
@@ -1341,9 +1308,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 new_fields[offset] = field
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.fields = new_fields
-            return new_expr
+            return expr.copy_with(fields=new_fields)
         return expr
 
     def _handle_Array(self, expr_idx: int, expr: Array, stmt_idx: int, stmt: Statement | None, block: Block | None):
@@ -1358,9 +1323,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 new_elements.append(ele)
 
         if changed:
-            new_expr = expr.copy()
-            new_expr.elements = tuple(new_elements)
-            return new_expr
+            return expr.copy_with(elements=tuple(new_elements))
         return expr
 
     def _handle_FunctionLikeMacro(
@@ -1387,7 +1350,5 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 i += 1
 
         if changed:
-            expr = expr.copy()
-            expr.args = new_args
-            return expr
+            return expr.copy_with(args=new_args)
         return expr

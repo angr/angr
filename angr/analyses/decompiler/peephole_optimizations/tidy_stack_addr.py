@@ -74,7 +74,7 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
         # collect constants
         for i, stackbaseoffset_index in enumerate(stackbaseoffset_indices):
             stackbaseoffset_const = 0
-            stackbaseoffset_obj: StackBaseOffset = all_operands[stackbaseoffset_index][1].copy()
+            stackbaseoffset_obj: StackBaseOffset = all_operands[stackbaseoffset_index][1]
             stackbaseoffset_sign: bool = all_operands[stackbaseoffset_index][0]
 
             next_stackbaseoffset_index = (
@@ -89,10 +89,11 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
                     else:
                         stackbaseoffset_const -= obj.value
             if stackbaseoffset_const != 0:
-                if stackbaseoffset_sign:
-                    stackbaseoffset_obj.offset += stackbaseoffset_const
-                else:
-                    stackbaseoffset_obj.offset += -stackbaseoffset_const
+                if not stackbaseoffset_sign:
+                    stackbaseoffset_const = -stackbaseoffset_const
+                stackbaseoffset_obj = stackbaseoffset_obj.copy_with(
+                    offset=stackbaseoffset_obj.offset + stackbaseoffset_const
+                )
             stackbaseoffset_objs.append((stackbaseoffset_sign, stackbaseoffset_obj))
 
         if not has_changes:

@@ -9,8 +9,9 @@
 //!   operand fields.
 //!
 //! * [`Expression`] is the single ``#[pyclass]`` exposed to Python. It
-//!   wraps an [`AilExpression`] and provides Rust-side getters/setters
-//!   that dispatch on the variant. Python-side marker classes
+//!   wraps an [`AilExpression`] and provides getters that dispatch on
+//!   the variant. It is immutable from Python: ``copy_with`` makes a
+//!   changed copy. Python-side marker classes
 //!   (``Const``, ``BinaryOp``, ``Load``, ...) override ``__new__`` to
 //!   call one of the per-variant ``_new_*`` factories below, and use a
 //!   metaclass to make ``isinstance(load, Load)`` work. The markers
@@ -3264,45 +3265,21 @@ impl Expression {
     fn idx(&self) -> i64 {
         self.expr.header.idx
     }
-    #[setter]
-    fn set_idx(&mut self, v: i64) {
-        self.expr.header.idx = v;
-        self.expr.header.cached_hash.take();
-    }
     #[getter]
     fn bits(&self) -> u32 {
         self.expr.header.bits
     }
-    #[setter]
-    fn set_bits(&mut self, v: u32) {
-        self.expr.header.bits = v;
-        self.expr.header.cached_hash.take();
-    }
     #[getter]
     fn depth(&self) -> u32 {
         self.expr.header.depth
-    }
-    #[setter]
-    fn set_depth(&mut self, v: u32) {
-        self.expr.header.depth = v;
-        self.expr.header.cached_hash.take();
     }
     #[getter]
     fn size(&self) -> u32 {
         self.expr.header.bits / 8
     }
     #[getter]
-    fn tags(slf: Bound<'_, Self>) -> TagsView {
-        let inner = slf.borrow().expr.header.tags.clone();
-        TagsView::with_parent(inner, slf.into_any().unbind())
-    }
-    /// Tags writeback hook for the parent-link on TagsView. ``TagsView``
-    /// mutations flush back via ``setattr(parent, "tags", new_view)``.
-    #[setter]
-    fn set_tags(&mut self, value: Tags) -> PyResult<()> {
-        self.expr.header.tags = value;
-        self.expr.header.cached_hash.take();
-        Ok(())
+    fn tags(&self) -> TagsView {
+        TagsView::read_only(self.expr.header.tags.clone())
     }
     /// Variant discriminator. Python-side metaclass uses this for
     /// ``isinstance(load, Load)`` dispatch.
@@ -3337,24 +3314,6 @@ impl Expression {
                 Ok(Py::new(py, Expression::wrap((**value).clone()))?
                     .into_bound(py)
                     .into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'value' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_value(&mut self, new_value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Const { value, .. } => {
-                let new = new_value.extract::<ConstValue>()?;
-                self.expr.header.cached_hash.take();
-                *value = new;
-                Ok(())
-            }
-            ExprInner::Insert { value, .. } => {
-                let new = new_value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *value = Arc::new(new);
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'value' on this Expression")),
         }
@@ -3483,20 +3442,6 @@ impl Expression {
             )),
         }
     }
-    #[setter]
-    fn set_reg_offset(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::IRegister { reg_offset, .. } => {
-                self.expr.header.cached_hash.take();
-                *reg_offset = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "'reg_offset' is read-only on this Expression",
-            )),
-        }
-    }
 
     /// IRegister.array_base
     #[getter]
@@ -3582,28 +3527,6 @@ impl Expression {
             )),
         }
     }
-    #[setter]
-    fn set_registers(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        for ail in &value {
-            if !matches!(ail.inner, ExprInner::Register { .. }) {
-                return Err(PyTypeError::new_err(
-                    "ComboRegister elements must be Register expressions",
-                ));
-            }
-        }
-        let regs = value;
-        match &mut self.expr.inner {
-            ExprInner::ComboRegister { registers, .. } => {
-                self.expr.header.cached_hash.take();
-                *registers = regs;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'registers' on this Expression",
-            )),
-        }
-    }
 
     /// Phi.src_and_vvars
     ///
@@ -3614,22 +3537,6 @@ impl Expression {
     fn src_and_vvars<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         match &self.expr.inner {
             ExprInner::Phi { src_and_vvars, .. } => PyList::new(py, src_and_vvars),
-            _ => Err(PyAttributeError::new_err(
-                "no 'src_and_vvars' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_src_and_vvars(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        let py = value.py();
-        let entries = extract_phi_entries(py, &value)?;
-        match &mut self.expr.inner {
-            ExprInner::Phi { src_and_vvars, .. } => {
-                self.expr.header.cached_hash.take();
-                *src_and_vvars = entries;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err(
                 "no 'src_and_vvars' on this Expression",
             )),
@@ -3819,22 +3726,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'callee' on this Expression")),
         }
     }
-    #[setter]
-    fn set_callee(&mut self, value: String) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.callee = value;
-                Ok(())
-            }
-            ExprInner::VEXCCallExpression { callee, .. } => {
-                self.expr.header.cached_hash.take();
-                *callee = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'callee' on this Expression")),
-        }
-    }
 
     /// DirtyExpression.operands / VEXCCallExpression.operands /
     /// BinaryOp.operands / UnaryOp.operands (single-element list,
@@ -3863,41 +3754,6 @@ impl Expression {
                 // as ``[self.operand]`` so callers doing
                 // ``expr.operands[0]`` could uniformly index.
                 Ok(PyList::new(py, [&**operand])?.into_any())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'operands' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_operands(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        let mut v = value;
-        match &mut self.expr.inner {
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.operands = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::VEXCCallExpression { operands, .. } => {
-                self.expr.header.cached_hash.take();
-                *operands = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BinaryOp { operands, .. } => {
-                if v.len() != 2 {
-                    return Err(PyTypeError::new_err(format!(
-                        "BinaryOp.operands requires exactly 2, got {}",
-                        v.len()
-                    )));
-                }
-                self.expr.header.cached_hash.take();
-                let rhs = Arc::new(v.pop().unwrap());
-                let lhs = Arc::new(v.pop().unwrap());
-                *operands = [lhs, rhs];
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err(
                 "no 'operands' on this Expression",
@@ -3933,25 +3789,11 @@ impl Expression {
     }
 
     /// MultiStatementExpression.stmts -- materializes a fresh
-    /// ``list[Statement]`` on each read; setter accepts any iterable
-    /// of ``Statement`` instances.
+    /// ``list[Statement]`` on each read.
     #[getter]
     fn stmts(&self) -> PyResult<&[AilStatement]> {
         match &self.expr.inner {
             ExprInner::MultiStatementExpression { stmts, .. } => Ok(stmts),
-            _ => Err(PyAttributeError::new_err("no 'stmts' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_stmts(&mut self, value: Vec<AilStatement>) -> PyResult<()> {
-        let v = value;
-        match &mut self.expr.inner {
-            ExprInner::MultiStatementExpression { stmts, .. } => {
-                self.expr.header.cached_hash.take();
-                *stmts = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'stmts' on this Expression")),
         }
     }
@@ -3982,35 +3824,6 @@ impl Expression {
             }
             ExprInner::RustEnum { fields, .. } => {
                 Ok(PyList::new(py, fields.iter().map(|f| &**f))?.into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'fields' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_fields(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Struct(boxed_) => {
-                let StructExpr { fields, .. } = &mut **boxed_;
-                let decoded: IndexMap<i64, Arc<AilExpression>> = value
-                    .extract::<IndexMap<i64, AilExpression>>()?
-                    .into_iter()
-                    .map(|(k, v)| (k, Arc::new(v)))
-                    .collect();
-                self.expr.header.cached_hash.take();
-                *fields = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::RustEnum { fields, .. } => {
-                let decoded: Vec<Arc<AilExpression>> = value
-                    .extract::<Vec<AilExpression>>()?
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect();
-                self.expr.header.cached_hash.take();
-                *fields = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'fields' on this Expression")),
         }
@@ -4080,21 +3893,6 @@ impl Expression {
             )),
         }
     }
-    #[setter]
-    fn set_elements(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Array { elements } => {
-                let decoded: Vec<Arc<AilExpression>> = value.into_iter().map(Arc::new).collect();
-                self.expr.header.cached_hash.take();
-                *elements = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'elements' on this Expression",
-            )),
-        }
-    }
 
     /// Array.length
     #[getter]
@@ -4157,43 +3955,12 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'args' on this Expression")),
         }
     }
-    #[setter]
-    fn set_args(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Call { args, .. } => {
-                self.expr.header.cached_hash.take();
-                *args = value;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::FunctionLikeMacro { args, .. } => {
-                let new_vec = value.map(|v| v.into_iter().map(Arc::new).collect());
-                self.expr.header.cached_hash.take();
-                *args = new_vec;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'args' on this Expression")),
-        }
-    }
 
     /// MultiStatementExpression.expr
     #[getter]
     fn expr(&self) -> PyResult<&AilExpression> {
         match &self.expr.inner {
             ExprInner::MultiStatementExpression { expr, .. } => Ok(&**expr),
-            _ => Err(PyAttributeError::new_err("no 'expr' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::MultiStatementExpression { expr, .. } => {
-                self.expr.header.cached_hash.take();
-                *expr = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'expr' on this Expression")),
         }
     }
@@ -4206,18 +3973,6 @@ impl Expression {
             ExprInner::Call { target, .. } => target.into_pyobject(py),
             ExprInner::Macro { name, .. } | ExprInner::FunctionLikeMacro { name, .. } => {
                 Ok(pyo3::types::PyString::new(py, name).into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Call { target, .. } => {
-                self.expr.header.cached_hash.take();
-                *target = value;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
         }
@@ -4238,20 +3993,6 @@ impl Expression {
             )),
         }
     }
-    #[setter]
-    fn set_arg_vvars(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
-        let new_vec = value;
-        match &mut self.expr.inner {
-            ExprInner::Call { arg_vvars, .. } => {
-                *arg_vvars = new_vec;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'arg_vvars' on this Expression",
-            )),
-        }
-    }
 
     /// UnaryOp.operand / Convert.operand / Reinterpret.operand
     #[getter]
@@ -4260,20 +4001,6 @@ impl Expression {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
             | ExprInner::Reinterpret { operand, .. } => Ok(&**operand),
-            _ => Err(PyAttributeError::new_err("no 'operand' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_operand(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::UnaryOp { operand, .. }
-            | ExprInner::Convert { operand, .. }
-            | ExprInner::Reinterpret { operand, .. } => {
-                self.expr.header.cached_hash.take();
-                *operand = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'operand' on this Expression")),
         }
     }
@@ -4389,18 +4116,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'addr' on this Expression")),
         }
     }
-    #[setter]
-    fn set_addr(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Load { addr, .. } => {
-                self.expr.header.cached_hash.take();
-                *addr = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'addr' on this Expression")),
-        }
-    }
 
     /// Load.endness / Extract.endness / Insert.endness
     #[getter]
@@ -4422,42 +4137,12 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'guard' on this Expression")),
         }
     }
-    #[setter]
-    fn set_guard(&mut self, value: Option<AilExpression>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Load { guard, .. } => {
-                self.expr.header.cached_hash.take();
-                *guard = value.map(Arc::new);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.guard = value.map(Arc::new);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'guard' on this Expression")),
-        }
-    }
 
     /// ITE.cond
     #[getter]
     fn cond(&self) -> PyResult<&AilExpression> {
         match &self.expr.inner {
             ExprInner::ITE { cond, .. } => Ok(&**cond),
-            _ => Err(PyAttributeError::new_err("no 'cond' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_cond(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { cond, .. } => {
-                self.expr.header.cached_hash.take();
-                *cond = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'cond' on this Expression")),
         }
     }
@@ -4470,36 +4155,12 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'iftrue' on this Expression")),
         }
     }
-    #[setter]
-    fn set_iftrue(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { iftrue, .. } => {
-                self.expr.header.cached_hash.take();
-                *iftrue = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'iftrue' on this Expression")),
-        }
-    }
 
     /// ITE.iffalse
     #[getter]
     fn iffalse(&self) -> PyResult<&AilExpression> {
         match &self.expr.inner {
             ExprInner::ITE { iffalse, .. } => Ok(&**iffalse),
-            _ => Err(PyAttributeError::new_err("no 'iffalse' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_iffalse(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { iffalse, .. } => {
-                self.expr.header.cached_hash.take();
-                *iffalse = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'iffalse' on this Expression")),
         }
     }
@@ -4522,28 +4183,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'base' on this Expression")),
         }
     }
-    #[setter]
-    fn set_base(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. } => {
-                let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *base = Arc::new(ail);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BasePointerOffset { base, .. } => {
-                let s: String = value
-                    .extract()
-                    .map_err(|_| PyTypeError::new_err("BasePointerOffset base must be a str"))?;
-                self.expr.header.cached_hash.take();
-                *base = s;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'base' on this Expression")),
-        }
-    }
 
     /// Extract.offset (Expression) / Insert.offset (Expression) /
     /// BasePointerOffset.offset (int) /
@@ -4561,36 +4200,6 @@ impl Expression {
             ExprInner::StackBaseOffset { offset } => {
                 let i = (*offset).into_bound_py_any(py)?;
                 Ok(i.unbind())
-            }
-            _ => Err(PyAttributeError::new_err("no 'offset' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_offset(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. } => {
-                let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *offset = Arc::new(ail);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BasePointerOffset { offset, .. } => {
-                let i: i64 = value
-                    .extract()
-                    .map_err(|_| PyTypeError::new_err("BasePointerOffset offset must be an int"))?;
-                self.expr.header.cached_hash.take();
-                *offset = i;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::StackBaseOffset { offset } => {
-                self.expr.header.cached_hash.take();
-                *offset =
-                    crate::ailment::to_signed_i(value.extract::<i128>()?, self.expr.header.bits)
-                        as i64;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'offset' on this Expression")),
         }
@@ -4674,6 +4283,158 @@ impl Expression {
     #[pyo3(signature = (atom, identity=true))]
     fn has_atom(&self, atom: PyRef<'_, Expression>, identity: bool) -> PyResult<bool> {
         Ok(self.expr.has_atom_ail(&atom.expr, identity))
+    }
+
+    /// ``copy_with(**fields)`` -- a copy with the given fields replaced: ``idx``, ``bits``, ``tags`` (all of
+    /// them) or a field of the variant. Expressions are immutable, so this is how a changed expression is
+    /// made.
+    #[pyo3(signature = (**fields))]
+    fn copy_with(&self, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut new = self.clone();
+        let Some(fields) = fields else {
+            return Ok(new);
+        };
+        let AilExpression { header, inner } = &mut new.expr;
+        for (key, value) in fields.iter() {
+            let name: String = key.extract()?;
+            let expr = || value.extract::<AilExpression>().map(Arc::new);
+            let opt_expr = || PyResult::Ok(value.extract::<Option<AilExpression>>()?.map(Arc::new));
+            let exprs = || {
+                PyResult::Ok(
+                    value
+                        .extract::<Vec<AilExpression>>()?
+                        .into_iter()
+                        .map(Arc::new)
+                        .collect::<Vec<_>>(),
+                )
+            };
+            match (&mut *inner, name.as_str()) {
+                (_, "idx") => header.idx = value.extract()?,
+                (_, "bits") => header.bits = value.extract()?,
+                (_, "tags") => header.tags = value.extract()?,
+                (ExprInner::Const { value: v }, "value") => *v = value.extract()?,
+                (ExprInner::Tmp { tmp_idx }, "tmp_idx") => *tmp_idx = value.extract()?,
+                (ExprInner::Register { reg_offset }, "reg_offset") => {
+                    *reg_offset = value.extract()?;
+                }
+                (ExprInner::IRegister { reg_offset, .. }, "reg_offset") => *reg_offset = expr()?,
+                (ExprInner::ComboRegister { registers }, "registers") => {
+                    let regs: Vec<AilExpression> = value.extract()?;
+                    if !regs
+                        .iter()
+                        .all(|r| matches!(r.inner, ExprInner::Register { .. }))
+                    {
+                        return Err(PyTypeError::new_err(
+                            "ComboRegister elements must be Register expressions",
+                        ));
+                    }
+                    *registers = regs;
+                }
+                (ExprInner::Phi { src_and_vvars }, "src_and_vvars") => {
+                    *src_and_vvars = extract_phi_entries(value.py(), &value)?;
+                }
+                (ExprInner::VirtualVariable { varid, .. }, "varid") => *varid = value.extract()?,
+                (
+                    ExprInner::UnaryOp { operand, .. }
+                    | ExprInner::Convert { operand, .. }
+                    | ExprInner::Reinterpret { operand, .. },
+                    "operand",
+                ) => *operand = expr()?,
+                (ExprInner::Convert { from_bits, .. }, "from_bits") => {
+                    *from_bits = value.extract()?;
+                }
+                (ExprInner::Convert { is_signed, .. }, "is_signed") => {
+                    *is_signed = value.extract()?;
+                }
+                (ExprInner::BinaryOp { operands, .. }, "operands") => {
+                    let ops = exprs()?;
+                    *operands = <[Arc<AilExpression>; 2]>::try_from(ops).map_err(|ops| {
+                        PyTypeError::new_err(format!(
+                            "BinaryOp.operands requires exactly 2, got {}",
+                            ops.len()
+                        ))
+                    })?;
+                }
+                (ExprInner::BinaryOp { signed, .. }, "signed") => *signed = value.extract()?,
+                (ExprInner::Load { addr, .. }, "addr") => *addr = expr()?,
+                (ExprInner::Load { guard, .. }, "guard") => *guard = opt_expr()?,
+                (ExprInner::Load { alt, .. }, "alt") => *alt = opt_expr()?,
+                (
+                    ExprInner::Load { endness, .. }
+                    | ExprInner::Extract { endness, .. }
+                    | ExprInner::Insert { endness, .. },
+                    "endness",
+                ) => *endness = value.extract()?,
+                (ExprInner::Call { target, .. }, "target") => *target = value.extract()?,
+                (ExprInner::Call { args, .. }, "args") => *args = value.extract()?,
+                (ExprInner::Call { arg_vvars, .. }, "arg_vvars") => *arg_vvars = value.extract()?,
+                (ExprInner::DirtyExpression(d), "callee") => d.callee = value.extract()?,
+                (ExprInner::DirtyExpression(d), "operands") => d.operands = value.extract()?,
+                (ExprInner::DirtyExpression(d), "guard") => d.guard = opt_expr()?,
+                (ExprInner::VEXCCallExpression { callee, .. }, "callee") => {
+                    *callee = value.extract()?;
+                }
+                (ExprInner::VEXCCallExpression { operands, .. }, "operands") => {
+                    *operands = value.extract()?;
+                }
+                (ExprInner::MultiStatementExpression { stmts, .. }, "stmts") => {
+                    *stmts = value.extract()?;
+                }
+                (ExprInner::MultiStatementExpression { expr: e, .. }, "expr") => *e = expr()?,
+                (ExprInner::Struct(st), "fields") => {
+                    st.fields = value
+                        .extract::<IndexMap<i64, AilExpression>>()?
+                        .into_iter()
+                        .map(|(k, v)| (k, Arc::new(v)))
+                        .collect();
+                }
+                (ExprInner::RustEnum { fields, .. }, "fields") => *fields = exprs()?,
+                (ExprInner::Array { elements }, "elements") => *elements = exprs()?,
+                (ExprInner::FunctionLikeMacro { args, .. }, "args") => {
+                    *args = if value.is_none() {
+                        None
+                    } else {
+                        Some(exprs()?)
+                    };
+                }
+                (
+                    ExprInner::Macro { name, .. }
+                    | ExprInner::FunctionLikeMacro { name, .. }
+                    | ExprInner::RustEnum { name, .. },
+                    "name",
+                ) => *name = value.extract()?,
+                (ExprInner::ITE { cond, .. }, "cond") => *cond = expr()?,
+                (ExprInner::ITE { iftrue, .. }, "iftrue") => *iftrue = expr()?,
+                (ExprInner::ITE { iffalse, .. }, "iffalse") => *iffalse = expr()?,
+                (ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. }, "base") => {
+                    *base = expr()?;
+                }
+                (
+                    ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. },
+                    "offset",
+                ) => {
+                    *offset = expr()?;
+                }
+                (ExprInner::Insert { value: v, .. }, "value") => *v = expr()?,
+                (ExprInner::StringLiteral { data }, "data") => *data = value.extract()?,
+                (ExprInner::BasePointerOffset { base, .. }, "base") => *base = value.extract()?,
+                (ExprInner::BasePointerOffset { offset, .. }, "offset") => {
+                    *offset = value.extract()?;
+                }
+                (ExprInner::StackBaseOffset { offset }, "offset") => {
+                    *offset =
+                        crate::ailment::to_signed_i(value.extract::<i128>()?, header.bits) as i64;
+                }
+                _ => {
+                    return Err(PyTypeError::new_err(format!(
+                        "copy_with() got an unexpected field '{name}' for this Expression"
+                    )));
+                }
+            }
+        }
+        new.expr.header.cached_hash.take();
+        new.expr.header.depth = new.expr.compute_depth();
+        Ok(new)
     }
 
     /// ``copy()`` -- shallow clone (same ``idx``). Mirrors the legacy

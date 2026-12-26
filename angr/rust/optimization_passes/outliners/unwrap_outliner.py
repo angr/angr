@@ -151,7 +151,7 @@ class UnwrapOutliner(OptimizationPass, CFAMixin, SRDAMixin, DFAMixin, CFGTransfo
                         ).with_arch(self.project.arch)
                         replacement_prototype.returnty = variant.type.with_arch(self.project.arch)
                         vm.set_prototype(replacement, replacement_prototype)
-                        replacement.bits = dst_vvar.bits
+                        replacement = replacement.copy_with(bits=dst_vvar.bits)
                         if second_block is not None:
                             second_block.statements[-1] = Assignment(
                                 self.manager.next_atom(), dst_vvar, replacement, **last_stmt.tags

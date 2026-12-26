@@ -98,7 +98,7 @@ class CleanupCodeRemover(OptimizationPass, CFGTransformationMixin, CFAMixin, SRD
                 last_stmt = last_stmt.copy_with(ret_exprs=[])
                 block.statements[-1] = last_stmt
                 if call and not self._should_remove(call):
-                    call.bits = None  # pyright: ignore[reportAttributeAccessIssue]
+                    call = call.copy_with(bits=0)  # the call is now a statement of its own: it has no value
                     new_stmts = block.statements.copy()
                     new_stmts[-1] = SideEffectStatement(self.manager.next_atom(), call, **call.tags)
                     new_stmts.append(last_stmt)

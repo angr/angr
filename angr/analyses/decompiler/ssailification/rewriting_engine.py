@@ -624,9 +624,11 @@ class SimEngineSSARewriting(
             self.def_to_udef.pop(expr, None)
 
         vvar = self._expr_to_vvar(expr, True)
-        refers = UnaryOp(expr.idx, UnaryOpKind.Reference, vvar, bits=expr.bits, **expr.tags)
+        tags = expr.tags.copy()
         if expr in self.def_to_udef:
-            refers.tags["extra_def"] = True
+            tags["extra_def"] = True
+        refers = UnaryOp(expr.idx, UnaryOpKind.Reference, vvar, bits=expr.bits, **tags)
+        if expr in self.def_to_udef:
             self._extra_defs.append(vvar.varid)
         if vvar.stack_offset == expr.offset:
             return refers
