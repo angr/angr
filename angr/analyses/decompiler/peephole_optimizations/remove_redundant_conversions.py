@@ -101,9 +101,10 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                 to_bits = expr.operands[0].to_bits
                 from_bits = expr.operands[0].from_bits
                 if expr.op == BinaryOpKind.And:
-                    if 0 <= expr.operands[1].value <= ((1 << from_bits) - 1) or expr.operands[1].value >= (
-                        1 << to_bits
-                    ) - (1 << (from_bits - 1)):
+                    # A mask that fits in the narrow width clears every bit the extension wrote, so the
+                    # result is a zero extension even when the operand was sign-extended.
+                    low_mask = 0 <= expr.operands[1].value <= ((1 << from_bits) - 1)
+                    if low_mask or expr.operands[1].value >= (1 << to_bits) - (1 << (from_bits - 1)):
                         con = Const(
                             self.manager.next_atom(), expr.operands[1].value, from_bits, **expr.operands[1].tags
                         )
@@ -119,7 +120,7 @@ class RemoveRedundantConversions(PeepholeOptimizationExprBase):
                             expr.operands[0].idx,
                             from_bits,
                             to_bits,
-                            expr.operands[0].is_signed,
+                            expr.operands[0].is_signed and not low_mask,
                             new_expr,
                             **expr.operands[0].tags,
                         )

@@ -48,6 +48,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
     ConstantDereferences,
     EagerEvaluation,
     EvaluateConstConversions,
+    ExtendedByteAndMask,
     MagicDivisionSimplifier,
     OptimizedDivisionSimplifier,
     RemoveNoopConversions,
@@ -118,6 +119,37 @@ class TestPeepholeOptimizations(unittest.TestCase):
                 with self.subTest(op=op, signed=signed):
                     expr = BinaryOp(manager.next_atom(), op, narrow, False, bits=32)
                     assert opt.optimize(Convert(manager.next_atom(), 32, 64, signed, expr)) is None
+
+    def test_low_mask_of_sign_extension(self):
+        # MIPS64 zero-extends a 32-bit difference with `subu; dsll32; dsrl32`. Masking a sign extension with a mask
+        # that fits in 32 bits clears the copied sign bits, so the result is a zero extension.
+        manager = Manager()
+        opts = [cls(None, None, manager) for cls in EXPR_OPTS]
+        rules = [cls(None, None, manager) for cls in (ExtendedByteAndMask, RemoveRedundantConversions)]
+        operands = [Register(manager.next_atom(), offset, 32) for offset in (8, 16)]
+        sub = BinaryOp(manager.next_atom(), BinaryOpKind.Sub, operands, False, bits=32)
+
+        def masked(ext, mask):
+            return BinaryOp(manager.next_atom(), BinaryOpKind.And, [ext, Const(manager.next_atom(), mask, 64)], False)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                ext = Convert(manager.next_atom(), 32, 64, signed, sub)
+                for rule in rules:
+                    result = rule.optimize(masked(ext, 0xFFFFFFFF))
+                    assert isinstance(result, Convert) and not result.is_signed
+                shl = BinaryOp(manager.next_atom(), BinaryOpKind.Shl, [ext, Const(manager.next_atom(), 32, 8)], False)
+                shr_by = Const(manager.next_atom(), 32, 8)
+                shifted = BinaryOp(manager.next_atom(), BinaryOpKind.Shr, [shl, shr_by], False)
+                for expr in (masked(ext, 0xFFFFFFFF), shifted):
+                    result = peephole_optimize_expr(expr, opts)
+                    assert isinstance(result, Convert) and not result.is_signed and result.operand.likes(sub)
+                # A mask that keeps bit 31 and every bit above it keeps the extension.
+                result = rules[1].optimize(masked(ext, 0xFFFFFFFF80000000))
+                assert isinstance(result, Convert) and result.is_signed == signed
+        # A 16-bit mask over a sign-extended byte keeps the byte's sign in bits 8 to 15.
+        byte = Convert(manager.next_atom(), 8, 64, True, Register(manager.next_atom(), 24, 8))
+        assert rules[0].optimize(masked(byte, 0xFFFF)) is None
 
     def test_truncation_of_wide_arithmetic(self):
         # The low 32 bits of a 64-bit sum, difference, product or left shift depend only on the low 32 bits of its
