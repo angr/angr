@@ -371,9 +371,9 @@ fn run<'py>(
                 } else {
                     let (mut r, new_src) = src.replace_ail(old, &new);
                     if r && let Some(max) = max_expr_depth
-                        && new.header.depth > 1
-                        && new_src.header.depth >= old.header.depth
-                        && new_src.header.depth as i64 > max
+                        && new.depth > 1
+                        && new_src.depth >= old.depth
+                        && new_src.depth as i64 > max
                     {
                         // a replacement that is too deep is not applied, to prevent exponential blowup
                         r = false;
@@ -385,7 +385,7 @@ fn run<'py>(
                 let (mut r, rebuilt) = stmt.replace_ail_stmt(old, &new);
                 let rebuilt = Statement::wrap(rebuilt);
                 if r && let Some(max) = max_expr_depth
-                    && new.header.depth > 1
+                    && new.depth > 1
                 {
                     let (Ok(new_depth), Ok(depth)) =
                         (rebuilt.depth(), stmts[stmt_idx].statement().depth())
@@ -442,15 +442,12 @@ fn run<'py>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ailment::ail_expr::{ExprHeader, OIdent};
+    use crate::ailment::ail_expr::OIdent;
     use crate::ailment::enums::VirtualVariableCategory;
     use crate::ailment::tags::Tags;
 
     fn expr(depth: u32, inner: ExprInner) -> AilExpression {
-        AilExpression {
-            header: ExprHeader::new(0, depth, 32, Tags::default()),
-            inner,
-        }
+        AilExpression::new(0, depth, 32, Tags::default(), inner)
     }
 
     fn vvar(varid: i64) -> AilExpression {

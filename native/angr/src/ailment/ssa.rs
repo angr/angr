@@ -21,7 +21,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, ExprHeader, ExprInner, Expression, OIdent, RoundingModeOrExpr,
+    AilExpression, CFGTarget, ExprInner, Expression, OIdent, RoundingModeOrExpr,
 };
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
@@ -101,15 +101,18 @@ fn varid_of(expr: &AilExpression) -> Option<i64> {
 
 /// ``VirtualVariable(None, varid, bits, REGISTER, oident=reg_offset)`` -- see ``angr.utils.ssa.clobber_def_vvars``.
 fn clobber_vvar(varid: i64, reg_offset: i64, bits: i64) -> AilExpression {
-    AilExpression {
-        header: ExprHeader::new(0, 0, bits as u32, Tags::default()),
-        inner: ExprInner::VirtualVariable {
+    AilExpression::new(
+        0,
+        0,
+        bits as u32,
+        Tags::default(),
+        ExprInner::VirtualVariable {
             varid,
             category: VirtualVariableCategory::Register,
             oident: OIdent::Int(reg_offset),
             reg_vvars: None,
         },
-    }
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -127,18 +130,13 @@ pub(crate) struct VVarSite {
 pub(crate) struct TmpSite {
     tmp_idx: i64,
     pub(crate) stmt_idx: usize,
-    /// header of the ``Tmp`` expression; with ``tmp_idx`` it is the whole expression
-    header: ExprHeader,
+    /// the ``Tmp`` expression itself
+    expr: AilExpression,
 }
 
 impl TmpSite {
     pub(crate) fn expr(&self) -> AilExpression {
-        AilExpression {
-            header: self.header.clone(),
-            inner: ExprInner::Tmp {
-                tmp_idx: self.tmp_idx,
-            },
-        }
+        self.expr.clone()
     }
 }
 
@@ -381,7 +379,7 @@ impl Uses<'_> {
     }
 
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
-        if tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef) {
+        if tag_truthy(self.py, &e.tags, &TagKey::ExtraDef) {
             return;
         }
         match &e.inner {
@@ -401,7 +399,7 @@ impl Uses<'_> {
                 self.tmp_uses.push(TmpSite {
                     tmp_idx: *tmp_idx,
                     stmt_idx,
-                    header: e.header.clone(),
+                    expr: e.clone(),
                 });
             }
             ExprInner::Const { .. }
@@ -596,9 +594,7 @@ impl ExtraDefs<'_> {
     fn expr(&mut self, e: &AilExpression, stmt_idx: usize, in_block: bool) {
         match &e.inner {
             ExprInner::UnaryOp { op, operand, .. } => {
-                if *op == AilUnaryOp::Reference
-                    && tag_truthy(self.py, &e.header.tags, &TagKey::ExtraDef)
-                {
+                if *op == AilUnaryOp::Reference && tag_truthy(self.py, &e.tags, &TagKey::ExtraDef) {
                     if !in_block {
                         self.error = Some(PyAssertionError::new_err(
                             "extra_def Reference inside a nested statement",
@@ -750,7 +746,7 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
                     ));
                 }
             } else if let ExprInner::Tmp { tmp_idx } = &dst.inner {
-                raw.tmp_defs.push((*tmp_idx, dst.header.bits, stmt_idx));
+                raw.tmp_defs.push((*tmp_idx, dst.bits, stmt_idx));
             }
         }
         StmtInner::SideEffectStatement {
@@ -771,7 +767,7 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
         StmtInner::CAS { old_lo, old_hi, .. } => {
             for slot in [Some(old_lo), old_hi.as_ref()].into_iter().flatten() {
                 if let ExprInner::Tmp { tmp_idx } = &slot.inner {
-                    raw.tmp_defs.push((*tmp_idx, slot.header.bits, stmt_idx));
+                    raw.tmp_defs.push((*tmp_idx, slot.bits, stmt_idx));
                 }
             }
         }
@@ -1324,7 +1320,7 @@ fn scan_block(
     // group tmp uses by (tmp_idx, bits), first-use order, like the ``defaultdict(set)`` of the Python collector
     let mut tmp_use_groups: Vec<((i64, u32), Vec<TmpSite>)> = Vec::new();
     for site in raw.tmp_uses {
-        let key = (site.tmp_idx, site.header.bits);
+        let key = (site.tmp_idx, site.expr.bits);
         match tmp_use_groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, v)) => v.push(site),
             None => tmp_use_groups.push((key, vec![site])),
@@ -1960,7 +1956,7 @@ impl UsesDefs {
             else {
                 continue;
             };
-            let size = site.expr.header.bits / 8;
+            let size = site.expr.bits / 8;
             let base = match bases.get(&(*reg_offset, size)) {
                 Some(b) => *b,
                 None => {
