@@ -18,6 +18,7 @@ from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
+from angr.rustylib.function_graph import FunctionGraph  # pylint:disable=import-error,no-name-in-module
 from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
 from angr.utils.bits import u2s
 from angr.utils.types import dereference_simtype_by_lib
@@ -53,6 +54,7 @@ _QUERY_INFO = 0
 _QUERY_ARGS = 1
 _QUERY_RET_BITS = 2
 _QUERY_RET_BITS_DEREF = 3
+_QUERY_WALK = 4
 
 _RET_NO_PROTO = 0
 _RET_VOID = 1
@@ -161,10 +163,12 @@ class FactCollectorCallbacks:
     create a reference cycle and impacts GC performance.
     """
 
-    def __init__(self, project: Project, functions: FunctionManager, flavor: str | None):
+    def __init__(self, project: Project, functions: FunctionManager, flavor: str | None, func_addr: int):
         self._project = project
         self._functions = functions
         self._flavor = flavor
+        # the address of the function that FactCollector analyzes
+        self._func_addr = func_addr
 
     def get_backer(self, addr: int) -> tuple[int, bytes | bytearray] | None:
         loader = self._project.loader
@@ -221,6 +225,8 @@ class FactCollectorCallbacks:
             )
         if query == _QUERY_ARGS:
             return self._callee_arg_locs(func)
+        if query == _QUERY_WALK:
+            return self._walk_target(func)
         proto = (
             _callee_proto_deref(func, self._flavor)
             if query == _QUERY_RET_BITS_DEREF
@@ -228,6 +234,39 @@ class FactCollectorCallbacks:
         )
         assert isinstance(proto, SimTypeFunction) and proto.returnty is not None
         return proto.returnty.with_arch(self._project.arch).size
+
+    def _walk_target(self, func: Function) -> tuple[FunctionGraph, bool] | None:
+        """
+        The graph and the frame-pointer setting of ``func``, the target of a tail jump whose prototype is not trusted,
+        if FactCollectorCore should walk its code. FactCollectorCore keeps only the reads that the target's guessed
+        arguments cover.
+
+        Do not walk the function we analyze. Do not walk a target with no calling convention or prototype: it has not
+        been analyzed yet, or no convention fits its reads, as with an exception-handling chunk split off from a larger
+        function. Do not walk a target either when its guessed prototype takes every argument register of that
+        convention: such a guess, as for Go's gcWriteBarrier, which saves every register around a call, does not tell
+        which registers the jumping function passes on.
+        """
+        if func.addr == self._func_addr or func.startpoint is None:
+            return None
+        cc = func.calling_convention
+        if cc is None or _callee_proto(func, self._flavor) is None:
+            return None
+        if cc.ARG_REGS:
+            try:
+                arg_locs = cc.arg_locs(_callee_proto_deref(func, self._flavor))
+            except (TypeError, ValueError):
+                return None
+            used = set()
+            for arg_loc in arg_locs:
+                if arg_loc is None:
+                    return None
+                for loc in arg_loc.get_footprint():
+                    if isinstance(loc, SimRegArg):
+                        used.add(loc.reg_name)
+            if set(cc.ARG_REGS) <= used:
+                return None
+        return func._graph, func.info.get("bp_as_gpr", False)
 
     def _callee_arg_locs(
         self, func: Function
@@ -329,7 +368,7 @@ class FactCollector(Analysis):
         )
 
     def _analyze(self):
-        callbacks = FactCollectorCallbacks(self.project, self.kb.functions, self._flavor)
+        callbacks = FactCollectorCallbacks(self.project, self.kb.functions, self._flavor, self.function.addr)
         self._core = FactCollectorCore(
             self.function._graph,
             get_fact_collector_config(self.project),
