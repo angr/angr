@@ -24,7 +24,6 @@ from angr.errors import SimEngineError
 from angr.knowledge_plugins.native_addr import MAX_ADDR, addr_overflow, clamp_irange
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import function_pb2
-from angr.rustylib import function_record
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.rustylib.recovery_functions import CallGraph as NativeCallGraph  # pylint:disable=import-error
 from angr.utils.smart_cache import SmartLRUCache
@@ -648,11 +647,6 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             graphs.append(entry)
         return graphs
 
-    # The number of the `alignment` field of Function in function.proto.
-    # We use this number to set the field in a stored function without parsing the function.
-    # Remember to update this number if the number of the `alignment` field changes.
-    _ALIGNMENT_FIELD = 14
-
     def mark_alignments(self, addrs: list[K]) -> None:
         """
         Set `is_alignment` of each function to True. The record of a spilled function is updated in LMDB, and the
@@ -683,7 +677,10 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                         if value is None:
                             missing.append(addr)
                         else:
-                            txn.put(key, function_record.set_bool(value, self._ALIGNMENT_FIELD, True))
+                            cmsg = function_pb2.Function()
+                            cmsg.ParseFromString(value)
+                            cmsg.alignment = True
+                            txn.put(key, cmsg.SerializeToString())
                 break
             except lmdb.MapFullError:
                 if not self.rtdb.increase_lmdb_map_size():

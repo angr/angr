@@ -1,6 +1,7 @@
 # pylint:disable=line-too-long,multiple-statements
 from __future__ import annotations
 
+import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -49,6 +50,7 @@ from angr.knowledge_plugins.functions.function_manager import FunctionManager
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
+from angr.protos import function_pb2
 from angr.rustylib.cfg.funcs import FunctionsBuilder
 from angr.rustylib.cfg.post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
@@ -2569,12 +2571,32 @@ class CFGBase(Analysis):
                 fm.is_plt_cached,
             )
         ) is not None:
-            items, addrs, funcs, normalized_addrs, stored_plt_addrs = chunk
+            plain_funcs, funcs = chunk
             del chunk
             records = self._function_records_of_builder(funcs, x87_funcs, prenormalize, plt_addrs)
             del funcs
-            self._prenormalized_func_addrs.update(normalized_addrs)
-            plt_addrs.update(stored_plt_addrs)
+            items = []
+            addrs = []
+            for addr, name, default_name, is_plt, returning, binary_name, normalized, info, graph_blob in plain_funcs:
+                # the same message as FunctionParser.serialize() builds; the other fields have their default values
+                cmsg = function_pb2.Function(
+                    ea=addr,
+                    name=name,
+                    is_default_name=default_name,
+                    is_plt=is_plt,
+                    returning=returning,
+                    binary_name=binary_name,
+                    normalized=normalized,
+                    info=json.dumps(info).encode("utf-8") if info else b"",
+                    graph_blob=graph_blob,
+                )
+                items.append((str(addr).encode("utf-8"), cmsg.SerializeToString()))
+                addrs.append(addr)
+                if normalized:
+                    self._prenormalized_func_addrs.add(addr)
+                if is_plt:
+                    plt_addrs.add(addr)
+            del plain_funcs
             func_count += len(addrs) + len(records)
             fm.bulk_add_stored_functions(
                 items, addrs, records, lambda created: builder.register_records(index, created)

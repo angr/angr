@@ -6,8 +6,6 @@ pub mod claripy;
 pub mod fact_collector;
 pub mod function_core;
 pub mod function_graph;
-pub mod function_record;
-pub mod function_record_encode;
 pub mod fuzzer;
 pub mod graph_utils;
 pub mod icicle;
@@ -116,13 +114,6 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "angr.rustylib",
         "memory_data",
         memory_data::memory_data,
-    )?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "function_record",
-        function_record::function_record,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "xrefs", xrefs::xrefs)?;
     import_submodule(m.py(), m, "angr.rustylib", "cfb", cfb_store::cfb)?;

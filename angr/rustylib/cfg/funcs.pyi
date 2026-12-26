@@ -111,19 +111,16 @@ class FunctionsBuilder:
         is_plt_of: Callable[[int], bool],
     ) -> (
         tuple[
-            list[tuple[bytes, bytes]],
-            list[int],
+            list[tuple[int, str, bool, bool, bool | None, str | None, bool, dict[str, Any] | None, bytes]],
             list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None, dict[str, Any] | None]],
-            list[int],
-            list[int],
         ]
         | None
     ):
         """
         Like take_functions(), but the functions that are not hooked, not syscalls, and only have bool, int and str
-        info values are returned as serialized records: (records as (LMDB key, serialized function), their addresses,
-        the other functions as take_functions() returns them, the addresses of the records that are normalized, the
-        addresses of the records that are PLT stubs). None when all are taken.
+        info values are returned as the fields of their records: (those functions as (address, name, is_default_name,
+        is_plt, returning, binary_name, normalized, info, serialized graph), the other functions as take_functions()
+        returns them). None when all are taken.
 
         The first call indexes the key functions of all info copies in ``index``. ``labels`` is ``dict(kb.labels)``
         and ``x87_funcs`` the dict of update_node_functions(). With ``prenormalize``, a record without blocks sharing

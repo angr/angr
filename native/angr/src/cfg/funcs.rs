@@ -23,7 +23,6 @@ use crate::cfg::graph::{
 use crate::cfg::scan::LoaderSnapshot;
 use crate::function_core::{FunctionCore, FunctionIndex};
 use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
-use crate::function_record_encode::{PlainFunction, encode, put_info_json};
 use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
     RecoveryFunctions, X87_INFO_KEY,
@@ -259,15 +258,21 @@ type TakenFunction<'py> = (
     Option<Bound<'py, PyDict>>,
 );
 
-/// `(records as (LMDB key, serialized function), their addresses, the other functions, the addresses of the
-/// records that are normalized, the addresses of the records that are PLT stubs)`
-type TakenRecords<'py> = (
-    Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
-    Vec<u64>,
-    Vec<TakenFunction<'py>>,
-    Vec<u64>,
-    Vec<u64>,
+/// `(addr, name, is_default_name, is_plt, returning, binary_name, normalized, info or None, FunctionGraph.to_bytes())`
+type PlainFunction<'py> = (
+    u64,
+    String,
+    bool,
+    bool,
+    Option<bool>,
+    Option<String>,
+    bool,
+    Option<Bound<'py, PyDict>>,
+    Bound<'py, PyBytes>,
 );
+
+/// `(the plain functions, the other functions)`
+type TakenRecords<'py> = (Vec<PlainFunction<'py>>, Vec<TakenFunction<'py>>);
 
 /// The FLAG_* bits of `FunctionIndex`.
 const INDEX_FLAG_SYSCALL: u8 = 1;
@@ -1462,8 +1467,9 @@ impl FunctionsBuilder {
         Ok(funcs)
     }
 
-    /// Like `take_functions`, but the plain functions are returned as serialized records: the functions that are not
-    /// hooked, not syscalls, and whose `info` only has bool, int and str values. None when all are taken.
+    /// Like `take_functions`, but the plain functions are returned as the fields of their records, which Python
+    /// serializes: the functions that are not hooked, not syscalls, and whose `info` only has bool, int and str values.
+    /// None when all are taken.
     ///
     /// The first call indexes the key functions of all `info` copies in `index`. `labels` is `dict(kb.labels)`,
     /// `x87_funcs` the dict of `update_node_functions`, `prenormalize` whether a function without blocks sharing an
@@ -1505,13 +1511,8 @@ impl FunctionsBuilder {
             return Ok(None);
         }
         let end = self.order.len().min(self.taken + count);
-        let mut items = Vec::with_capacity(end - self.taken);
-        let mut addrs = Vec::with_capacity(end - self.taken);
+        let mut plain_funcs = Vec::with_capacity(end - self.taken);
         let mut others = Vec::new();
-        let mut normalized_addrs = Vec::new();
-        let mut plt_addrs = Vec::new();
-        let mut info_json = Vec::new();
-        let mut record = Vec::new();
         for i in self.taken..end {
             let addr = self.order[i];
             let r = self
@@ -1532,7 +1533,6 @@ impl FunctionsBuilder {
                 Some(v) => Some(v.extract::<bool>()?),
                 None => None,
             };
-            let x87_value = x87.map(InfoValue::Bool);
             // None for a label that is not a str: Python decides the name of the function
             let label = match labels.get_item(addr)? {
                 None => Some(None),
@@ -1542,20 +1542,15 @@ impl FunctionsBuilder {
                     Err(_) => None,
                 },
             };
-            info_json.clear();
             let plain = !r.is_syscall
                 && !r.is_simprocedure
                 && label.is_some()
                 && !self.hooks.contains_key(&addr)
                 && !is_syscall_addr
-                && !info.is_some_and(|info| info.iter().any(|(k, _)| **k == *X87_INFO_KEY))
-                && put_info_json(
-                    &mut info_json,
-                    info.into_iter()
-                        .flatten()
-                        .map(|(k, v)| (&**k, v))
-                        .chain(x87_value.as_ref().map(|v| (X87_INFO_KEY, v))),
-                );
+                && !info.is_some_and(|info| {
+                    info.iter()
+                        .any(|(k, v)| **k == *X87_INFO_KEY || matches!(v, InfoValue::Other(_)))
+                });
             let Some(label) = label.filter(|_| plain) else {
                 others.push((
                     addr,
@@ -1597,33 +1592,26 @@ impl FunctionsBuilder {
             let graph = r.graph.bind(py).shared()?;
             let normalized =
                 prenormalize && graph.get_startpoint().is_some() && !graph.has_same_end_blocks();
-            let graph_blob = graph.encode()?;
-            record.clear();
-            encode(
-                &PlainFunction {
-                    ea: addr,
-                    name: &name,
-                    is_default_name,
-                    is_plt,
-                    returning: r.returning,
-                    binary_name: binary_name.as_deref(),
-                    normalized,
-                    info_json: &info_json,
-                    graph_blob: &graph_blob,
-                },
-                &mut record,
-            );
-            items.push((
-                PyBytes::new(py, addr.to_string().as_bytes()),
-                PyBytes::new(py, &record),
+            let mut info_dict = match info {
+                Some(info) => Some(Self::info_dict(py, info)?),
+                None => None,
+            };
+            if let Some(x87) = x87 {
+                info_dict
+                    .get_or_insert_with(|| PyDict::new(py))
+                    .set_item(X87_INFO_KEY, x87)?;
+            }
+            plain_funcs.push((
+                addr,
+                name.clone(),
+                is_default_name,
+                is_plt,
+                r.returning,
+                binary_name,
+                normalized,
+                info_dict,
+                graph.to_bytes(py)?,
             ));
-            addrs.push(addr);
-            if normalized {
-                normalized_addrs.push(addr);
-            }
-            if is_plt {
-                plt_addrs.push(addr);
-            }
             self.pending.push(PendingFunction {
                 addr,
                 record: Some(RecordMeta {
@@ -1636,7 +1624,7 @@ impl FunctionsBuilder {
             });
         }
         self.taken = end;
-        Ok(Some((items, addrs, others, normalized_addrs, plt_addrs)))
+        Ok(Some((plain_funcs, others)))
     }
 
     /// Registers the functions of the last `take_records` call in `index`, in creation order, as
