@@ -6,8 +6,8 @@ import unittest
 import networkx
 
 from angr.ailment import Block
-from angr.ailment.expression import Call, Const
-from angr.ailment.statement import Jump, Label, Return, SideEffectStatement
+from angr.ailment.expression import Call, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.statement import Assignment, Jump, Label, Return, SideEffectStatement
 from angr.analyses.decompiler.utils import to_ail_supergraph
 
 
@@ -17,6 +17,10 @@ def _label(addr):
 
 def _call(addr, name):
     return SideEffectStatement(0, Call(0, name, args=[], bits=64), ins_addr=addr)
+
+
+def _vvar(varid):
+    return VirtualVariable(0, varid, 32, VirtualVariableCategory.REGISTER, oident=16)
 
 
 def _call_target(stmt: SideEffectStatement) -> str:
@@ -65,6 +69,29 @@ class TestAILSupergraph(unittest.TestCase):
         # the jump in the middle goes, the return stays last
         assert not any(isinstance(s, Jump) for s in node.statements)
         assert isinstance(node.statements[-1], Return)
+
+    def test_a_block_with_a_phi_is_not_merged_into_its_predecessor(self):
+        # A pass that redirects a join block's other in-edges leaves it with one predecessor and its phi. Merging it
+        # would put the phi behind the predecessor's statements, and every phi of a block must come before every
+        # statement that is neither a label nor a phi.
+        a = Block(0x400100, 4, statements=[_label(0x400100), _call(0x400100, "store")])
+        phi = Phi(0, 32, [((0x400100, 0), _vvar(1)), ((0x400200, 0), _vvar(2))])
+        join = Block(
+            0x400104,
+            4,
+            statements=[
+                _label(0x400104),
+                Assignment(0, _vvar(3), phi, ins_addr=0x400104),
+                Return(0, [], ins_addr=0x400104),
+            ],
+        )
+        graph = networkx.DiGraph()
+        graph.add_edge(a, join)
+
+        supergraph = to_ail_supergraph(graph, allow_fake=True)
+
+        assert set(supergraph.nodes) == {a, join}
+        assert list(supergraph.edges) == [(a, join)]
 
     def test_a_self_loop_is_not_merged(self):
         node = Block(0x400100, 0, statements=[Return(0, [], ins_addr=0x400100)])

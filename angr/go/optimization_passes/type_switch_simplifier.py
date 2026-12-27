@@ -21,6 +21,7 @@ from angr.analyses.decompiler.mixins import CFGTransformationMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
 from angr.go.utils.names import call_target_name, normalize_go_func_name
 from angr.utils.ail import find_call
+from angr.utils.ssa import place_after_phis
 
 l = logging.getLogger(__name__)
 
@@ -156,16 +157,24 @@ class GoTypeSwitchSimplifier(OptimizationPass, CFGTransformationMixin):
     def _collapse_single_source_phis(self) -> None:
         for block in self._graph.nodes:
             preds = {(pred.addr, pred.idx) for pred in self._graph.predecessors(block)}
+            copies = []
             for i, stmt in enumerate(block.statements):
                 if not (isinstance(stmt, Assignment) and isinstance(stmt.src, Phi)):
                     continue
                 sources = [(src, vvar) for src, vvar in stmt.src.src_and_vvars if src in preds and vvar is not None]
                 if len(sources) == 1:
                     block.statements[i] = Assignment(stmt.idx, stmt.dst, sources[0][1], **stmt.tags)
+                    copies.append(i)
                 elif len(sources) != len(stmt.src.src_and_vvars):
                     block.statements[i] = Assignment(
                         stmt.idx, stmt.dst, Phi(stmt.src.idx, stmt.src.bits, sources, **stmt.src.tags), **stmt.tags
                     )
+            if copies:
+                # a copy that replaced a phi goes behind the phis that are left and the labels
+                statements = block.statements
+                ordered = place_after_phis(statements, copies)
+                if ordered is not statements:
+                    block.statements = ordered
 
     #
     # Hash search trees

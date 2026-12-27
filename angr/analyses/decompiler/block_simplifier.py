@@ -26,7 +26,7 @@ from angr.knowledge_plugins.key_definitions import atoms
 from angr.rustylib.ailment import block_tmp_defs_uses  # pylint:disable=import-error
 from angr.rustylib.ailment import replace_and_build as replace_and_build_rust  # pylint:disable=import-error
 from angr.utils.ail import GraphVVarDefs, dirty_has_side_effects
-from angr.utils.ssa import has_reference_to_vvar
+from angr.utils.ssa import has_reference_to_vvar, place_after_phis
 
 from .block_walkers import HasCallExprWalker, HasCallNotification
 from .peephole_optimizations import (
@@ -388,6 +388,7 @@ class BlockSimplifier:
         """
         new_statements = block.statements[::]
         replaced = False
+        collapsed_phis: list[int] = []
 
         replacements_by_stmt: dict[int, list[tuple[AILCodeLocation, Expression, Expression]]] = defaultdict(list)
         for codeloc, repls in replacements.items():
@@ -471,6 +472,7 @@ class BlockSimplifier:
                             replaced = True
                             new_src = new
                             new_statements[codeloc.stmt_idx] = Assignment(stmt.idx, stmt.dst, new_src, **stmt.tags)
+                            collapsed_phis.append(codeloc.stmt_idx)
                             break
                         else:
                             r, new_src = stmt.src.replace(old, new)
@@ -524,7 +526,8 @@ class BlockSimplifier:
             return False, block
 
         new_block = block.copy()
-        new_block.statements = new_statements
+        # a phi that collapsed to a constant goes behind the phis that are left and the labels
+        new_block.statements = place_after_phis(new_statements, collapsed_phis)
         return True, new_block
 
     @staticmethod
