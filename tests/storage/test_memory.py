@@ -970,20 +970,23 @@ class TestMemory(unittest.TestCase):
         assert a is claripy.BVV(0x1337, 64)
 
     def test_multivalued_memory_subsumes(self):
-        def state_with_values_at(*addrs):
-            state = SimState(project=minimal_project("AMD64"), mode="symbolic", plugins={"memory": MultiValuedMemory()})
+        state = SimState(project=minimal_project("AMD64"), mode="symbolic")
+
+        def memory_with_values_at(*addrs):
+            memory = MultiValuedMemory()
+            memory.set_state(state)
             for addr in addrs:
-                state.memory.store(addr, claripy.BVV(0x1337, 32))
-            return state
+                memory.store(addr, claripy.BVV(0x1337, 32))
+            return memory
 
         # the extra value is either on a page that both memories have, or on a page that only one of them has
         for extra_addr in (0x1010, 0x5000):
-            small = state_with_values_at(0x1000)
-            big = state_with_values_at(0x1000, extra_addr)
-            same = state_with_values_at(0x1000, extra_addr)
-            assert big.memory.subsumes(small.memory) is True
-            assert small.memory.subsumes(big.memory) is False
-            assert big.memory.subsumes(same.memory) is True
+            small = memory_with_values_at(0x1000)
+            big = memory_with_values_at(0x1000, extra_addr)
+            same = memory_with_values_at(0x1000, extra_addr)
+            assert big.subsumes(small) is True
+            assert small.subsumes(big) is False
+            assert big.subsumes(same) is True
 
     def test_conditional_concretization(self):
         class ZeroFillerMemory(UltraPageMemory):
