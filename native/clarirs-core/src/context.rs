@@ -112,9 +112,6 @@ impl PartialEq for Context<'_> {
 
 impl Eq for Context<'_> {}
 
-unsafe impl Send for Context<'_> {}
-unsafe impl Sync for Context<'_> {}
-
 impl Context<'_> {
     pub fn new() -> Self {
         Self::default()
