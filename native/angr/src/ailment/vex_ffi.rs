@@ -877,6 +877,12 @@ fn sym_as<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
 }
 
 fn pyvex_lib_path(py: pyo3::Python<'_>) -> Option<String> {
+    // pyvex links libpyvex into its extension module on Emscripten, so we return the path of the extension module
+    if cfg!(target_os = "emscripten") {
+        let module = py.import("pyvex._pyvex").ok()?;
+        return module.getattr("__file__").ok()?.extract::<String>().ok();
+    }
+
     let libname = if cfg!(target_os = "macos") {
         "libpyvex.dylib"
     } else if cfg!(target_os = "windows") {
