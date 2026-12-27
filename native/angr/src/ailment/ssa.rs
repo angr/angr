@@ -1263,8 +1263,7 @@ fn scan_block(
             stack_copy_srcs.push(None);
             continue;
         };
-        let guard = cell.borrow();
-        let stmt = &guard.stmt;
+        let stmt = &cell.get().stmt;
         ins_addrs.push(stmt.header.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
         vex_helpers.fp = 0;
@@ -2305,8 +2304,8 @@ impl UsesDefs {
         if let Some(func_args) = func_args {
             for arg in func_args.try_iter()? {
                 let arg = arg?;
-                let arg = arg.cast::<Expression>()?.borrow();
-                let ExprInner::VirtualVariable { varid, .. } = &arg.expr.inner else {
+                let arg = arg.cast::<Expression>()?;
+                let ExprInner::VirtualVariable { varid, .. } = &arg.get().expr.inner else {
                     continue;
                 };
                 if self.defs.contains_key(varid) || externs.contains_key(varid) {
@@ -2314,7 +2313,7 @@ impl UsesDefs {
                 }
                 externs.insert(*varid, varids.len());
                 varids.push(*varid);
-                infos.push(vvar_info(&arg.expr));
+                infos.push(vvar_info(&arg.get().expr));
             }
         }
         for (varid, sites) in &self.uses {
@@ -2721,6 +2720,6 @@ pub fn block_fp_source_stmts(block: &Bound<'_, Block>) -> PyResult<Vec<(usize, u
 #[pyfunction]
 pub fn expr_has_fp_source(expr: &Bound<'_, Expression>) -> bool {
     let mut finder = VexHelperFinder::default();
-    finder.expr(&expr.borrow().expr);
+    finder.expr(&expr.get().expr);
     finder.fp != 0
 }

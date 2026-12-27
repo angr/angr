@@ -127,7 +127,7 @@ impl Block {
                 new_list.append(&stmt)?;
             } else {
                 let st = stmt.cast::<Statement>()?;
-                new_list.append(st.borrow().stmt.deep_copy_ail_stmt(manager)?)?;
+                new_list.append(st.get().stmt.deep_copy_ail_stmt(manager)?)?;
             }
         }
         Ok(Self {
@@ -149,7 +149,7 @@ impl Block {
             let Ok(stmt) = stmt.cast::<Statement>() else {
                 break;
             };
-            let stmt = &stmt.borrow().stmt;
+            let stmt = &stmt.get().stmt;
             if stmt.is_phi_assignment() {
                 count += 1;
             } else if count != 0 || !matches!(stmt.inner, StmtInner::Label { .. }) {
@@ -199,7 +199,7 @@ impl Block {
             let ins_addr = stmt
                 .cast::<Statement>()
                 .ok()
-                .and_then(|st| st.borrow().stmt.header.tags.ins_addr)
+                .and_then(|st| st.get().stmt.header.tags.ins_addr)
                 .unwrap_or(0);
             parts.push(format!(
                 "{indent_str}{i:02} | {ins_addr:#x} | {}",
@@ -253,9 +253,9 @@ impl Block {
             // `Block.statements` only holds AIL Statements; compare via the native `AilStatement::likes` directly.
             if !xa
                 .cast::<Statement>()?
-                .borrow()
+                .get()
                 .stmt
-                .likes(&xb.cast::<Statement>()?.borrow().stmt)
+                .likes(&xb.cast::<Statement>()?.get().stmt)
             {
                 return Ok(false);
             }
@@ -297,7 +297,7 @@ impl Block {
                     item.get_type()
                 ))
             })?;
-            stmts.push(st.borrow().stmt.clone());
+            stmts.push(st.get().stmt.clone());
         }
         let payload = (self.addr, self.original_size, self.idx, stmts);
         let bytes = postcard::to_stdvec(&payload)

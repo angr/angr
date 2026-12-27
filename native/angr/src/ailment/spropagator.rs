@@ -416,18 +416,18 @@ fn const_equals(value: &ConstValue, addr: i64) -> bool {
 struct BlockInfo<'py> {
     du: Arc<BlockDefUse>,
     list: Bound<'py, PyList>,
-    stmts: OnceCell<Vec<PyRef<'py, Statement>>>,
+    stmts: OnceCell<Vec<Bound<'py, Statement>>>,
     /// Indices of the store statements.
     stores: OnceCell<Vec<usize>>,
 }
 
 impl<'py> BlockInfo<'py> {
-    fn stmts(&self) -> ResultAndReason<&[PyRef<'py, Statement>]> {
+    fn stmts(&self) -> ResultAndReason<&[Bound<'py, Statement>]> {
         if self.stmts.get().is_none() {
             let mut v = Vec::with_capacity(self.list.len());
             for item in self.list.iter() {
                 match item.cast_into::<Statement>() {
-                    Ok(s) => v.push(s.borrow()),
+                    Ok(s) => v.push(s),
                     Err(_) => return Err(Stop::Unsupported("a statement is not a Statement")),
                 }
             }
@@ -440,7 +440,7 @@ impl<'py> BlockInfo<'py> {
     }
 
     fn stmt(&self, idx: usize) -> ResultAndReason<&AilStatement> {
-        Ok(&self.stmts()?[idx].stmt)
+        Ok(&self.stmts()?[idx].get().stmt)
     }
 
     fn len(&self) -> usize {
@@ -453,7 +453,7 @@ impl<'py> BlockInfo<'py> {
                 .stmts()?
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| matches!(s.stmt.inner, StmtInner::Store { .. }))
+                .filter(|(_, s)| matches!(s.get().stmt.inner, StmtInner::Store { .. }))
                 .map(|(i, _)| i)
                 .collect();
             let _ = self.stores.set(v);
@@ -1407,7 +1407,7 @@ impl<'a, 'py> Run<'a, 'py> {
     ) -> ResultAndReason<bool> {
         let block = &self.blocks[def.0 as usize];
         let stmts = block.stmts()?;
-        match assignment(&stmts[def.1].stmt) {
+        match assignment(&stmts[def.1].get().stmt) {
             Some((_, src)) if !is_kind(src, ExpressionKind::Phi) => {}
             _ => return Ok(false),
         }
@@ -1415,7 +1415,7 @@ impl<'a, 'py> Run<'a, 'py> {
             if block.du.ins_addrs[i] != Some(ins_addr) {
                 break;
             }
-            if let Some((dst, _)) = assignment(&later.stmt)
+            if let Some((dst, _)) = assignment(&later.get().stmt)
                 && matches!(
                     &dst.inner,
                     ExprInner::VirtualVariable {
@@ -1895,7 +1895,7 @@ fn run<'py>(
                     "a function argument is not an Expression",
                 ));
             };
-            let expr = arg.borrow().expr.clone();
+            let expr = arg.get().expr.clone();
             let Some(vvar) = vvar_of(&expr) else {
                 return Err(Stop::Unsupported("a function argument is not a vvar"));
             };
