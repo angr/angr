@@ -205,7 +205,7 @@ fn args_of(ast: &AstRef<'static>) -> Vec<Arg> {
             Arg::Lit(fprm_repr(rm).to_string()),
         ],
 
-        _ => ast.child_iter().map(Arg::Child).collect(),
+        _ => ast.child_iter().cloned().map(Arg::Child).collect(),
     }
 }
 

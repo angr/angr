@@ -69,7 +69,7 @@ impl<'c> SimplifyState<'c> {
             .map(|child| {
                 (!child.has_blocking_annotations
                     && child.simplified.load(Ordering::Relaxed) == child.hash())
-                .then_some(child)
+                .then(|| child.clone())
             })
             .collect();
         Self {
