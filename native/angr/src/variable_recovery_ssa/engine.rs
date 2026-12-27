@@ -165,7 +165,7 @@ impl<'a> VVar<'a> {
                 varid: *varid,
                 category: *category,
                 oident,
-                bits: expr.header.bits,
+                bits: expr.bits,
             }),
             _ => None,
         }

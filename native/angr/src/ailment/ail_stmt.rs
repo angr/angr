@@ -1495,10 +1495,10 @@ impl Statement {
     #[getter]
     fn bits(&self) -> PyResult<u32> {
         match &self.stmt.inner {
-            StmtInner::SideEffectStatement { expr, .. } => Ok(expr.header.bits),
+            StmtInner::SideEffectStatement { expr, .. } => Ok(expr.bits),
             StmtInner::CAS { old_lo, old_hi, .. } => {
-                let hi = old_hi.as_ref().map(|h| h.header.bits).unwrap_or(0);
-                Ok(old_lo.header.bits + hi)
+                let hi = old_hi.as_ref().map(|h| h.bits).unwrap_or(0);
+                Ok(old_lo.bits + hi)
             }
             _ => Err(PyAttributeError::new_err("no 'bits' on this Statement")),
         }
@@ -1509,13 +1509,13 @@ impl Statement {
     pub fn depth(&self) -> PyResult<u32> {
         match &self.stmt.inner {
             StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
-                Ok(dst.header.depth.max(src.header.depth) + 1)
+                Ok(dst.depth.max(src.depth) + 1)
             }
-            StmtInner::Store { addr, data, .. } => Ok(addr.header.depth.max(data.header.depth) + 1),
-            StmtInner::ConditionalJump { condition, .. } => Ok(condition.header.depth + 1),
-            StmtInner::SideEffectStatement { expr, .. } => Ok(expr.header.depth + 1),
+            StmtInner::Store { addr, data, .. } => Ok(addr.depth.max(data.depth) + 1),
+            StmtInner::ConditionalJump { condition, .. } => Ok(condition.depth + 1),
+            StmtInner::SideEffectStatement { expr, .. } => Ok(expr.depth + 1),
             StmtInner::Return { ret_exprs } => {
-                Ok(ret_exprs.iter().map(|e| e.header.depth).max().unwrap_or(0) + 1)
+                Ok(ret_exprs.iter().map(|e| e.depth).max().unwrap_or(0) + 1)
             }
             StmtInner::CAS {
                 addr,
@@ -1524,20 +1524,19 @@ impl Statement {
                 old_lo,
                 ..
             } => Ok(addr
-                .header
                 .depth
-                .max(data_lo.header.depth)
-                .max(expd_lo.header.depth)
-                .max(old_lo.header.depth)
+                .max(data_lo.depth)
+                .max(expd_lo.depth)
+                .max(old_lo.depth)
                 + 1),
-            StmtInner::DirtyStatement { dirty } => Ok(dirty.header.depth + 1),
+            StmtInner::DirtyStatement { dirty } => Ok(dirty.depth + 1),
             StmtInner::Jump { target, .. } => Ok(match target {
-                CFGTarget::Expr(e) => e.header.depth + 1,
+                CFGTarget::Expr(e) => e.depth + 1,
                 CFGTarget::Symbol(_) => 1,
             }),
             StmtInner::IncompleteSwitchCaseHeadStatement {
                 switch_variable, ..
-            } => Ok(switch_variable.header.depth + 1),
+            } => Ok(switch_variable.depth + 1),
             _ => Err(PyAttributeError::new_err("no 'depth' on this Statement")),
         }
     }
