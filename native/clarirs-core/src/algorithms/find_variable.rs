@@ -7,7 +7,7 @@ pub fn find_variable<'c>(ast: AstRef<'c>, name: &InternedString) -> Option<AstRe
 
     ast.child_iter()
         .find(|child| child.variables().contains(name))
-        .and_then(|child| find_variable(child, name))
+        .and_then(|child| find_variable(child.clone(), name))
         .or(Some(ast))
 }
 
