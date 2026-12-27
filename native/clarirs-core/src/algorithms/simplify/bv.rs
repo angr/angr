@@ -15,7 +15,7 @@ pub(crate) fn simplify_bv<'c>(
         AstOp::Not(..) => {
             let inner = state.get_child_simplified(0)?;
             match inner.op() {
-                AstOp::BVV(value) => Ok(ctx.bvv((!value.clone())?)?),
+                AstOp::BVV(value) => Ok(ctx.bvv(!value.clone())?),
                 _ => Ok(ctx.not(inner)?),
             }
         }
@@ -456,7 +456,7 @@ pub(crate) fn simplify_bv<'c>(
         AstOp::Neg(..) => {
             let inner = state.get_child_simplified(0)?;
             match inner.op() {
-                AstOp::BVV(value) => Ok(ctx.bvv((-value.clone())?)?),
+                AstOp::BVV(value) => Ok(ctx.bvv(-value.clone())?),
                 // -(-x) = x (double negation)
                 AstOp::Neg(inner) => Ok(inner.clone()),
                 _ => Ok(ctx.neg(inner)?),
@@ -551,7 +551,7 @@ pub(crate) fn simplify_bv<'c>(
                         && c.len() > 1
                         && c.sign()
                     {
-                        let negated = (-c.clone())?;
+                        let negated = -c.clone();
                         if !negated.sign() {
                             sym_args.pop();
                             let sum = if sym_args.len() == 1 {
@@ -713,7 +713,7 @@ pub(crate) fn simplify_bv<'c>(
                     Err(SimplifyError::Error(ClarirsError::DivisionByZero))
                 }
                 (AstOp::BVV(dividend_val), AstOp::BVV(divisor_val)) if !divisor_val.is_zero() => {
-                    Ok(ctx.bvv((dividend_val.sdiv(divisor_val))?)?)
+                    Ok(ctx.bvv(dividend_val.sdiv(divisor_val)?)?)
                 }
                 (_, AstOp::BVV(v)) if v.to_u64() == Some(1) => Ok(dividend_ast.clone()),
                 _ => Ok(ctx.sdiv(dividend_ast, divisor_ast)?),
@@ -732,7 +732,7 @@ pub(crate) fn simplify_bv<'c>(
             let divisor_ast = state.get_child_simplified(1)?;
             match (dividend_ast.op(), divisor_ast.op()) {
                 (AstOp::BVV(dividend_val), AstOp::BVV(divisor_val)) => {
-                    Ok(ctx.bvv((dividend_val.srem(divisor_val))?)?)
+                    Ok(ctx.bvv(dividend_val.srem(divisor_val)?)?)
                 }
                 _ => Ok(ctx.srem(dividend_ast, divisor_ast)?),
             }
@@ -792,7 +792,7 @@ pub(crate) fn simplify_bv<'c>(
                     } else if shift_amount_u32 == 0 {
                         Ok(lhs.clone())
                     } else {
-                        let result = (value.clone() << shift_amount_u32)?;
+                        let result = value.clone() << shift_amount_u32;
                         Ok(ctx.bvv(result)?)
                     }
                 }
@@ -855,7 +855,7 @@ pub(crate) fn simplify_bv<'c>(
                         Ok(lhs.clone())
                     } else {
                         let result = value.clone() >> shift_amount_u32;
-                        Ok(ctx.bvv(result?)?)
+                        Ok(ctx.bvv(result)?)
                     }
                 }
                 // Fallback case
@@ -929,7 +929,7 @@ pub(crate) fn simplify_bv<'c>(
                     let rotate_u32 = (rotate_bv.to_biguint() % value_bv.len())
                         .to_u32()
                         .unwrap_or(0);
-                    let rotated_bv = value_bv.rotate_left(rotate_u32)?;
+                    let rotated_bv = value_bv.rotate_left(rotate_u32);
                     Ok(ctx.bvv(rotated_bv)?)
                 }
                 // Nested rotation with concrete amounts - combine them
@@ -968,7 +968,7 @@ pub(crate) fn simplify_bv<'c>(
                     let rotate_u32 = (rotate_amount_bv.to_biguint() % value_bv.len())
                         .to_u32()
                         .unwrap_or(0);
-                    let rotated_bv = value_bv.rotate_right(rotate_u32)?;
+                    let rotated_bv = value_bv.rotate_right(rotate_u32);
                     Ok(ctx.bvv(rotated_bv)?)
                 }
                 // Nested rotation with concrete amounts - combine them

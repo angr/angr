@@ -7,19 +7,16 @@ use smallvec::SmallVec;
 use super::{BitVec, BitVecError};
 
 impl Neg for BitVec {
-    type Output = Result<Self, BitVecError>;
+    type Output = Self;
 
     fn neg(self) -> Self::Output {
-        (!self.clone())? + BitVec::from((1, self.length))
+        let one = BitVec::from((1, self.length));
+        (!self).wrapping_add(&one)
     }
 }
 
-impl Add for BitVec {
-    type Output = Result<Self, BitVecError>;
-
-    fn add(self, rhs: Self) -> Self::Output {
-        self.check_same_length(&rhs)?;
-
+impl BitVec {
+    fn wrapping_add(&self, rhs: &Self) -> Self {
         let mut result = SmallVec::with_capacity(self.words.len());
         let mut carry = 0u64;
 
@@ -40,11 +37,12 @@ impl Add for BitVec {
     }
 }
 
-impl Add<u64> for BitVec {
+impl Add for BitVec {
     type Output = Result<Self, BitVecError>;
 
-    fn add(self, rhs: u64) -> Self::Output {
-        BitVec::from((rhs, self.length)) + self
+    fn add(self, rhs: Self) -> Self::Output {
+        self.check_same_length(&rhs)?;
+        Ok(self.wrapping_add(&rhs))
     }
 }
 
@@ -52,7 +50,7 @@ impl Sub for BitVec {
     type Output = Result<Self, BitVecError>;
 
     fn sub(self, rhs: Self) -> Self::Output {
-        self.clone() + (-rhs)?
+        self.clone() + -rhs
     }
 }
 
@@ -111,6 +109,7 @@ impl BitVec {
     }
 
     pub fn srem(&self, other: &Self) -> Result<Self, BitVecError> {
+        self.check_same_length(other)?;
         if other.is_zero() {
             return Ok(self.clone());
         }
@@ -123,10 +122,11 @@ impl BitVec {
         let raw_rem = BitVec::from((unsigned_remainder, bitwidth));
 
         // The remainder takes the sign of the dividend (SMT-LIB bvsrem).
-        if self.sign() { -raw_rem } else { Ok(raw_rem) }
+        Ok(if self.sign() { -raw_rem } else { raw_rem })
     }
 
     pub fn sdiv(&self, other: &Self) -> Result<Self, BitVecError> {
+        self.check_same_length(other)?;
         let bitwidth = self.len();
         let result_neg = self.sign() ^ other.sign();
 
@@ -140,11 +140,11 @@ impl BitVec {
         let abs_quotient = &abs_dividend / &abs_divisor;
         let quotient_bv = BitVec::from((abs_quotient, bitwidth));
 
-        if result_neg {
+        Ok(if result_neg {
             -quotient_bv
         } else {
-            Ok(quotient_bv)
-        }
+            quotient_bv
+        })
     }
 }
 
