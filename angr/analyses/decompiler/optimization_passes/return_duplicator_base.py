@@ -9,10 +9,11 @@ from angr import ailment
 from angr.ailment import AILBlockRewriter, Block
 from angr.ailment.expression import Const, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, Jump, Label, Return
+from angr.analyses.decompiler.counters.call_counter import AILBlockCallCounter
 from angr.analyses.decompiler.region_identifier import RegionIdentifier
 from angr.analyses.decompiler.region_overlay import RegionOverlay
 from angr.analyses.decompiler.structurer_nodes import ConditionNode, MultiNode
-from angr.analyses.decompiler.utils import calls_in_graph, remove_labels, to_ail_supergraph, update_jump_target_idx
+from angr.analyses.decompiler.utils import remove_labels, to_ail_supergraph, update_jump_target_idx
 from angr.utils.ail import has_call, is_phi_assignment
 from angr.utils.ssa import remove_phi_sources_of_predecessor
 
@@ -219,7 +220,10 @@ class ReturnDuplicatorBase:
 
             # to assure we are not copying like crazy, set a max amount of code (which is estimated in calls)
             # that can be copied in a region
-            if calls_in_graph(region) > self._max_calls_in_region:
+            call_counter = AILBlockCallCounter()
+            for block in region.nodes:
+                call_counter.walk(block)
+            if call_counter.calls > self._max_calls_in_region:
                 continue
 
             end_node_regions[region_head] = in_edges, region
