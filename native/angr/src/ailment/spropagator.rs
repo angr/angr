@@ -2029,13 +2029,14 @@ mod tests {
 
     #[test]
     fn whitelist_rejects_a_symbol_target() {
-        let jump = AilStatement {
-            header: crate::ailment::ail_stmt::StmtHeader::new(0, Tags::default()),
-            inner: StmtInner::Jump {
+        let jump = AilStatement::new(
+            0,
+            Tags::default(),
+            StmtInner::Jump {
                 target: CFGTarget::Symbol("exit".to_string()),
                 target_idx: 0,
             },
-        };
+        );
         let e = expr(
             32,
             1,

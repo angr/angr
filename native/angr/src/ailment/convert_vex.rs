@@ -20,7 +20,7 @@ use pyo3::types::PyList;
 use crate::ailment::ail_expr::{
     AilExpression, CFGTarget, DirtyExpr, ExprHeader, ExprInner, RoundingModeOrExpr,
 };
-use crate::ailment::ail_stmt::{AilStatement, StmtHeader, StmtInner};
+use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::{ConvertType, RoundingMode};
@@ -1659,7 +1659,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     self.zext_tmps.insert(tmp as i64, zext);
                 }
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Assignment {
@@ -1701,7 +1701,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 }
                 let reg = self.make_register(offset, bits)?;
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Assignment {
@@ -1722,7 +1722,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let dst = self.make_iregister(&ix, bits, base, bias, n_elems)?;
                 let val = self.convert_expr(&data)?;
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Assignment {
@@ -1742,7 +1742,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 let a = self.convert_expr(&addr)?;
                 let d = self.convert_expr(&data)?;
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Store {
@@ -1763,7 +1763,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let idx = self.next_atom();
                 let g = self.convert_expr(&guard)?;
                 let d = self.convert_expr(&dst)?;
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::ConditionalJump {
@@ -1829,7 +1829,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     load
                 };
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Assignment {
@@ -1852,7 +1852,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let a = self.convert_expr(&addr)?;
                 let d = self.convert_expr(&data)?;
                 let g = self.convert_expr(&guard)?;
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Store {
@@ -1899,7 +1899,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     ins_addr: self.ins_addr,
                     ..Default::default()
                 };
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     tags,
                     StmtInner::CAS {
@@ -1956,7 +1956,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 match tmp {
                     None => {
                         let idx = self.next_atom();
-                        out.push(new_stmt(
+                        out.push(AilStatement::new(
                             idx,
                             self.tags(),
                             StmtInner::DirtyStatement {
@@ -1967,7 +1967,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     Some(t) => {
                         let tmp_var = self.make_tmp(t as i64, tmp_bits)?;
                         let idx = self.next_atom();
-                        out.push(new_stmt(
+                        out.push(AilStatement::new(
                             idx,
                             self.tags(),
                             StmtInner::Assignment {
@@ -2015,7 +2015,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 };
                 let tmp_var = self.make_tmp(result as i64, result_bits)?;
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::Assignment {
@@ -2029,7 +2029,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let didx = self.next_atom();
                 let dirty_expr = new_dirty_expr(didx, label, 0, self.tags());
                 let idx = self.next_atom();
-                out.push(new_stmt(
+                out.push(AilStatement::new(
                     idx,
                     self.tags(),
                     StmtInner::DirtyStatement {
@@ -2099,7 +2099,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let jidx = self.next_atom();
                 let next = self.reader.next_expr();
                 let target = self.convert_expr(&next)?;
-                statements.push(new_stmt(
+                statements.push(AilStatement::new(
                     jidx,
                     self.tags(),
                     StmtInner::Jump {
@@ -2110,7 +2110,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             }
         } else if jk == JumpKind::Ret {
             let ridx = self.next_atom();
-            statements.push(new_stmt(
+            statements.push(AilStatement::new(
                 ridx,
                 self.tags(),
                 StmtInner::Return {
@@ -2144,7 +2144,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 }
             };
             let seidx = self.next_atom();
-            statements.push(new_stmt(
+            statements.push(AilStatement::new(
                 seidx,
                 self.tags(),
                 StmtInner::SideEffectStatement {
@@ -2167,7 +2167,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 )
             };
             let sidx = self.next_atom();
-            statements.push(new_stmt(
+            statements.push(AilStatement::new(
                 sidx,
                 self.tags(),
                 StmtInner::DirtyStatement {
@@ -2253,7 +2253,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         };
 
         let seidx = self.next_atom();
-        statements.push(new_stmt(
+        statements.push(AilStatement::new(
             seidx,
             self.tags(),
             StmtInner::SideEffectStatement {
@@ -2269,13 +2269,6 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 // ---------------------------------------------------------------------------
 // Native node constructors -- mirror the `_new_*` factory defaults exactly.
 // ---------------------------------------------------------------------------
-
-fn new_stmt(idx: i64, tags: Tags, inner: StmtInner) -> AilStatement {
-    AilStatement {
-        header: StmtHeader::new(idx, tags),
-        inner,
-    }
-}
 
 /// `_new_binary_op`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
 /// The scalar AIL op name for a VEX scalar-in-vector ("F0x") generic name, if it is one we lower.

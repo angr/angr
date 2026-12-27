@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
 use crate::ailment::ail_expr::{AilExpression, ExprInner, Expression, PhiEntry};
-use crate::ailment::ail_stmt::{AilStatement, Statement, StmtHeader, StmtInner};
+use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::ops::AilUnaryOp;
@@ -122,13 +122,14 @@ fn phi_collapses_to_const(
 }
 
 fn assignment(stmt: &AilStatement, dst: &Arc<AilExpression>, src: AilExpression) -> Statement {
-    Statement::wrap(AilStatement {
-        header: StmtHeader::new(stmt.header.idx, stmt.header.tags.clone()),
-        inner: StmtInner::Assignment {
+    Statement::wrap(AilStatement::new(
+        stmt.idx,
+        stmt.tags.clone(),
+        StmtInner::Assignment {
             dst: dst.clone(),
             src: Arc::new(src),
         },
-    })
+    ))
 }
 
 /// Apply the replacements of `SPropagator` to a block.
@@ -330,14 +331,15 @@ fn run<'py>(
                 if !new_is_call {
                     return Err(Stop::Unsupported("the replacement of a call is not a call"));
                 }
-                new_stmt = Some(Statement::wrap(AilStatement {
-                    header: StmtHeader::new(stmt.header.idx, stmt.header.tags.clone()),
-                    inner: StmtInner::SideEffectStatement {
+                new_stmt = Some(Statement::wrap(AilStatement::new(
+                    stmt.idx,
+                    stmt.tags.clone(),
+                    StmtInner::SideEffectStatement {
                         expr: Arc::new(new.clone()),
                         ret_expr: ret_expr.clone(),
                         fp_ret_expr: fp_ret_expr.clone(),
                     },
-                }));
+                )));
             } else if !replace_registers && matches!(old.inner, ExprInner::Register { .. }) {
                 new_stmt = None;
             } else if let ExprInner::VirtualVariable { varid, .. } = &old.inner
@@ -474,10 +476,7 @@ mod tests {
     }
 
     fn ret(e: AilExpression) -> AilStatement {
-        AilStatement {
-            header: StmtHeader::new(0, Tags::default()),
-            inner: StmtInner::Return { ret_exprs: vec![e] },
-        }
+        AilStatement::new(0, Tags::default(), StmtInner::Return { ret_exprs: vec![e] })
     }
 
     #[test]

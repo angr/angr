@@ -777,7 +777,7 @@ fn stmt_defs(py: Python<'_>, raw: &mut Raw, stmt_idx: usize, stmt: &AilStatement
         }
         _ => {}
     }
-    let tags = &stmt.header.tags;
+    let tags = &stmt.tags;
     if let Some(declared) = tag_int_list(py, tags, &TagKey::ExtraDefs)? {
         let mut w = ExtraDefs {
             py,
@@ -1264,7 +1264,7 @@ fn scan_block(
             continue;
         };
         let stmt = &cell.get().stmt;
-        ins_addrs.push(stmt.header.tags.ins_addr);
+        ins_addrs.push(stmt.tags.ins_addr);
         stmt_defs(py, &mut raw, stmt_idx, stmt)?;
         vex_helpers.fp = 0;
         vex_helpers.stmt(stmt);
