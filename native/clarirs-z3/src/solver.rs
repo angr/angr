@@ -357,14 +357,10 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
             .assertions
             .iter()
             .filter_map(|c| {
-                let simplified = c.simplify_z3().ok()?;
-                if simplified.is_true() {
-                    None
-                } else {
-                    Some(Ok(simplified))
-                }
+                let simplified = c.simplify_z3().unwrap_or_else(|_| c.clone());
+                (!simplified.is_true()).then_some(simplified)
             })
-            .collect::<Result<Vec<_>, ClarirsError>>()?;
+            .collect();
         // The assertion set changed in place; the cached solver is now stale.
         self.invalidate_cache();
         Ok(())
