@@ -1433,3 +1433,23 @@ fn test_rotate_shift_mask_amounts_overflow() -> Result<(), ClarirsError> {
     assert_eq!(masked.simplify()?, masked);
     Ok(())
 }
+
+#[test]
+fn test_rerun_result_is_cached() -> Result<(), ClarirsError> {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let ctx = Context::new();
+    let x = ctx.bvs("x", 64)?;
+    let one = ctx.bvv(BitVec::from((1, 64)))?;
+    let nested_add = ctx.add(ctx.add(&x, &one)?, &one)?;
+    let negated_ite = ctx.ite(ctx.not(ctx.bools("c")?)?, &x, &one)?;
+
+    for expr in [nested_add, negated_ite] {
+        let first = expr.simplify()?;
+        assert!(!Arc::ptr_eq(&first, &expr));
+        assert_eq!(expr.simplified.load(Ordering::Relaxed), first.hash());
+        assert!(Arc::ptr_eq(&first, &expr.simplify()?));
+    }
+    Ok(())
+}
