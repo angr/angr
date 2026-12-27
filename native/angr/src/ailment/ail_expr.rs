@@ -134,7 +134,7 @@ impl<'py> FromPyObject<'_, 'py> for RoundingModeOrExpr {
             return Ok(RoundingModeOrExpr::Mode(m));
         }
         if let Ok(e) = obj.cast::<Expression>() {
-            return Ok(RoundingModeOrExpr::Expr(Arc::new(e.borrow().expr.clone())));
+            return Ok(RoundingModeOrExpr::Expr(Arc::new(e.get().expr.clone())));
         }
         Err(PyTypeError::new_err(
             "rounding_mode must be a RoundingMode, an Expression, or None",
@@ -446,7 +446,7 @@ impl<'py> FromPyObject<'_, 'py> for CFGTarget {
             return Ok(CFGTarget::Symbol(s));
         }
         if let Ok(cell) = obj.cast::<Expression>() {
-            return Ok(CFGTarget::Expr(Arc::new(cell.borrow().expr.clone())));
+            return Ok(CFGTarget::Expr(Arc::new(cell.get().expr.clone())));
         }
         Err(PyTypeError::new_err(
             "CFG target must be an Expression or str",
@@ -2581,7 +2581,7 @@ impl AilExpression {
 // Expression pyclass -- the only Python-facing class
 // ---------------------------------------------------------------------------
 
-#[pyclass(name = "Expression", module = "angr.rustylib.ailment")]
+#[pyclass(name = "Expression", module = "angr.rustylib.ailment", frozen)]
 #[derive(Clone, Debug)]
 pub struct Expression {
     pub expr: AilExpression,
@@ -3292,10 +3292,6 @@ impl Expression {
     #[getter]
     fn kind_name(&self) -> &'static str {
         self.expr.kind().as_str()
-    }
-
-    fn clear_hash(&mut self) {
-        self.expr.header.cached_hash.take();
     }
 
     // --- Per-variant accessors ----------------------------------------
@@ -4237,7 +4233,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        Ok(self.expr.likes(&o.borrow().expr))
+        Ok(self.expr.likes(&o.get().expr))
     }
 
     /// Structural-only equality. See ``AilExpression::matches`` for the
@@ -4250,7 +4246,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        Ok(self.expr.matches(&o.borrow().expr))
+        Ok(self.expr.matches(&o.get().expr))
     }
 
     /// ``replace(old, new)`` -- substitute any ``__eq__``-matching node
@@ -4258,7 +4254,7 @@ impl Expression {
     /// ``(replaced, new_expr)`` to match the legacy contract; analyses
     /// use ``replaced`` to gate further work.
     fn replace<'py>(
-        slf: PyRef<'py, Self>,
+        slf: &Bound<'py, Self>,
         old_expr: &Bound<'py, Expression>,
         new_expr: &Bound<'py, Expression>,
     ) -> PyResult<(bool, Py<PyAny>)> {
@@ -4267,22 +4263,23 @@ impl Expression {
         // object verbatim so callers that check ``replacement is new``
         // keep working. Match by ``__eq__`` (idx-aware), mirroring the
         // legacy Python ``replace``.
-        if slf.expr.eq_ail(&old_expr.borrow().expr) {
+        if slf.get().expr.eq_ail(&old_expr.get().expr) {
             return Ok((true, new_expr.clone().into_any().unbind()));
         }
         let (changed, rebuilt) = slf
+            .get()
             .expr
-            .replace_ail(&old_expr.borrow().expr, &new_expr.borrow().expr);
+            .replace_ail(&old_expr.get().expr, &new_expr.get().expr);
         if !changed {
-            return Ok((false, slf.into_pyobject(py)?.into_any().unbind()));
+            return Ok((false, slf.clone().into_any().unbind()));
         }
         Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any()))
     }
 
     /// ``has_atom(atom, identity=True)`` -- recursive subtree search.
     #[pyo3(signature = (atom, identity=true))]
-    fn has_atom(&self, atom: PyRef<'_, Expression>, identity: bool) -> PyResult<bool> {
-        Ok(self.expr.has_atom_ail(&atom.expr, identity))
+    fn has_atom(&self, atom: &Bound<'_, Expression>, identity: bool) -> PyResult<bool> {
+        Ok(self.expr.has_atom_ail(&atom.get().expr, identity))
     }
 
     /// ``copy_with(**fields)`` -- a copy with the given fields replaced: ``idx``, ``bits``, ``tags`` (all of
@@ -4462,7 +4459,7 @@ impl Expression {
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {
         let py = slf.py();
-        let bytes = slf.borrow().to_bytes(py)?;
+        let bytes = slf.get().to_bytes(py)?;
         let from_bytes = py.get_type::<Expression>().getattr("from_bytes")?;
         Ok((from_bytes, (bytes,)))
     }
@@ -4474,9 +4471,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        let s = slf.borrow();
-        let o = o.borrow();
-        Ok(s.expr.eq_ail(&o.expr))
+        Ok(slf.get().expr.eq_ail(&o.get().expr))
     }
 
     // --- Repr ---------------------------------------------------------
@@ -4895,7 +4890,7 @@ fn extract_phi_entries(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<P
         let vvar: Option<Arc<AilExpression>> = if vvar_obj.is_none() {
             None
         } else if let Ok(e) = vvar_obj.cast::<Expression>() {
-            let inner = e.borrow().expr.clone();
+            let inner = e.get().expr.clone();
             if !matches!(inner.inner, ExprInner::VirtualVariable { .. }) {
                 return Err(phi_validation_error(
                     py,
@@ -4949,11 +4944,10 @@ impl<'py> FromPyObject<'_, 'py> for AilExpression {
     type Error = PyErr;
 
     fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        let e: PyRef<'_, Expression> = obj
+        let e = obj
             .cast::<Expression>()
-            .map_err(|_| PyTypeError::new_err("expected an Expression"))?
-            .borrow();
-        Ok(e.expr.clone())
+            .map_err(|_| PyTypeError::new_err("expected an Expression"))?;
+        Ok(e.get().expr.clone())
     }
 }
 

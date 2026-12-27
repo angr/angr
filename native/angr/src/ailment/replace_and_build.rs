@@ -22,14 +22,14 @@ use crate::ailment::spropagator::{ResultAndReason, Stop, Walk, int_equals_float,
 /// A statement of the block under construction.
 enum Current<'py> {
     /// A statement that no replacement changed.
-    Original(Bound<'py, Statement>, PyRef<'py, Statement>),
+    Original(Bound<'py, Statement>),
     Rebuilt(Statement),
 }
 
 impl Current<'_> {
     fn statement(&self) -> &Statement {
         match self {
-            Current::Original(_, s) => s,
+            Current::Original(s) => s.get(),
             Current::Rebuilt(s) => s,
         }
     }
@@ -43,9 +43,8 @@ impl Current<'_> {
 struct Item<'py> {
     /// Index of the replacements dict of the location that the replacement belongs to.
     group: usize,
-    old_obj: Bound<'py, Expression>,
-    old: PyRef<'py, Expression>,
-    new: PyRef<'py, Expression>,
+    old: Bound<'py, Expression>,
+    new: Bound<'py, Expression>,
 }
 
 /// Python `len(str(...))`.
@@ -92,15 +91,13 @@ fn phi_collapses_to_const(
     let ExprInner::Const { value } = &constant.inner else {
         return Ok(false);
     };
-    let mut const_by_varid: HashMap<i64, PyRef<'_, Expression>> = HashMap::new();
+    let mut const_by_varid: HashMap<i64, Bound<'_, Expression>> = HashMap::new();
     for (k, v) in repls.iter() {
         let (Ok(k), Ok(v)) = (k.cast_into::<Expression>(), v.cast_into::<Expression>()) else {
             return Err(Stop::Unsupported("a replacement is not an Expression"));
         };
-        let k = k.borrow();
-        let v = v.borrow();
-        if let ExprInner::VirtualVariable { varid, .. } = &k.expr.inner
-            && matches!(v.expr.inner, ExprInner::Const { .. })
+        if let ExprInner::VirtualVariable { varid, .. } = &k.get().expr.inner
+            && matches!(v.get().expr.inner, ExprInner::Const { .. })
         {
             const_by_varid.insert(*varid, v);
         }
@@ -113,10 +110,11 @@ fn phi_collapses_to_const(
         let Some(c) = const_by_varid.get(varid) else {
             return Ok(false);
         };
-        let ExprInner::Const { value: c_value } = &c.expr.inner else {
+        let c = &c.get().expr;
+        let ExprInner::Const { value: c_value } = &c.inner else {
             return Ok(false);
         };
-        if !c.expr.likes(constant) || !const_values_equal(c_value, value) {
+        if !c.likes(constant) || !const_values_equal(c_value, value) {
             return Ok(false);
         }
     }
@@ -213,8 +211,7 @@ fn run<'py>(
         let Ok(s) = item.cast_into::<Statement>() else {
             return Err(Stop::Unsupported("a statement is not a Statement"));
         };
-        let r = s.borrow();
-        stmts.push(Current::Original(s, r));
+        stmts.push(Current::Original(s));
     }
 
     // the replacements of each statement, in the order of the first replacement of each statement
@@ -240,12 +237,10 @@ fn run<'py>(
             else {
                 return Err(Stop::Unsupported("a replacement is not an Expression"));
             };
-            let old_ref = old.borrow();
             by_stmt.entry(stmt_idx).or_default().push(Item {
                 group: groups.len(),
-                old_obj: old,
-                old: old_ref,
-                new: new.borrow(),
+                old,
+                new,
             });
         }
         groups.push(repls);
@@ -258,7 +253,7 @@ fn run<'py>(
     let mut saturated: HashSet<usize> = HashSet::new();
     let reject = |item: &Item<'py>| -> PyResult<()> {
         match limit_rejections {
-            Some(rejections) => rejections.append((&codelocs[item.group], &item.old_obj)),
+            Some(rejections) => rejections.append((&codelocs[item.group], &item.old)),
             None => Ok(()),
         }
     };
@@ -293,8 +288,8 @@ fn run<'py>(
                 }
                 break;
             }
-            let old = &item.old.expr;
-            let new = item.new.expr.deep_copy_ail(ail_manager)?;
+            let old = &item.old.get().expr;
+            let new = item.new.get().expr.deep_copy_ail(ail_manager)?;
             let stmt = stmts[stmt_idx].stmt();
             let side_effect = match &stmt.inner {
                 StmtInner::SideEffectStatement {
@@ -430,7 +425,7 @@ fn run<'py>(
     let new_statements = PyList::empty(py);
     for s in stmts {
         match s {
-            Current::Original(obj, _) => new_statements.append(obj)?,
+            Current::Original(obj) => new_statements.append(obj)?,
             Current::Rebuilt(s) => new_statements.append(Bound::new(py, s)?)?,
         }
     }

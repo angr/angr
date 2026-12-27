@@ -357,7 +357,6 @@ class Expression:
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    def clear_hash(self) -> None: ...
     # ``variable`` / ``variable_offset`` are side-channel utility accessors
     # shared across the atom-shaped variants; kept on the base rather than
     # duplicated onto each atom.
@@ -568,7 +567,6 @@ class Statement:
     peephole_optimized: bool
     """True once a peephole-optimization pass has run this statement to fixpoint, letting later passes skip it.
     Runtime-only: never serialized, ignored by ``__eq__``/``__hash__``/``likes()``, and reset on clone."""
-    def clear_hash(self) -> None: ...
     def copy_with(self, *, idx: int = ..., tags: Mapping[str, Any] = ...) -> Self:
         """A copy with the given fields replaced: ``idx``, ``tags`` (all of them) or any constructor field of the
         variant. Statements are immutable; this is how a changed statement is made."""

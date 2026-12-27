@@ -927,7 +927,7 @@ impl AilStatement {
     }
 }
 
-#[pyclass(name = "Statement", module = "angr.rustylib.ailment")]
+#[pyclass(name = "Statement", module = "angr.rustylib.ailment", frozen)]
 #[derive(Clone, Debug)]
 pub struct Statement {
     pub stmt: AilStatement,
@@ -1189,10 +1189,6 @@ impl Statement {
     #[getter]
     fn kind_name(&self) -> &'static str {
         self.stmt.kind().as_str()
-    }
-
-    fn clear_hash(&mut self) {
-        self.stmt.header.cached_hash.take();
     }
 
     /// True once a peephole-optimization pass has run this statement to fixpoint, letting later
@@ -1565,7 +1561,7 @@ impl Statement {
         let Ok(o) = other.cast::<Statement>() else {
             return Ok(false);
         };
-        Ok(self.stmt.likes(&o.borrow().stmt))
+        Ok(self.stmt.likes(&o.get().stmt))
     }
 
     /// Structural-only equality. See ``AilStatement::matches`` for the
@@ -1578,20 +1574,23 @@ impl Statement {
         let Ok(o) = other.cast::<Statement>() else {
             return Ok(false);
         };
-        Ok(self.stmt.matches(&o.borrow().stmt))
+        Ok(self.stmt.matches(&o.get().stmt))
     }
 
     /// ``replace(old, new)`` -- substitute any expression node in
     /// operand subtrees that ``__eq__``-matches ``old``.
     fn replace<'py>(
-        slf: PyRef<'py, Self>,
-        old_expr: PyRef<'py, Expression>,
-        new_expr: PyRef<'py, Expression>,
+        slf: &Bound<'py, Self>,
+        old_expr: &Bound<'py, Expression>,
+        new_expr: &Bound<'py, Expression>,
     ) -> PyResult<(bool, Py<PyAny>)> {
         let py = slf.py();
-        let (changed, rebuilt) = slf.stmt.replace_ail_stmt(&old_expr.expr, &new_expr.expr);
+        let (changed, rebuilt) = slf
+            .get()
+            .stmt
+            .replace_ail_stmt(&old_expr.get().expr, &new_expr.get().expr);
         if !changed {
-            return Ok((false, slf.into_pyobject(py)?.into_any().unbind()));
+            return Ok((false, slf.clone().into_any().unbind()));
         }
         Ok((true, Py::new(py, Statement::wrap(rebuilt))?.into_any()))
     }
@@ -1711,7 +1710,7 @@ impl Statement {
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {
         let py = slf.py();
-        let bytes = slf.borrow().to_bytes(py)?;
+        let bytes = slf.get().to_bytes(py)?;
         let from_bytes = py.get_type::<Statement>().getattr("from_bytes")?;
         Ok((from_bytes, (bytes,)))
     }
@@ -1723,9 +1722,7 @@ impl Statement {
         let Ok(o) = other.cast::<Statement>() else {
             return Ok(false);
         };
-        let s = slf.borrow();
-        let o = o.borrow();
-        Ok(s.stmt.eq_ail(&o.stmt))
+        Ok(slf.get().stmt.eq_ail(&o.get().stmt))
     }
 
     // --- Repr ---------------------------------------------------------
@@ -1876,11 +1873,10 @@ impl<'py> FromPyObject<'_, 'py> for AilStatement {
     type Error = PyErr;
 
     fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        let s: PyRef<'_, Statement> = obj
+        let s = obj
             .cast::<Statement>()
-            .map_err(|_| PyTypeError::new_err("expected a Statement"))?
-            .borrow();
-        Ok(s.stmt.clone())
+            .map_err(|_| PyTypeError::new_err("expected a Statement"))?;
+        Ok(s.get().stmt.clone())
     }
 }
 

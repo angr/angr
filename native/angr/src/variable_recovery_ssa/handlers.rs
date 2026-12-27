@@ -267,10 +267,10 @@ impl<'py> Engine<'py> {
             {
                 continue;
             }
-            let stmt = stmt.bind(self.py).borrow();
+            let stmt = &stmt.get().stmt;
             self.stmt_idx = stmt_idx;
-            self.ins_addr = stmt.stmt.header.tags.ins_addr;
-            self.stmt(&stmt.stmt)?;
+            self.ins_addr = stmt.header.tags.ins_addr;
+            self.stmt(stmt)?;
         }
         Ok(())
     }
