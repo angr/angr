@@ -60,6 +60,14 @@ class AILBlockSplit:
         if split_len == len(block.statements):
             return None, block, None
 
+        # The pieces get their edges from their last statement and from the original block's successors, so a
+        # conditional jump before the end of the block must stay in the last piece: at the end of an earlier piece it
+        # would give that piece every successor of the block, and inside one it would be an exit with no edge.
+        last_piece_start = split_idx + split_len if split_idx + split_len < len(block.statements) else split_idx
+        for stmt in block.statements[:last_piece_start]:
+            if isinstance(stmt, ConditionalJump):
+                raise SAILRSemanticError(f"Cannot split {block} before its conditional jump {stmt}")
+
         up_split = ail_block_from_stmts(block.statements[:split_idx], block_addr=block.addr)
         match_split = ail_block_from_stmts(
             block.statements[split_idx : split_idx + split_len], block_addr=None if up_split else block.addr

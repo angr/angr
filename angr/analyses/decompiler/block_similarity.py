@@ -5,6 +5,7 @@ import logging
 import networkx as nx
 
 from angr.ailment.block import Block
+from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, Statement
 
 from .utils import find_block_by_addr_and_idx
@@ -77,7 +78,19 @@ def is_similar(
 
             # must use graph to know
             for attr in ["true_target", "false_target"]:
-                t1, t2 = getattr(ail_obj1, attr).value, getattr(ail_obj2, attr).value
+                target1, target2 = getattr(ail_obj1, attr), getattr(ail_obj2, attr)
+                if not isinstance(target1, Const) or not isinstance(target2, Const):
+                    # a computed target, or the missing false target of a jump that falls through, names no block
+                    # in the graph, so the two targets must be the same
+                    if target1 is None or target2 is None:
+                        same_target = target1 is None and target2 is None
+                    else:
+                        same_target = target1.matches(target2)
+                    if not same_target:
+                        return False
+                    continue
+
+                t1, t2 = target1.value, target2.value
                 i1, i2 = getattr(ail_obj1, attr + "_idx"), getattr(ail_obj2, attr + "_idx")
                 try:
                     t1_blk, t2_blk = (
