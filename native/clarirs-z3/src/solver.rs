@@ -303,17 +303,6 @@ impl<'c> Z3Solver<'c> {
         });
     }
 
-    fn mk_filled_optimize(&self) -> Result<RcOptimize, ClarirsError> {
-        let mut z3_optimize = RcOptimize::new()?;
-
-        for assertion in &self.assertions {
-            let converted = assertion.to_z3()?;
-            z3_optimize.assert(&converted)?;
-        }
-
-        Ok(z3_optimize)
-    }
-
     fn make_model(&self) -> Result<RcModel, ClarirsError> {
         self.with_checked_solver(|z3_solver, verdict| {
             match verdict {
@@ -323,6 +312,38 @@ impl<'c> Z3Solver<'c> {
             }
             z3_solver.model()
         })
+    }
+
+    fn flip_sign_bit(&self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
+        let size = expr.size();
+        let sign_bit = self.ctx.shl(
+            self.ctx.bvv(BitVec::from((1, size)))?,
+            self.ctx.bvv(BitVec::from((u64::from(size) - 1, size)))?,
+        )?;
+        self.ctx.xor([expr.clone(), sign_bit])
+    }
+
+    fn optimize(
+        &self,
+        expr: &AstRef<'c>,
+        objective: &AstRef<'c>,
+        direction: fn(&mut RcOptimize, &RcAst) -> Result<(), ClarirsError>,
+    ) -> Result<AstRef<'c>, ClarirsError> {
+        let mut optimize = RcOptimize::new()?;
+        for assertion in &self.assertions {
+            optimize.assert(&assertion.to_z3()?)?;
+        }
+        direction(&mut optimize, &objective.to_z3()?)?;
+        match optimize.check()? {
+            Z3_L_TRUE => {}
+            Z3_L_FALSE => return Err(ClarirsError::Unsat),
+            _ => return Err(ClarirsError::SolverUnknown(optimize.reason_unknown())),
+        }
+
+        let model = optimize.get_model()?;
+        AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)?
+            .into_bitvec()
+            .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
     }
 }
 
@@ -512,107 +533,19 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
     }
 
     fn min_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        let mut optimize = self.mk_filled_optimize()?;
-        optimize.minimize(&expr.to_z3()?)?;
-        match optimize.check()? {
-            Z3_L_TRUE => {}
-            Z3_L_FALSE => return Err(ClarirsError::Unsat),
-            _ => return Err(ClarirsError::SolverUnknown(optimize.reason_unknown())),
-        }
-
-        let model = optimize.get_model()?;
-        AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)?
-            .into_bitvec()
-            .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
+        self.optimize(expr, expr, RcOptimize::minimize)
     }
 
     fn max_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        let mut optimize = self.mk_filled_optimize()?;
-        optimize.maximize(&expr.to_z3()?)?;
-        match optimize.check()? {
-            Z3_L_TRUE => {}
-            Z3_L_FALSE => return Err(ClarirsError::Unsat),
-            _ => return Err(ClarirsError::SolverUnknown(optimize.reason_unknown())),
-        }
-
-        let model = optimize.get_model()?;
-        AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)?
-            .into_bitvec()
-            .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
+        self.optimize(expr, expr, RcOptimize::maximize)
     }
 
     fn min_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        let mut optimize = self.mk_filled_optimize()?;
-        // Get the size of the bitvector
-        let size = expr.size();
-
-        // For signed minimization, the sign bit should be 1 (for negative numbers)
-        // Extract the sign bit
-        let sign_bit = self.ctx.extract(expr, size - 1, size - 1)?;
-        let one_bit = self.ctx.bvv(BitVec::from((1, 1)))?;
-
-        // Create a target variable equal to the expression
-        let target_name = format!("min_signed_target_{size}");
-        let target = self.ctx.bvs(&target_name, size)?;
-        let equality = self.ctx.eq_(&target, expr)?;
-        optimize.assert(&equality.to_z3()?)?;
-
-        // First, maximize the sign bit with a high weight
-        // This will prefer negative numbers (sign bit = 1) over positive ones
-        let sign_equality = self.ctx.eq_(&sign_bit, &one_bit)?;
-        optimize.assert_soft(&sign_equality.to_z3()?, 1000000)?;
-
-        // Then minimize the target value (with lower weight)
-        // This will find the smallest value among those with the preferred sign bit
-        optimize.minimize(&target.to_z3()?)?;
-
-        match optimize.check()? {
-            Z3_L_TRUE => {}
-            Z3_L_FALSE => return Err(ClarirsError::Unsat),
-            _ => return Err(ClarirsError::SolverUnknown(optimize.reason_unknown())),
-        }
-
-        let model = optimize.get_model()?;
-        AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)?
-            .into_bitvec()
-            .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
+        self.optimize(expr, &self.flip_sign_bit(expr)?, RcOptimize::minimize)
     }
 
     fn max_signed(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
-        let mut optimize = self.mk_filled_optimize()?;
-        // Get the size of the bitvector
-        let size = expr.size();
-
-        // For signed maximization, the sign bit should be 0 (for positive numbers)
-        // Extract the sign bit
-        let sign_bit = self.ctx.extract(expr, size - 1, size - 1)?;
-        let zero_bit = self.ctx.bvv(BitVec::from((0, 1)))?;
-
-        // Create a target variable equal to the expression
-        let target_name = format!("max_signed_target_{size}");
-        let target = self.ctx.bvs(&target_name, size)?;
-        let equality = self.ctx.eq_(&target, expr)?;
-        optimize.assert(&equality.to_z3()?)?;
-
-        // First, maximize making the sign bit 0 with a high weight
-        // This will prefer positive numbers (sign bit = 0) over negative ones
-        let sign_equality = self.ctx.eq_(&sign_bit, &zero_bit)?;
-        optimize.assert_soft(&sign_equality.to_z3()?, 1000000)?;
-
-        // Then maximize the target value (with lower weight)
-        // This will find the largest value among those with the preferred sign bit
-        optimize.maximize(&target.to_z3()?)?;
-
-        match optimize.check()? {
-            Z3_L_TRUE => {}
-            Z3_L_FALSE => return Err(ClarirsError::Unsat),
-            _ => return Err(ClarirsError::SolverUnknown(optimize.reason_unknown())),
-        }
-
-        let model = optimize.get_model()?;
-        AstRef::from_z3(expr.context(), model.eval(&expr.to_z3()?)?)?
-            .into_bitvec()
-            .ok_or(ClarirsError::TypeError("Expected AstRef".to_string()))
+        self.optimize(expr, &self.flip_sign_bit(expr)?, RcOptimize::maximize)
     }
 }
 
