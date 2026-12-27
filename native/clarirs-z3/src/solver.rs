@@ -330,6 +330,11 @@ impl<'c> Z3Solver<'c> {
         direction: fn(&mut RcOptimize, &RcAst) -> Result<(), ClarirsError>,
     ) -> Result<AstRef<'c>, ClarirsError> {
         let mut optimize = RcOptimize::new()?;
+        if let Some(timeout) = self.timeout {
+            let mut params = RcParamSet::new()?;
+            params.set_u32("timeout", timeout)?;
+            optimize.set_params(params)?;
+        }
         for assertion in &self.assertions {
             optimize.assert(&assertion.to_z3()?)?;
         }
@@ -1150,6 +1155,29 @@ mod tests {
 
     mod test_bitvec_optimize {
         use super::*;
+
+        #[test]
+        fn test_min_unsigned_honors_timeout() -> Result<(), ClarirsError> {
+            let ctx = Context::new();
+            let mut solver = Z3Solver::new_with_timeout(&ctx, Some(1));
+
+            let x = ctx.bvs("x", 64)?;
+            let y = ctx.bvs("y", 64)?;
+            let one = ctx.bvv(BitVec::from((1, 64)))?;
+            let limit = ctx.bvv(BitVec::from((1u64 << 32, 64)))?;
+            let product = ctx.bvv(BitVec::from((4294967291u64 * 4294967279u64, 64)))?;
+            solver.add(&ctx.ugt(&x, &one)?)?;
+            solver.add(&ctx.ult(&x, &limit)?)?;
+            solver.add(&ctx.ult(&y, &limit)?)?;
+            solver.add(&ctx.eq_(ctx.mul(&x, &y)?, product)?)?;
+
+            assert!(matches!(
+                solver.min_unsigned(&x),
+                Err(ClarirsError::SolverUnknown(_))
+            ));
+
+            Ok(())
+        }
 
         #[test]
         fn test_min_unsigned_concrete() -> Result<(), ClarirsError> {
