@@ -329,11 +329,12 @@ class SequenceWalker:
         new_condition_and_nodes = []
         for index, (cond, child_node) in enumerate(node.condition_and_nodes):
             new_child = self._handle(child_node, parent=node, index=index)
-            if new_child is not None:
+            new_cond = self._handle(cond, parent=node, index=index, label="condition")
+            if new_child is not None or new_cond is not None:
                 cond_nodes_changed = True
-                new_condition_and_nodes.append((cond, new_child))
-            else:
-                new_condition_and_nodes.append((cond, child_node))
+            new_condition_and_nodes.append(
+                (cond if new_cond is None else new_cond, child_node if new_child is None else new_child)
+            )
 
         new_else = None
         if node.else_node is not None:

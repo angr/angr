@@ -5,10 +5,12 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import angr
 from angr.ailment import AILBlockRewriter, BinaryOp, BinaryOpKind, Block, Const, Expr, Manager, Stmt
+from angr.analyses.decompiler import Decompiler
 from angr.analyses.decompiler.structurer_nodes import MultiNode, SequenceNode
 from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
 from tests.common import bin_location, complete_calling_conventions_for
@@ -35,21 +37,29 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         complete_calling_conventions_for(proj, [func_addr], recover_variables=True)
         for flavor, prefix in (("pseudocode", "(void)"), ("go", "_ = "), ("rust", "if ")):
             with self.subTest(flavor=flavor):
-                dec = proj.analyses.Decompiler(
+                dec = proj.analyses[Decompiler].prep(fail_fast=True)(
                     cfg.functions[func_addr],
                     cfg=cfg.model,
                     preset="full",
                     flavor=flavor,
                     use_cache=False,
-                    fail_fast=True,
                 )
-                assert dec.codegen is not None and dec.codegen.text
+                assert dec.codegen is not None and dec.codegen.text is not None
                 text = dec.codegen.text
                 self.assertNotIn("Goto None", text)
                 self.assertNotIn("goto LABEL_0x407d00", text)
-                self.assertTrue(
-                    any(line.lstrip().startswith(prefix) and "_rtld_global_ro" in line for line in text.splitlines())
-                )
+                self.assertRegex(text, rf"(?m)^\s*{re.escape(prefix)}.*_rtld_global_ro")
+
+    def test_fallthrough_keeps_mask_simplified_in_else_if(self):
+        func_addr = 0x409498
+        proj = angr.Project(os.path.join(test_location, "s390x", "ld64.so.1"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        complete_calling_conventions_for(proj, [func_addr], recover_variables=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[func_addr], cfg=cfg.model, preset="full")
+        assert dec.codegen is not None and dec.codegen.text is not None
+        self.assertNotIn("Goto None", dec.codegen.text)
+        self.assertIn("& 0x7fff) < 3", dec.codegen.text)
+        self.assertNotRegex(dec.codegen.text, r"_INSERT\(.*& 0x7fff")
 
     def test_fallthrough_keeps_the_call_in_the_condition(self):
         manager = Manager()
@@ -101,7 +111,8 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         cond = Expr.Load(0, Const(1, 0x3000, 64), 1, "Iend_LE")
         stmt = Stmt.SideEffectStatement(2, cond)
         effect = ChangeAddress().walk_statement(stmt)
-        self.assertIsInstance(effect, Stmt.SideEffectStatement)
+        assert isinstance(effect, Stmt.SideEffectStatement)
+        assert isinstance(effect.expr, Expr.Load) and isinstance(effect.expr.addr, Const)
         self.assertEqual(effect.expr.addr.value, 0x4000)
 
     def test_two_blocks_at_the_same_address(self):
