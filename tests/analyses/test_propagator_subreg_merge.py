@@ -58,7 +58,7 @@ class TestPropagatorSubregMergeAndITE(unittest.TestCase):
         cfg1 = proj1.analyses.CFGFast()
         func1 = cfg1.kb.functions[0x400000]
         prop1 = proj1.analyses.Propagator(func=func1, only_consts=False)
-        assert prop1.model.states
+        assert prop1.model is not None and prop1.model.states
         final1 = next(iter(prop1.model.states.values()))
         rdx_off, rdx_sz = proj1.arch.registers["rdx"]
         rsi_off, rsi_sz = proj1.arch.registers["rsi"]
@@ -80,6 +80,7 @@ class TestPropagatorSubregMergeAndITE(unittest.TestCase):
         cfg2 = proj2.analyses.CFGFast()
         func2 = cfg2.kb.functions[0x400000]
         prop2 = proj2.analyses.Propagator(func=func2, only_consts=False)
+        assert prop2.model is not None and prop2.model.states
         final2 = next(iter(prop2.model.states.values()))
         rcx_off, rcx_sz = proj2.arch.registers["rcx"]
         self.assertEqual(final2.load_register(rdx_off, rdx_sz).concrete_value, 0x55)
