@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 
 import pyvex
-
 from angr import claripy, errors
 from angr import sim_options as o
 from angr.engines.successors import SuccessorsEngine
@@ -81,6 +80,52 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
 
     # entry point
 
+    def _lift_decodable_prefix(
+        self,
+        *,
+        insn_bytes,
+        addr,
+        thumb,
+        size,
+        num_inst,
+        extra_stop_points,
+        opt_level,
+        strict_block_end,
+    ):
+        def _lift_n(n: int):
+            cand = self.lift_vex(
+                insn_bytes=insn_bytes,
+                addr=addr,
+                state=self.state,
+                thumb=thumb,
+                size=size,
+                num_inst=n,
+                extra_stop_points=extra_stop_points,
+                opt_level=opt_level,
+                strict_block_end=strict_block_end,
+            )
+            if cand.size > 0 and not (
+                cand.jumpkind == "Ijk_NoDecode" and cand.next.tag == "Iex_Const" and cand.next.con.value == cand.addr
+            ):
+                return cand
+            return None
+
+        best = _lift_n(1)
+        if best is None:
+            return None
+
+        lo = 1
+        hi = min(num_inst, 99) if num_inst is not None else 99
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            cand = _lift_n(mid)
+            if cand is not None:
+                best = cand
+                lo = mid
+            else:
+                hi = mid - 1
+        return best
+
     def process_successors(
         self,
         successors,
@@ -137,6 +182,26 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                     opt_level=opt_level,
                     strict_block_end=strict_block_end,
                 )
+                if (
+                    irsb.jumpkind == "Ijk_NoDecode"
+                    and irsb.size == 0
+                    and irsb.next.tag == "Iex_Const"
+                    and irsb.next.con.value == irsb.addr
+                    and (num_inst is None or num_inst > 1)
+                    and not self.state.project.is_hooked(irsb.addr)
+                ):
+                    prefix_irsb = self._lift_decodable_prefix(
+                        insn_bytes=insn_bytes,
+                        addr=addr,
+                        thumb=thumb,
+                        size=size,
+                        num_inst=num_inst,
+                        extra_stop_points=extra_stop_points,
+                        opt_level=opt_level,
+                        strict_block_end=strict_block_end,
+                    )
+                    if prefix_irsb is not None:
+                        irsb = prefix_irsb
 
             if (
                 irsb.jumpkind == "Ijk_NoDecode"
