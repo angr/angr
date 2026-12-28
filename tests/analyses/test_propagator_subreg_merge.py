@@ -6,6 +6,7 @@ import unittest
 import angr
 from angr import claripy
 from angr.knowledge_plugins.propagations.states import PropagatorState, PropagatorVEXState
+from angr.storage.memory_object import SimLabeledMemoryObject
 
 
 class TestPropagatorSubregMergeAndITE(unittest.TestCase):
@@ -85,3 +86,17 @@ class TestPropagatorSubregMergeAndITE(unittest.TestCase):
         rcx_off, rcx_sz = proj2.arch.registers["rcx"]
         self.assertEqual(final2.load_register(rdx_off, rdx_sz).concrete_value, 0x55)
         self.assertTrue(PropagatorState.is_top(final2.load_register(rcx_off, rcx_sz)))
+
+    def test_labeled_top_mo_cmp_and_distinct_concrete_merge(self):
+        proj = angr.load_shellcode(b"\x90", arch="AMD64", load_address=0x400000)
+        mo_a = SimLabeledMemoryObject(PropagatorState.top(64), 0, endness="Iend_LE", label={"k": 1})
+        mo_b = SimLabeledMemoryObject(PropagatorState.top(32), 0, endness="Iend_LE", label={"k": 1})
+        mo_c = SimLabeledMemoryObject(PropagatorState.top(32), 0, endness="Iend_LE", label={"k": 2})
+        self.assertTrue(PropagatorState._mo_cmp(mo_a, mo_b, 0, 4))
+        self.assertFalse(PropagatorState._mo_cmp(mo_a, mo_c, 0, 4))
+        s1 = PropagatorVEXState.initial_state(proj, store_tops=True)
+        s2 = PropagatorVEXState.initial_state(proj, store_tops=True)
+        s1._registers.store(16, PropagatorState.top(64), size=8, label={"k": 1})
+        s2._registers.store(16, PropagatorState.top(64), size=8, label={"k": 2})
+        _, changed_lbl = s1.merge(s2)
+        self.assertTrue(changed_lbl)
