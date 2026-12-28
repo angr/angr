@@ -48,7 +48,9 @@ class TestHistoryMerge(unittest.TestCase):
         raw_branch_constraints = [
             ev
             for ev in merged.history.recent_events
-            if isinstance(ev, SimActionConstraint) and (ev.constraint.ast is c1 or ev.constraint.ast is c2)
+            if isinstance(ev, SimActionConstraint)
+            and ev.constraint is not None
+            and (ev.constraint.ast is c1 or ev.constraint.ast is c2)
         ]
         self.assertEqual(len(raw_branch_constraints), 0)
         all_constraints = [ev for ev in merged.history.recent_events if isinstance(ev, SimActionConstraint)]
