@@ -140,6 +140,14 @@ class TestUnicornX86Sync(unittest.TestCase):
         self.assertEqual(succ_std.sort, "Unicorn")
         out_std = succ_std.flat_successors[0]
         self.assertEqual(out_std.solver.eval(out_std.regs.d), (1 << 64) - 1)
+        proj_std32 = angr.load_shellcode(code_std, arch="X86", load_address=0x10000)
+        st_std32 = proj_std32.factory.blank_state(
+            addr=0x10000,
+            add_options=o.unicorn | {o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        st_std32.regs.d = 1
+        out_std32 = proj_std32.factory.successors(st_std32, extra_stop_points={0x10003}).flat_successors[0]
+        self.assertEqual(out_std32.solver.eval(out_std32.regs.d), (1 << 32) - 1)
 
     def test_symbolic_direction_flag_fallback_and_symreg_tracking(self):
         code = b"\x90\xeb\x00\x90"  # nop; jmp 0x10003; nop
