@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
+
+import pyvex
 
 import angr
+from angr.engines import UberEngine
 from angr.errors import SimIRSBNoDecodeError
 
 
@@ -18,7 +22,23 @@ class TestHeavyVexNoDecodePrefix(unittest.TestCase):
         state.regs.rax = 10
         state.regs.rbx = 20
 
-        succ1 = proj.factory.successors(state)
+        # Simulate libvex rolling back the compound IRSB to size=0, jumpkind=Ijk_NoDecode when lifting >2 instructions,
+        # verifying _lift_decodable_prefix binary-searches both valid (mid=2) and invalid (mid=3) probes.
+        engine = UberEngine(proj)
+        orig_lift_vex = engine.lift_vex
+        rollback_irsb = pyvex.lift(b"\x06", 0x1000, proj.arch, max_bytes=1, max_inst=1)
+        self.assertEqual(rollback_irsb.size, 0)
+        self.assertEqual(rollback_irsb.jumpkind, "Ijk_NoDecode")
+
+        def lift_with_compound_rollback(*args, **kwargs):
+            n = kwargs.get("num_inst")
+            if kwargs.get("addr") == 0x1000 and (n is None or n > 2):
+                return rollback_irsb
+            return orig_lift_vex(*args, **kwargs)
+
+        with patch.object(engine, "lift_vex", side_effect=lift_with_compound_rollback):
+            succ1 = engine.process(state, num_inst=4)
+
         self.assertEqual(len(succ1.flat_successors), 1)
         mid_state = succ1.flat_successors[0]
         self.assertEqual(mid_state.addr, 0x1008)
