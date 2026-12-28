@@ -67,6 +67,8 @@ def bfs_list_blocks(start_block: Block, graph: nx.DiGraph):
             if not isinstance(if_stmt, ConditionalJump):
                 # a call-terminated block whose callee may or may not return has two successors as well
                 raise UnsupportedAILNodeError(f"Stmt {if_stmt} forks the control flow without a condition")
+            if not isinstance(if_stmt.true_target, Const):
+                raise UnsupportedAILNodeError(f"Stmt {if_stmt} has a computed true target")
             if children[0].addr == if_stmt.true_target.value:
                 blocks += [children[0], children[1]]
             else:
@@ -107,23 +109,27 @@ def ail_block_from_stmts(stmts, idx=None, block_addr=None) -> Block | None:
     )
 
 
+def _copy_jump_target(target):
+    # a computed target is copied as is; so is the missing false target of a jump that falls through
+    if isinstance(target, Const):
+        return Const(1, target.value, target.bits, **target.tags.copy())
+    return target.copy() if target is not None else None
+
+
 def deepcopy_ail_jump(stmt: Jump, idx=1):
-    target: Const = stmt.target
     tags = stmt.tags.copy()
 
-    return Jump(idx, Const(1, target.value, target.bits, **target.tags.copy()), **tags)
+    return Jump(idx, _copy_jump_target(stmt.target), **tags)
 
 
 def deepcopy_ail_condjump(stmt: ConditionalJump, idx=1):
-    true_target: Const = stmt.true_target
-    false_target: Const = stmt.false_target
     tags = stmt.tags.copy()
 
     return ConditionalJump(
         idx,
         stmt.condition.copy(),
-        Const(1, true_target.value, true_target.bits, **true_target.tags.copy()),
-        Const(1, false_target.value, false_target.bits, **false_target.tags.copy()),
+        _copy_jump_target(stmt.true_target),
+        _copy_jump_target(stmt.false_target),
         **tags,
     )
 
