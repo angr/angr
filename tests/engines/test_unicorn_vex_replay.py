@@ -5,9 +5,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import angr
 import pyvex
 import unicorn
+
+import angr
 from angr import claripy
 from angr import sim_options as o
 from angr.engines import SimSuccessors, UberEngine
