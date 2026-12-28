@@ -5,6 +5,7 @@ import logging
 from typing import cast
 
 import pyvex
+
 from angr import claripy
 from angr.analyses.propagator.propagator import PropagatorVEXState
 from angr.block import Block

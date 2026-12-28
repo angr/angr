@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Self
 
 import archinfo
+
 from angr import ailment, claripy
 from angr.code_location import CodeLocation
 from angr.engines.light.engine import SimEngineLight
@@ -15,8 +16,9 @@ from angr.storage.memory_mixins import LabeledMemory
 from angr.storage.memory_object import SimLabeledMemoryObject, SimMemoryObject
 
 if TYPE_CHECKING:
-    from angr.project import Project
     from archinfo import Arch
+
+    from angr.project import Project
 
 
 class CallExprFinder(ailment.AILBlockRewriter):
