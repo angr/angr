@@ -3336,6 +3336,10 @@ class SimCCO32(SimCC):
             arg_type = arg_type.type
         if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
+        if opaque_cpp_class(arg_type):
+            # no layout to classify; pass it in integer slots, as SimCC.next_arg does
+            assert arg_type.size is not None
+            arg_type = SimTypeNum(arg_type.size, signed=False).with_arch(self.arch)
         state = session.getstate()
         classification = self._classify(arg_type)
         try:
