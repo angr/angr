@@ -14,6 +14,7 @@ from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump
 from angr.analyses.analysis import Analysis, register_analysis
 from angr.errors import AngrRuntimeError
+from angr.knowledge_plugins.cfg import IndirectJump
 from angr.knowledge_plugins.functions.function import Function
 from angr.utils.doms import IncrementalDominators
 from angr.utils.graph import GraphUtils, dfs_back_edges, dominates, immediate_dominators, subgraph_between_nodes
@@ -21,7 +22,7 @@ from angr.utils.graph import GraphUtils, dfs_back_edges, dominates, immediate_do
 from .condition_processor import ConditionProcessor
 from .region_overlay import OverlayManager, RegionOverlay, Tx
 from .structurer_nodes import ConditionNode, MultiNode
-from .utils import copy_graph, first_nonlabel_nonphi_statement, replace_last_statement
+from .utils import copy_graph, first_nonlabel_nonphi_statement, replace_last_statement, switch_jump_tables
 
 l = logging.getLogger(name=__name__)
 
@@ -102,6 +103,7 @@ class RegionIdentifier(Analysis):
         # we keep a dictionary of node and their traversal order in a quasi-topological traversal and update this
         # dictionary as we update the graph
         self._node_order: dict[TNode, tuple[int, int]] = {}
+        self._jump_tables: dict[int, IndirectJump] | None = None
 
         self._graph = self._analyze(graph)
 
@@ -432,8 +434,13 @@ class RegionIdentifier(Analysis):
         # successors do not have out-of-loop-body predecessors.
         # example: binary cb30d69b24245bf2ecdc9e7f53bbad19159999970b6d82c0c00c7d32d9e37aa4 , function 0x414cb0, block
         # 0x4046e4.
-        cfg_model = self.kb.cfgs.get_most_accurate()
-        jump_tables = cfg_model.jump_tables if cfg_model is not None else {}
+        if self._jump_tables is None:
+            cfg_model = self.kb.cfgs.get_most_accurate()
+            assert self.overlay_manager is not None
+            self._jump_tables = (
+                switch_jump_tables(cfg_model.jump_tables, self.overlay_manager.graph) if cfg_model is not None else {}
+            )
+        jump_tables = self._jump_tables
         while True:
             updated = False
             for node in list(loop_subgraph):

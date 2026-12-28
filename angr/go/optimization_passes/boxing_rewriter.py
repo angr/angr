@@ -1139,18 +1139,13 @@ class _BoxingRewriter:
             operands = list(expr.operands)
             new_ops = [self._rewrite_expr(o) for o in operands]
             if any(a is not b for a, b in zip(operands, new_ops)):
-                new_expr = expr.copy()
-                new_expr.operands = tuple(new_ops)
-                new_expr.depth = max(o.depth for o in new_ops) + 1
-                return new_expr
+                return expr.copy_with(operands=tuple(new_ops))
             return expr
         if isinstance(expr, UnaryOp):
             operand = expr.operand
             new_op = self._rewrite_expr(operand)
             if new_op is not operand:
-                new_expr = expr.copy()
-                new_expr.operand = new_op
-                return new_expr
+                return expr.copy_with(operand=new_op)
             return expr
         if isinstance(expr, Convert):
             operand = expr.operand

@@ -134,6 +134,29 @@ class TestFactCollector(unittest.TestCase):
         assert facts.retval_size is None
         assert facts.retval_incidental
 
+    @staticmethod
+    def _noreturn_callee_project(caller_name: str):
+        project = angr.Project(
+            os.path.join(test_location, "x86_64", "noreturn_callee_return_paths"), auto_load_libs=False
+        )
+        cfg = project.analyses.CFGFast(normalize=True)
+        caller, callee = cfg.kb.functions[caller_name], cfg.kb.functions["panic"]
+        assert callee.returning is False
+        callee.calling_convention = SimCCSystemVAMD64(project.arch)
+        callee.prototype = SimTypeFunction([], SimTypeLongLong()).with_arch(project.arch)
+        return project, caller
+
+    def test_noreturn_callee_does_not_widen_the_retval(self):
+        # return_one_or_panic has one path that returns 1 in eax and one path that calls panic
+        project, caller = self._noreturn_callee_project("return_one_or_panic")
+        assert caller.returning is True
+        assert project.analyses.FunctionFactCollector(caller).retval_size == 4
+
+    def test_function_ending_in_noreturn_call_has_no_retval(self):
+        project, caller = self._noreturn_callee_project("forward_to_panic")
+        assert caller.returning is False
+        assert project.analyses.FunctionFactCollector(caller).retval_size is None
+
     def test_complete_calling_conventions_writes_flavor_prototype(self):
         # caller: call callee; ret. callee: mov eax, 1; ret
         code = bytes.fromhex("e80b000000c3") + b"\xcc" * 10 + bytes.fromhex("b801000000c3")

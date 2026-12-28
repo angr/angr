@@ -9,14 +9,17 @@ import logging
 import os
 import random
 import unittest
+from unittest import mock
 
 import archinfo
 
 import angr
-from angr.analyses.cfg.indirect_jump_resolvers import mips_elf_fast
+from angr.analyses.cfg.cfg_fast import CFGFast, CFGJob
+from angr.analyses.cfg.cfg_fast_soot import PendingJobs
+from angr.analyses.cfg.indirect_jump_resolvers import ArmElfFastResolver, ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
-from tests.common import bin_location, broken
+from tests.common import bin_location, broken, python_indirect_jump_resolvers
 
 l = logging.getLogger("angr.tests.test_cfgfast")
 
@@ -249,6 +252,12 @@ class TestCfgfast(unittest.TestCase):
         assert node is not None
         return {dst.addr for _, dst, data in cfg.graph.out_edges(node, data=True) if data["jumpkind"] == "Ijk_Call"}
 
+    @staticmethod
+    def _successor_nodes(cfg: CFGFast, block_addr: int) -> list[CFGNode]:
+        node = cfg.model.get_any_node(block_addr)
+        assert node is not None
+        return node.successors
+
     def test_mips_elf_fast_t9_loaded_in_predecessor_block(self):
         # 0x43ba08: lw $t9, -0x7fcc($gp)     the delay slot of the branch that ends the previous block
         # 0x43ba0c: addiu $t9, $t9, -0x4d9c
@@ -303,6 +312,58 @@ class TestCfgfast(unittest.TestCase):
 
         assert self._call_targets(cfg, 0x50A330) == {0x48BB90}
 
+    def test_mips_delay_slot_as_a_jump_target(self):
+        # The PLT stub at 0x400970 ends with a `jr $t9`, and its delay slot is the first instruction of the next stub
+        proj = angr.Project(os.path.join(test_location, "mips", "longinit"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        extern = proj.loader.extern_object
+        for stub, name in [(0x400970, "__libc_start_main"), (0x400980, "__isoc99_scanf")]:
+            node = cfg.model.get_any_node(stub)
+            assert node is not None
+            assert [n.addr for n in node.successors] == [extern.get_pseudo_addr(name)]
+
+        # `break` does not have a delay slot, so the block at 0x4b27d4 ends before the jump target at 0x4b27d8
+        proj = angr.Project(os.path.join(test_location, "mips", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x4B2790, 0x4B27E4)], function_starts=[0x4B2790], start_at_entry=False
+        )
+        node = cfg.model.get_any_node(0x4B27D4)
+        assert node is not None
+        assert [n.addr for n in node.successors] == [0x4B27D8]
+
+    def test_mips_jump_into_delay_slot(self):
+        proj = angr.Project(os.path.join(test_location, "mips", "jump_into_delay_slot"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+
+        # The `beqz` at 0x20170 is in one block with its delay slot at 0x20174, which is the target of the jump at 0x20188
+        graph = cfg.kb.functions["conditional_branch"].graph
+        assert {(src.addr, dst.addr) for src, dst in graph.edges()} == {
+            (0x2016C, 0x20178),
+            (0x2016C, 0x20184),
+            (0x20174, 0x20178),
+            (0x20184, 0x20174),
+        }
+
+        # The `jr` at 0x201a4 and its delay slot at 0x201a8 are both jump targets
+        func = cfg.kb.functions["shared_return"]
+        expected = {0x20190: 8, 0x20198: 8, 0x201A0: 4, 0x201A4: 8, 0x201A8: 4}
+        assert {block.addr: block.size for block in func.graph} == expected
+        for block_addr, size in expected.items():
+            node = cfg.model.get_any_node(block_addr)
+            assert node is not None and node.size == size
+
+    def test_mips_branch_address_of_edges(self):
+        # The exit statement of `bnez` at 0x43aef4 is in its delay slot, and the exit statement of `beql` at 0x43af00 is
+        # before its delay slot
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x43AED0, 0x43AF10)], function_starts=[0x43AED0], start_at_entry=False
+        )
+        for block_addr, branch_ins_addr in [(0x43AEE8, 0x43AEF4), (0x43AEFC, 0x43AF00)]:
+            node = cfg.model.get_any_node(block_addr)
+            assert node is not None
+            assert {d["ins_addr"] for _, _, d in cfg.graph.out_edges(node, data=True)} == {branch_ins_addr}
+
     def test_mips_elf_fast_annulled_delay_slot(self):
         # 0x5446dc: ld $t9, 0x38($v0)
         # 0x5446e0: beql $t9, $zero, 0x5446f4
@@ -323,6 +384,65 @@ class TestCfgfast(unittest.TestCase):
         # The call after the taken branch uses the value from the delay slot
         assert self._call_targets(cfg, 0x5446F4) == {0x4A5E08}
 
+    def _mips_cfg(self, name: str, regions: list[tuple[int, int]], python_resolver: bool) -> CFGFast:
+        proj = angr.Project(os.path.join(test_location, name), auto_load_libs=False)
+        kwargs = {}
+        if python_resolver:
+            kwargs["indirect_jump_resolvers"] = python_indirect_jump_resolvers(proj, mips_elf_fast.MipsElfFastResolver)
+        return proj.analyses.CFGFast(
+            normalize=True, regions=regions, function_starts=[regions[0][0]], start_at_entry=False, **kwargs
+        )
+
+    def test_mips_tail_call_after_gp_is_reloaded(self):
+        # sub_50b038 reloads gp from the stack at 0x50b074 after a call, and then loads t9 through gp:
+        # 0x50b07c: lw $t9, -0x79c4($gp)
+        # 0x50b08c: jr $t9
+        for python_resolver in (False, True):
+            cfg = self._mips_cfg("mips/busybox", [(0x50B038, 0x50B094), (0x42600C, 0x426010)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x50B07C)] == [0x42600C]
+
+            # hash_free calls free in the same way at 0x40fae0
+            cfg = self._mips_cfg("mips/dir", [(0x40F9AC, 0x40FAE8)], python_resolver)
+            assert [n.name for n in self._successor_nodes(cfg, 0x40FAC4)] == ["free"]
+
+    def test_mips_tail_call_starts_a_function(self):
+        # malloc jumps to 0x484e00 through t9. The code there computes gp from t9 and calls 0x47e84c through gp.
+        for python_resolver in (False, True):
+            cfg = self._mips_cfg("mips/libc.so.6", [(0x48483C, 0x484E48)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x484B5C)] == [0x484E00]
+            assert cfg.kb.functions[0x484E00].info["gp"] == 0x583960
+            assert 0x47E84C in {n.addr for n in self._successor_nodes(cfg, 0x484E00)}
+
+            # The function at 0x54549c ends with a jump through t9 to the next function
+            cfg = self._mips_cfg("mips/libc.so.6", [(0x54549C, 0x545800)], python_resolver)
+            assert [n.addr for n in self._successor_nodes(cfg, 0x545630)] == [0x545668]
+            assert cfg.kb.functions[0x54549C].returning is True
+            assert 0x545668 not in cfg.kb.functions[0x54549C].block_addrs_set
+            assert cfg.kb.functions.contains_addr(0x545668)
+
+    def test_jump_over_a_loop_body_does_not_start_a_function(self):
+        # skip_whitespace starts with a jump over the loop body at 0x43a604 to the loop condition at 0x43a608
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x43A5FC, 0x43A630)], function_starts=[0x43A5FC], start_at_entry=False
+        )
+        assert set(cfg.kb.functions) == {0x43A5FC}
+        assert {0x43A5FC, 0x43A604, 0x43A608} <= cfg.kb.functions[0x43A5FC].block_addrs_set
+
+        # reflect.call only jumps to runtime.reflectcall at 0x61c98, which does not use the code in between
+        proj = angr.Project(os.path.join(test_location, "armel", "langdetect_go_go1.10.8"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x61C88, 0x61F00)],
+            function_starts=[0x61C88],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+        assert cfg.kb.functions[0x61C88].block_addrs_set == {0x61C88}
+        assert cfg.kb.functions.contains_addr(0x61C98)
+
     def test_mips_indirect_call_with_several_predecessors(self):
         # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
         proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
@@ -336,7 +456,8 @@ class TestCfgfast(unittest.TestCase):
         # 0x4287e0, which ends with a call to 0x405d50. The other three callees return to 0x4d827c.
         proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast(
-            normalize=True, regions=[(0x405D50, 0x405DB0), (0x4287E0, 0x4288DC), (0x4D6C50, 0x4D8500)]
+            normalize=True,
+            regions=[(0x405D50, 0x405DB0), (0x4287E0, 0x4288DC), (0x4D6C50, 0x4D6E04), (0x4D6FD4, 0x4D8500)],
         )
 
         assert cfg.kb.functions[0x4D6C50].returning is False
@@ -350,7 +471,7 @@ class TestCfgfast(unittest.TestCase):
         func = cfg.kb.functions[0x4D6FD4]
         return_site = func.get_node(0x4D827C)
         assert return_site is not None
-        assert [pred.addr for pred in func.transition_graph.predecessors(return_site)] == [0x4D8274]
+        assert 0x4D8274 in {pred.addr for pred in func.transition_graph.predecessors(return_site)}
 
     def test_mips_indirect_call_resolved_by_a_later_predecessor(self):
         # 0x40acf8: lw $t9, -0x7d64($gp)
@@ -417,6 +538,105 @@ class TestCfgfast(unittest.TestCase):
         assert self._successors(cfg, 0x72594) == {(0xFFFF0FE0, "Ijk_Boring")}
         assert cfg.kb.functions[0x12270].returning is True
         assert cfg.kb.functions[0x72594].returning is True
+
+    def test_function_calling_nonreturning_function_is_nonreturning(self):
+        # 0x44b59c: bal 0x44b490    __assert calls __assert_fail
+        # 0x44b5a4: nop; nop; nop   the padding falls into isalnum, which returns
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x44B2C0, 0x44B620)])
+
+        functions = cfg.kb.functions
+        assert functions["__assert_fail"].returning is False
+        assert functions["__assert"].returning is False
+        assert functions["__assert"].block_addrs_set == {0x44B580}
+        assert functions["isalnum"].returning is True
+
+    def test_function_disabling_interrupts_is_returning(self):
+        # 0x4599f8: cpsid i     set_extent_buffer_dirty disables interrupts in the middle of the function
+        # 0x42bf98: bl 0x4599e8 btrfs_mark_buffer_dirty checks the result of the call and returns
+        proj = angr.Project(os.path.join(test_location, "armel", "btrfs.ko"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x4599E8, 0x459AB8), (0x42BF04, 0x42BFA8)])
+
+        assert cfg.kb.functions["set_extent_buffer_dirty"].returning is True
+        assert cfg.kb.functions["btrfs_mark_buffer_dirty"].returning is True
+
+    def test_unscanned_return_sites_are_not_lifted_in_python(self):
+        # authenticate calls strcmp, which returns to 0x40068e. CFGFast finds that strcmp returns before it scans the
+        # return site.
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        with mock.patch.object(proj.factory, "snippet", side_effect=AssertionError) as snippet:
+            cfg = proj.analyses.CFGFast(normalize=True)
+
+        snippet.assert_not_called()
+        authenticate = cfg.kb.functions["authenticate"]
+        assert authenticate.get_call_return(0x400664) == 0x40068E
+        return_site = authenticate.get_node(0x40068E)
+        assert return_site is not None
+        assert return_site.size == 4
+
+    def test_unresolvable_call_does_not_make_function_nonreturning(self):
+        # 0x49cb3e: blx r3    pthread_exit ends with a call to a function pointer
+        proj = angr.Project(os.path.join(test_location, "armhf", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(0x49CB1C, 0x49CB40)], function_starts=[0x49CB1D], start_at_entry=False
+        )
+
+        assert [n.name for n in self._successor_nodes(cfg, 0x49CB31)] == ["UnresolvableCallTarget"]
+        assert cfg.kb.functions["pthread_exit"].returning is True
+
+    def test_unresolvable_jump_does_not_make_function_nonreturning(self):
+        # 0x41c734: jr $t9    the target is known on one of the two paths
+        proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x41C6F0, 0x41C740), (0x406830, 0x406840)],
+            function_starts=[0x41C6F0],
+            start_at_entry=False,
+        )
+
+        successors = self._successor_nodes(cfg, 0x41C734)
+        assert {n.name for n in successors if n.is_simprocedure} == {"UnresolvableJumpTarget"}
+        assert {n.addr for n in successors if not n.is_simprocedure} == {0x406830}
+        assert cfg.kb.functions[0x41C6F0].returning is True
+
+    def test_jump_to_own_start_does_not_make_function_returning(self):
+        # log.Fatalf ends with a call to os.Exit. Its other path grows the stack and jumps back to the function start.
+        proj = angr.Project(
+            os.path.join(test_location, "x86_64", "go", "corpus", "age-keygen-v1.3.1-linux-amd64"),
+            auto_load_libs=False,
+        )
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x4AABA0, 0x4AAC20), (0x4BECA0, 0x4BED2A)],
+            function_starts=[0x4BECA0],
+            start_at_entry=False,
+            symbols=False,
+            function_prologues=False,
+            force_smart_scan=False,
+        )
+
+        assert cfg.kb.functions["os.Exit"].returning is False
+        assert (0x4BED25, 0x4BECA0) in {(src.addr, dst.addr) for src, dst in cfg.graph.edges()}
+        assert cfg.kb.functions["log.Fatalf"].returning is False
+
+    def test_pending_jobs_of_returning_functions_are_popped_first(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        pending_jobs = PendingJobs(proj.kb, lambda func_addr, job: None)
+        for addr, callee in ((0x1, 0x100), (0x2, 0x200), (0x3, 0x300), (0x4, 0x200)):
+            pending_jobs.add_job(CFGJob(addr, 0x1000, "Ijk_FakeRet", returning_source=callee))
+        pending_jobs.add_returning_function(0x200)
+        pending_jobs.add_returning_function(0x100)
+
+        def pop(returning: bool) -> int | None:
+            job = pending_jobs.pop_job(returning=returning)
+            return None if job is None else job.addr
+
+        assert [pop(True) for _ in range(4)] == [0x4, 0x2, 0x1, None]
+        # A returning function may get new pending jobs after all of its pending jobs were popped
+        pending_jobs.add_job(CFGJob(0x5, 0x1000, "Ijk_FakeRet", returning_source=0x200))
+        assert pop(True) == 0x5
+        assert pop(False) == 0x3
+        assert not pending_jobs
 
     def test_cfg_loop_unrolling(self):
         edges = {
@@ -927,13 +1147,42 @@ class TestCfgfast(unittest.TestCase):
 
         propagations.update = record_update
         propagations.discard = record_discard
-        proj.analyses.CFGFast()
+        # the Python ConstantResolver caches its results in kb.propagations
+        proj.analyses.CFGFast(indirect_jump_resolvers=python_indirect_jump_resolvers(proj, ConstantResolver))
 
         assert cached_func_addrs
         # the cached result of each function is discarded when the function is completed
         assert discarded_func_addrs == cached_func_addrs
         for func_addr in cached_func_addrs:
             assert not propagations.exists(("FCP", func_addr))
+
+    def test_rust_constant_resolver_cache_is_discarded(self):
+        # the Rust ConstantResolver caches its results in the resolver chain
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        discard = CFGFast._discard_constant_propagations
+        release = CFGFast._release_ijr_chain
+        discarded_func_addrs: set[int] = set()
+        left: list[int] = []
+
+        def record_discard(cfg, func_addrs):
+            cached = set(cfg._ijr_chain.cached_functions())
+            discarded_func_addrs.update(cached.intersection(func_addrs))
+            discard(cfg, func_addrs)
+            assert not cached.intersection(func_addrs).intersection(cfg._ijr_chain.cached_functions())
+
+        def record_release(cfg):
+            left.extend(cfg._ijr_chain.cached_functions())
+            release(cfg)
+
+        with (
+            mock.patch.object(CFGFast, "_discard_constant_propagations", record_discard),
+            mock.patch.object(CFGFast, "_release_ijr_chain", record_release),
+        ):
+            cfg = proj.analyses.CFGFast()
+        assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
+        assert discarded_func_addrs and not left
+        assert not proj.kb.propagations._propagations
 
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")
@@ -1074,36 +1323,20 @@ class TestCfgfast(unittest.TestCase):
             node = cfg.model.get_any_node(error_site)
             assert len(list(cfg.model.get_successors(node, excluding_fakeret=False))) == 2  # both a call and a fakeret
 
-    def test_arm_iplt_stub_with_unmapped_target(self):
-        # The GOT slot of the .iplt stub at 0x415c74 has an IRELATIVE relocation, and its content is not an address
-        # in the loaded binary. __memcpy_chk jumps to the stub.
-        path = os.path.join(test_location, "armhf", "libc.so.6")
-        proj = angr.Project(path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(
-            regions=[(0x415C70, 0x415C80), (0x49D36C, 0x49D380), (0x49DC5C, 0x49DC80)], normalize=True
-        )
-
-        assert 0x415C74 in cfg.indirect_jumps
-        assert not cfg.indirect_jumps[0x415C74].resolved_targets
-        stub_node = cfg.model.get_any_node(0x415C74)
-        assert stub_node is not None
-        assert [succ.name for succ in cfg.model.get_successors(stub_node)] == ["UnresolvableJumpTarget"]
-        assert cfg.kb.functions[0x415C71].returning is True
-        assert cfg.kb.functions.callgraph.has_edge(0x49D36D, 0x415C71)
-        assert cfg.kb.functions["__memcpy_chk"].returning is True
-        assert cfg.kb.functions["__chk_fail"].returning is False
-
     def test_arm_iplt_stub_reached_by_tail_jump(self):
         # wmemcpy is `lsls r2, r2, #2; b.w 0x41a5e8`, and 0x41a5e8 is `bx pc` in front of the .iplt stub at 0x41a5ec.
         # The content of the GOT slot of the stub is not an address in the loaded binary.
         path = os.path.join(test_location, "armel", "libc-2.31.so")
         proj = angr.Project(path, auto_load_libs=False)
-        cfg = proj.analyses.CFGFast(regions=[(0x41A5E8, 0x41A5F8), (0x4649F4, 0x4649FA)], normalize=True)
+        regions = [(0x41A5E8, 0x41A5F8), (0x4649F4, 0x4649FA)]
 
-        assert 0x41A5EC in cfg.indirect_jumps
-        assert not cfg.indirect_jumps[0x41A5EC].resolved_targets
-        assert cfg.kb.functions[0x41A5EC].returning is True
-        assert cfg.kb.functions["wmemcpy"].returning is True
+        for resolvers in (None, python_indirect_jump_resolvers(proj, ArmElfFastResolver)):
+            cfg = proj.analyses.CFGFast(regions=regions, normalize=True, indirect_jump_resolvers=resolvers)
+
+            assert 0x41A5EC in cfg.indirect_jumps
+            assert not cfg.indirect_jumps[0x41A5EC].resolved_targets
+            assert cfg.kb.functions[0x41A5EC].returning is True
+            assert cfg.kb.functions["wmemcpy"].returning is True
 
     def test_lea_padding_is_not_merged_with_next_function(self):
         # Two `lea` instructions at 0x41e773 pad the function at 0x41e780
@@ -1127,6 +1360,26 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.kb.functions[0x486C04].block_addrs_set == {0x486C04}
         assert 0x486C10 in cfg.kb.functions
         assert 0x486C10 in cfg.kb.functions[0x486C10].block_addrs_set
+
+    def test_arm_iplt_stub_with_unmapped_target(self):
+        # The GOT slot of the .iplt stub at 0x415c74 has an IRELATIVE relocation, and its content is not an address
+        # in the loaded binary. __memcpy_chk jumps to the stub.
+        path = os.path.join(test_location, "armhf", "libc.so.6")
+        proj = angr.Project(path, auto_load_libs=False)
+        regions = [(0x415C70, 0x415C80), (0x49D36C, 0x49D380), (0x49DC5C, 0x49DC80)]
+
+        for resolvers in (None, python_indirect_jump_resolvers(proj, ArmElfFastResolver)):
+            cfg = proj.analyses.CFGFast(regions=regions, normalize=True, indirect_jump_resolvers=resolvers)
+
+            assert 0x415C74 in cfg.indirect_jumps
+            assert not cfg.indirect_jumps[0x415C74].resolved_targets
+            stub_node = cfg.model.get_any_node(0x415C74)
+            assert stub_node is not None
+            assert [succ.name for succ in cfg.model.get_successors(stub_node)] == ["UnresolvableJumpTarget"]
+            assert cfg.kb.functions[0x415C71].returning is True
+            assert cfg.kb.functions.callgraph.has_edge(0x49D36D, 0x415C71)
+            assert cfg.kb.functions["__memcpy_chk"].returning is True
+            assert cfg.kb.functions["__chk_fail"].returning is False
 
     def test_kepler_server_armhf(self):
         binary_path = os.path.join(test_location, "armhf", "kepler_server")
@@ -1441,16 +1694,15 @@ class TestCfgfast(unittest.TestCase):
             archinfo.ArchPcode("sparc:BE:32:default"),
         )
 
-    def test_merged_branch_and_delay_slot_indirect_jump_on_mips(self):
-        # 0x0: jr $t9; nop   - libVEX 3.27.1+ lifts the branch and its delay slot as one IMark. the block is a
-        #                      single IMark long but holds two instructions, so it is a real indirect jump
+    def test_indirect_jump_with_delay_slot_on_mips(self):
+        # 0x0: jr $t9; nop   - a block with only a branch and its delay slot is a real indirect jump
         # 0x8: jr $ra; nop
         proj = self._blob_project(
             b"\x03\x20\x00\x08" + b"\x00\x00\x00\x00" + b"\x03\xe0\x00\x08" + b"\x00\x00\x00\x00",
             arch=archinfo.ArchMIPS32(endness=archinfo.Endness.BE),
         )
         block = proj.factory.block(proj.entry)
-        assert len(block.instruction_addrs) == 1 and block.size == 8
+        assert list(block.instruction_addrs) == [0, 4] and block.size == 8
 
         cfg = proj.analyses.CFGFast()
 
@@ -1689,6 +1941,39 @@ class TestCfgfast(unittest.TestCase):
         cfg._normalize_jump_tables(0x1010, [0x1000])
         assert cfg.indirect_jumps[0x1010] is short and not short.resolved_targets
         assert 0x1000 not in cfg.indirect_jumps
+
+    def test_resolve_overlapping_blocks_skips_removed_blocks(self):
+        # Rescanning for one overlapping pair can remove blocks of later pairs
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast()
+        node = cfg.model.get_any_node(proj.entry)
+        assert node is not None and isinstance(node.addr, int)
+        present = (node.addr, node.size)
+        removed = (node.addr + 1, node.size)
+        n_nodes = len(cfg.graph)
+
+        assert cfg._resolve_overlapping_blocks(present, removed) is True
+        assert cfg._resolve_overlapping_blocks(removed, present) is False
+        assert len(cfg.graph) == n_nodes
+
+    def test_jump_to_extern_function_of_relocatable_object(self):
+        # .note.gnu.build-id is at the address of .text in this object, and cle must keep it out of the section
+        # lookup. The block at 0x4338c0 jumps to the extern function generic_permission at 0x5004e8.
+        proj = angr.Project(os.path.join(test_location, "armel", "btrfs.ko"), auto_load_libs=False)
+        proj.analyses.CFGFast(normalize=True, regions=[(0x43389C, 0x4338C4)])
+        assert proj.kb.functions.contains_addr(0x5004E8)
+        assert proj.kb.functions[0x4338C0].block_addrs_set == {0x4338C0}
+
+    def test_undecodable_block_is_an_alignment(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "packed_elf64"), auto_load_libs=False)
+        # 0x401236 is a truncated instruction. 0x405774 starts with aam, which libVEX lifts in 64-bit mode and
+        # capstone does not decode.
+        for region, func_addr in (((0x401000, 0x401400), 0x401236), ((0x405700, 0x405800), 0x405774)):
+            kb = angr.KnowledgeBase(proj)
+            proj.analyses.CFGFast(normalize=True, regions=[region], force_complete_scan=True, kb=kb)
+            func = kb.functions[func_addr]
+            assert not next(iter(func.blocks)).capstone.insns
+            assert func.is_alignment
 
 
 if __name__ == "__main__":

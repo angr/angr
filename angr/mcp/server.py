@@ -791,7 +791,7 @@ def get_callgraph(
             cg = cg.subgraph(nodes)
         else:
             # All descendants
-            descendants = nx.descendants(cg, root_addr)
+            descendants = nx.descendants(cg.to_networkx(), root_addr)
             descendants.add(root_addr)
             cg = cg.subgraph(descendants)
 

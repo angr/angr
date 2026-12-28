@@ -2707,7 +2707,11 @@ class AILSimplifier(Analysis):
                                 new_statements.append(NoOp(stmt.idx, ins_addr=stmt.tags.get("ins_addr", -1)))
                                 simplified = True
                                 continue
-                            if isinstance(stmt, Assignment) and isinstance(stmt.dst, VirtualVariable):
+                            if (
+                                isinstance(stmt, Assignment)
+                                and isinstance(stmt.dst, VirtualVariable)
+                                and stmt.dst.varid in dead_vvar_ids
+                            ):
                                 # no one is using the returned virtual variable.
                                 # now the things are a bit tricky here
                                 if isinstance(stmt.src, (Call, FunctionLikeMacro)):

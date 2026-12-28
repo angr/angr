@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections import OrderedDict, defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 import networkx
@@ -1002,6 +1002,23 @@ class GraphUtils:
             return ordered_nodes
         node_set = set(nodes)
         return [n for n in ordered_nodes if n in node_set]
+
+    @staticmethod
+    def quasi_topological_sort_successors(
+        successors: Mapping[int, Sequence[int]], panic_mode_threshold: int = 3000
+    ) -> list[int]:
+        """
+        `quasi_topological_sort_nodes` for a graph that is given as the successors of each node.
+        """
+
+        if len(successors) <= 1:
+            return list(successors)
+        try:
+            ordered_nodes, _ = _rust_graph.quasi_topological_sort_nodes(successors, None, panic_mode_threshold, False)
+        except (TypeError, OverflowError):
+            graph: networkx.DiGraph[int] = networkx.DiGraph(successors)
+            return GraphUtils._quasi_topological_sort_nodes_py(graph, None, None, panic_mode_threshold, None)
+        return ordered_nodes
 
     @staticmethod
     def _quasi_topological_sort_nodes_py[T](

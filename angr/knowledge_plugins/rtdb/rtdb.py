@@ -15,10 +15,9 @@ import weakref
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-import lmdb
-
 from angr.errors import AngrRuntimeDbError
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
+from angr.utils.lmdb import lmdb, lmdb_available
 
 if TYPE_CHECKING:
     from angr.knowledge_base import KnowledgeBase
@@ -136,14 +135,14 @@ class RuntimeDbTransaction:
 
     __slots__ = ("_rtdb", "_tid", "_txn", "_write")
 
-    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction, tid: int, write: bool):
+    def __init__(self, rtdb: RuntimeDb, txn: lmdb.Transaction[bytes], tid: int, write: bool):
         self._rtdb = rtdb
         self._txn = txn
         # The id of the thread that began the transaction
         self._tid = tid
         self._write = write
 
-    def __enter__(self) -> lmdb.Transaction:
+    def __enter__(self) -> lmdb.Transaction[bytes]:
         return self._txn.__enter__()
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -245,6 +244,9 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._write_lock = threading.RLock()
 
     def _init_lmdb(self):
+        if not lmdb_available:
+            raise AngrRuntimeDbError("LMDB is not available on this platform.")
+
         if self._lmdb_env is not None:
             return
 
@@ -590,6 +592,25 @@ class RuntimeDb(KnowledgeBasePlugin):
                 self._txn_gate.notify_all()
         if write:
             self._write_lock.release()
+
+    def release_mapped_pages(self) -> bool:
+        """
+        Map the LMDB file again, so that the pages that were read through the old map no longer count as resident
+        memory of this process. We only map the file again when no transaction of begin_txn() is open, because an
+        open transaction reads through the old map.
+
+        This method does nothing on Windows, because mapping the file again is slow there.
+
+        :return: True if the LMDB file was mapped again. False otherwise.
+        """
+        if sys.platform == "win32":
+            return False
+        with self._txn_gate:
+            if self._lmdb_env is None or self._open_txns_by_thread or self._resizing:
+                return False
+            self._lmdb_env.set_mapsize(self._lmdb_mapsize)
+            self.reopen_lmdb_databases()
+        return True
 
     def drop_db(self, db_name: str) -> None:
         db = self._dbs[db_name]

@@ -40,13 +40,13 @@ fn test_leading_zeros() -> Result<(), BitVecError> {
     let mut words = SmallVec::new();
     words.push(0b1); // Single 1 in second word
     words.push(0);
-    let bv = BitVec::new(words, 72)?;
+    let bv = BitVec::new(words, 72);
     assert_eq!(bv.leading_zeros(), 71); // 64 zeros from first word + 7 zeros from second word before the 1
 
     let mut words = SmallVec::new();
     words.push(0);
     words.push(0b10000000); // 1 at MSB of second word
-    let bv = BitVec::new(words, 72)?;
+    let bv = BitVec::new(words, 72);
     assert_eq!(bv.leading_zeros(), 0); // 0 zeros before the 1
 
     Ok(())
@@ -329,11 +329,11 @@ fn test_is_zero() -> Result<(), BitVecError> {
     let mut words = SmallVec::new();
     words.push(0);
     words.push(0);
-    let bv = BitVec::new(words.clone(), 72)?;
+    let bv = BitVec::new(words.clone(), 72);
     assert!(bv.is_zero());
 
     words[1] = 1; // Set a bit in the second word
-    let bv = BitVec::new(words, 72)?;
+    let bv = BitVec::new(words, 72);
     assert!(!bv.is_zero());
 
     Ok(())
@@ -379,11 +379,11 @@ fn test_is_all_ones() -> Result<(), BitVecError> {
     let mut words = SmallVec::new();
     words.push(0xFFFFFFFFFFFFFFFF);
     words.push(0xFF); // All 72 bits set to 1
-    let bv = BitVec::new(words.clone(), 72)?;
+    let bv = BitVec::new(words.clone(), 72);
     assert!(bv.is_all_ones());
 
     words[1] = 0xFE; // Clear one bit in the second word
-    let bv = BitVec::new(words, 72)?;
+    let bv = BitVec::new(words, 72);
     assert!(!bv.is_all_ones());
 
     Ok(())
@@ -429,7 +429,7 @@ fn test_reverse_bytes() -> Result<(), BitVecError> {
     let mut words = SmallVec::new();
     words.push(0x0123456789ABCDEFu64); // First 8 bytes
     words.push(0xAB); // Last byte
-    let bv = BitVec::new(words, 72)?;
+    let bv = BitVec::new(words, 72);
     let reversed = bv.reverse_bytes()?;
 
     // After reversal:

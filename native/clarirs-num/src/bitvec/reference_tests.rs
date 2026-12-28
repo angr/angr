@@ -73,7 +73,7 @@ fn regression_shl_multiword_ge_64() {
     // 128-bit `1 << 70`. The old word-shift overflowed (panic in debug, silently
     // `1 << 6 == 64` in release).
     let v = bv_u(&BigUint::one(), 128);
-    let got = (v << 70).unwrap();
+    let got = v << 70;
     assert_eq!(got.to_biguint(), BigUint::one() << 70u32);
 }
 
@@ -82,7 +82,7 @@ fn regression_lshr_multiword_word_order() {
     // 128-bit `((0xA << 64) | 0xF) >> 4`. The old shr collected words in reversed
     // order, yielding `0xA << 124` instead of `0xA << 60`.
     let value = (BigUint::from(0xAu8) << 64u32) | BigUint::from(0xFu8);
-    let got = (bv_u(&value, 128) >> 4).unwrap();
+    let got = bv_u(&value, 128) >> 4;
     assert_eq!(got.to_biguint(), BigUint::from(0xAu8) << 60u32);
 }
 
@@ -90,10 +90,10 @@ fn regression_lshr_multiword_word_order() {
 fn regression_shift_by_ge_width_is_zero() {
     for &width in WIDTHS {
         let v = BitVec::ones(width);
-        assert!((v.clone() << width).unwrap().is_zero());
-        assert!((v.clone() >> width).unwrap().is_zero());
-        assert!((v.clone() << (width + 5)).unwrap().is_zero());
-        assert!((v >> (width + 5)).unwrap().is_zero());
+        assert!((v.clone() << width).is_zero());
+        assert!((v.clone() >> width).is_zero());
+        assert!((v.clone() << (width + 5)).is_zero());
+        assert!((v >> (width + 5)).is_zero());
     }
 }
 
@@ -101,8 +101,8 @@ fn regression_shift_by_ge_width_is_zero() {
 fn regression_shift_by_zero_is_identity() {
     for &width in WIDTHS {
         let v = BitVec::from((modulus(width) - 1u8 - 1u8, width));
-        assert_eq!((v.clone() << 0).unwrap(), v);
-        assert_eq!((v.clone() >> 0).unwrap(), v);
+        assert_eq!(v.clone() << 0, v);
+        assert_eq!(v.clone() >> 0, v);
     }
 }
 
@@ -129,7 +129,7 @@ fn regression_new_trims_excess_words() {
     let mut words = smallvec::SmallVec::<[u64; 1]>::new();
     words.push(0);
     words.push(0xDEAD);
-    let bv = BitVec::new(words, 64).unwrap();
+    let bv = BitVec::new(words, 64);
     assert!(bv.is_zero());
     assert_eq!(bv.to_biguint(), BigUint::zero());
 }
@@ -137,8 +137,8 @@ fn regression_new_trims_excess_words() {
 #[test]
 fn regression_rotate_zero_length_does_not_panic() {
     let v = BitVec::zeros(0);
-    assert_eq!(v.rotate_left(0).unwrap().len(), 0);
-    assert_eq!(v.rotate_right(3).unwrap().len(), 0);
+    assert_eq!(v.rotate_left(0).len(), 0);
+    assert_eq!(v.rotate_right(3).len(), 0);
 }
 
 // ----------------------------------------------------------------------------
@@ -191,7 +191,7 @@ fn reference_sweep_unsigned() {
                 "mul w={width} a={a} b={b}"
             );
             assert_eq!(
-                (-bv_a.clone()).unwrap(),
+                -bv_a.clone(),
                 BitVec::from((-BigInt::from(a.clone()), width)),
                 "neg w={width} a={a}"
             );
@@ -213,7 +213,7 @@ fn reference_sweep_unsigned() {
                 "xor w={width} a={a} b={b}"
             );
             assert_eq!(
-                (!bv_a.clone()).unwrap(),
+                !bv_a.clone(),
                 bv_u(&((modulus(width) - 1u8) ^ &a), width),
                 "not w={width} a={a}"
             );
@@ -271,13 +271,13 @@ fn reference_sweep_unsigned() {
                     mask(&a << s, width)
                 };
                 assert_eq!(
-                    (bv_a.clone() << s).unwrap(),
+                    bv_a.clone() << s,
                     bv_u(&expect_shl, width),
                     "shl w={width} a={a} s={s}"
                 );
                 let expect_shr = if s >= width { BigUint::zero() } else { &a >> s };
                 assert_eq!(
-                    (bv_a.clone() >> s).unwrap(),
+                    bv_a.clone() >> s,
                     bv_u(&expect_shr, width),
                     "lshr w={width} a={a} s={s}"
                 );
@@ -293,7 +293,7 @@ fn reference_sweep_unsigned() {
                     mask((&a << rm) | (&a >> (width - rm)), width)
                 };
                 assert_eq!(
-                    bv_a.rotate_left(r).unwrap(),
+                    bv_a.rotate_left(r),
                     bv_u(&rl, width),
                     "rotl w={width} a={a} r={r}"
                 );
@@ -303,7 +303,7 @@ fn reference_sweep_unsigned() {
                     mask((&a >> rm) | (&a << (width - rm)), width)
                 };
                 assert_eq!(
-                    bv_a.rotate_right(r).unwrap(),
+                    bv_a.rotate_right(r),
                     bv_u(&rr, width),
                     "rotr w={width} a={a} r={r}"
                 );

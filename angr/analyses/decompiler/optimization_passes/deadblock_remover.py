@@ -9,6 +9,7 @@ from angr import claripy
 from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, Jump
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
+from angr.analyses.decompiler.utils import switch_jump_tables
 from angr.utils.graph import to_acyclic_graph
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
@@ -93,7 +94,9 @@ class DeadblockRemover(OptimizationPass):
     def _is_jumptable_dispatch(self, node) -> bool:
         if self._jumptable_addrs is None:
             cfg = self.kb.cfgs.get_most_accurate()
-            self._jumptable_addrs = frozenset(cfg.jump_tables) if cfg is not None else frozenset()
+            self._jumptable_addrs = (
+                frozenset(switch_jump_tables(cfg.jump_tables, self._graph)) if cfg is not None else frozenset()
+            )
         return node.addr in self._jumptable_addrs
 
     def _analyze(self, cache: dict | None = None):

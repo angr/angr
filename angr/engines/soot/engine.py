@@ -222,6 +222,7 @@ class SootMixin(SuccessorsEngine, ProcedureMixin):
         # Lazy-initialize it
         proc = procedure_cls(project=self.project)
         self.project._sim_procedures[addr] = proc
+        self.project._hook_version += 1
 
         return proc
 

@@ -41,8 +41,7 @@ class StringOutliner(OptimizationPass):
                         .with_arch(self.project.arch)
                         .normalize(),
                     )
-                    call.bits = 3 * self.project.arch.bits
-                    new_stmt = stmt.copy_with(src=call)
+                    new_stmt = stmt.copy_with(src=call.copy_with(bits=3 * self.project.arch.bits))
                     block.statements[stmt_idx] = new_stmt
                     return new_stmt
             return stmt

@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+import networkx
+
 from angr import claripy
 from angr.analyses.propagator.vex_vars import VEXReg
 from angr.code_location import CodeLocation
@@ -11,8 +13,10 @@ from .propagator_utils import PropagatorLoadCallback
 
 if TYPE_CHECKING:
     from angr import SimState
+    from angr.analyses.cfg.cfg_base import CFGBase
     from angr.knowledge_plugins import Function
     from angr.project import Project
+    from angr.rustylib.ijr import CvmMapping, FcpService
 
 
 l = logging.getLogger(name=__name__)
@@ -25,11 +29,13 @@ l = logging.getLogger(name=__name__)
 # block.
 # Remember to rebuild `table_base_far_from_jump` in the binaries repository if you change this number, because its
 # code under test must be within `MAX_LEVELS_FROM_START` levels of the function start.
+# Remember to update `MAX_LEVELS_FROM_START` in `native/angr/src/ijr/cvm.rs` as well.
 MAX_LEVELS_FROM_START = 20
 # The maximum number of predecessor levels before the indirect jump block within which a block is selected for
 # constant propagation.
 # Remember to run `test_decompiling_reused_entries_between_switch_cases` if you raise this number, because an
 # indirect jump is resolved when some of its predecessors are not in the function graph yet.
+# Remember to update `MAX_LEVELS_BEFORE_JUMP` in `native/angr/src/ijr/cvm.rs` as well.
 MAX_LEVELS_BEFORE_JUMP = 5
 
 
@@ -39,6 +45,9 @@ class ConstantValueManager:
     """
 
     __slots__ = (
+        "_cfg",
+        "_fcp",
+        "_rust_mapping",
         "func",
         "indirect_jump_addr",
         "kb",
@@ -46,18 +55,60 @@ class ConstantValueManager:
         "project",
     )
 
-    def __init__(self, project: Project, kb, func: Function, ij_addr: int):
+    def __init__(
+        self,
+        project: Project,
+        kb,
+        func: Function | None,
+        ij_addr: int,
+        fcp: FcpService | None = None,
+        cfg: CFGBase | None = None,
+    ):
         self.project = project
         self.kb = kb
         self.func = func
         self.indirect_jump_addr = ij_addr
+        # the Rust FCP of a CFGFast run (CFGBase._ijr_fcp) and that CFG
+        self._fcp = fcp
+        self._cfg = cfg
+        self._rust_mapping: CvmMapping | None = None
 
         self.mapping: dict[Any, dict[Any, claripy.ast.Base]] | None = None
+
+    def release(self) -> None:
+        """
+        Drop the function and the mapping. A breakpoint that outlives the resolver (e.g., on a state the engine still
+        holds) then keeps neither alive.
+        """
+        self.func = None
+        self.mapping = {}
+        self._rust_mapping = None
+        self._fcp = None
+        self._cfg = None
 
     def reg_read_callback(self, state: SimState):
         if self.mapping is None:
             self._build_mapping()
             assert self.mapping is not None
+
+        rust = self._rust_mapping
+        if rust is not None:
+            reg_read_offset = state.inspect.attrs.reg_read_offset
+            if isinstance(reg_read_offset, claripy.ast.BV) and reg_read_offset.op == "BVV":
+                reg_read_offset = reg_read_offset.args[0]
+            scratch = state.scratch
+            length = state.inspect.attrs.reg_read_length
+            if (
+                type(reg_read_offset) is int
+                and type(scratch.bbl_addr) is int
+                and type(scratch.stmt_idx) is int
+                and type(scratch.ins_addr) is int
+                and type(length) is int
+            ):
+                v = rust.reg(scratch.bbl_addr, scratch.stmt_idx, scratch.ins_addr, reg_read_offset, length)
+                if v is not None:
+                    state.inspect.attrs.reg_read_expr = claripy.BVV(v, length * state.arch.byte_width)
+            return
 
         codeloc = CodeLocation(state.scratch.bbl_addr, state.scratch.stmt_idx, ins_addr=state.scratch.ins_addr)
         if codeloc in self.mapping:
@@ -75,28 +126,40 @@ class ConstantValueManager:
         # constant propagation
         l.debug("JumpTable: Propagating for %r at %#x.", self.func, self.indirect_jump_addr)
 
-        # determine blocks to run FCP on
-
-        # - include at most `MAX_LEVELS_FROM_START` levels of superblock successors from the entrypoint
+        # determine blocks to run FCP on; nodes are the function's FunctionGraph IDs
         self.mapping = {}
-        startpoint = self.func.startpoint
-        ij_block = self.func.get_node(self.indirect_jump_addr)
-        if startpoint is None or ij_block is None:
+        assert self.func is not None
+        if self._fcp is not None and self._cfg is not None:
+            rust = self._fcp.cvm_mapping(self._cfg, self.func.addr, self.indirect_jump_addr)
+            if not isinstance(rust, str):
+                self._rust_mapping = rust
+                return
+        self._build_python_mapping()
+
+    def _build_python_mapping(self):
+        assert self.func is not None
+        func = self.func
+        graph = func._graph
+        start = graph.startpoint
+        ij_block = graph.block_node_at(self.indirect_jump_addr)
+        if start is None or ij_block is None:
             return
 
-        blocks = set()
-        succ_and_levels = [(startpoint, 0)]
+        blocks: set[int] = set()
+        succ_and_levels = [(start, 0)]
         while succ_and_levels:
             new_succs = []
             for node, level in succ_and_levels:
                 if node in blocks:
                     continue
                 blocks.add(node)
-                if node.addr == self.indirect_jump_addr:
+                if graph.node_addr(node) == self.indirect_jump_addr:
                     # stop at the indirect jump block
                     continue
-                for succ, kind in self.func.local_successors(node):
-                    new_level = level if kind == "fake_return" else level + 1
+                if not graph.in_local_view(node):
+                    raise networkx.NetworkXError(f"The node {func._node_obj(node)} is not in the digraph.")
+                for succ, data in graph.local_out_edges_with_data(node):
+                    new_level = level if data.get("type") == "fake_return" else level + 1
                     if new_level <= MAX_LEVELS_FROM_START:
                         new_succs.append((succ, new_level))
             succ_and_levels = new_succs
@@ -109,14 +172,16 @@ class ConstantValueManager:
                 if node in blocks:
                     continue
                 blocks.add(node)
-                new_preds.extend(self.func.local_predecessors(node))
+                if not graph.in_local_view(node):
+                    raise networkx.NetworkXError(f"The node {func._node_obj(node)} is not in the digraph.")
+                new_preds += graph.local_view_predecessors(node)
             preds = new_preds
             if not preds:
                 break
 
         prop = self.project.analyses.FastConstantPropagation(
-            self.func,
-            blocks=blocks,
+            func,
+            block_addrs={graph.node_addr(node) for node in blocks},
             vex_cross_insn_opt=True,
             load_callback=PropagatorLoadCallback(self.project).propagator_load_callback,
         )

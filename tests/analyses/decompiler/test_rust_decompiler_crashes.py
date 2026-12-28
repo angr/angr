@@ -19,7 +19,7 @@ RUST_BINARIES_BASE = os.path.join(bin_location, "tests", "x86_64", "rust")
 def _decompile_rust(binary: str, func_addr: int, depth: int, rustc_version: str = "1.92.0"):
     proj = angr.Project(os.path.join(RUST_BINARIES_BASE, binary), auto_load_libs=False)
     recover_call_tree_cfg(proj, [func_addr], depth=depth)
-    callees = networkx.descendants(proj.kb.functions.callgraph, func_addr)
+    callees = networkx.descendants(proj.kb.functions.callgraph.to_networkx(), func_addr)
     proj.analyses.CompleteCallingConventions(prioritize_func_addrs={func_addr} | callees, skip_other_funcs=True)
     proj.rustc_version = rustc_version
     proj.analyses.RustSymbolRecovery()
@@ -42,6 +42,18 @@ class TestRustDecompilerCrashes(unittest.TestCase):
         # for one predecessor; RustCallingConvention used to fail with "expected an Expression"
         with self.assertNoLogs("angr.rust.analyses.rust_calling_convention.rust_calling_convention", level="ERROR"):
             _decompile_rust("hexyl", 0x464240, depth=1)
+
+    def test_cleanup_call_alone_in_entry_block(self):
+        # the entry block of this landing pad is a lone core::ptr::drop_in_place call; CleanupCodeRemover used to
+        # remove the block, and the decompiler then failed looking the entry block up by its address
+        text = _decompile_rust(os.path.join(os.pardir, "rust_hello_world"), 0x409914, depth=0)
+        assert "drop_in_place" not in text
+        assert "_Unwind_Resume(" in text
+
+    def test_security_check_alone_in_entry_block(self):
+        # the whole function is one panic_bounds_check call, which SecurityCheckRemover used to remove with the block
+        text = _decompile_rust(os.path.join(os.pardir, "rust_hello_world"), 0x408209, depth=0)
+        assert "core::panicking::panic_bounds_check(" in text
 
 
 if __name__ == "__main__":

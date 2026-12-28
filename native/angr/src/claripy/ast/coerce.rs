@@ -136,7 +136,7 @@ impl CoerceBV {
 fn bytes_to_bv(bytes: &[u8]) -> Result<CoerceBV, ClaripyError> {
     let length = bytes.len() as u32 * 8;
     let words = BigUint::from_bytes_be(bytes).iter_u64_digits().collect();
-    let bv = BitVec::new(words, length).expect("BitVec::new is infallible");
+    let bv = BitVec::new(words, length);
     Ok(CoerceBV::BV(GLOBAL_CONTEXT.bvv(bv)?))
 }
 

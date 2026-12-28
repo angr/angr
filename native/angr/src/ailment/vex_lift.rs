@@ -146,7 +146,7 @@ impl LiftTarget {
     }
 }
 
-fn vex_arch_int(name: &str) -> Option<u32> {
+pub(crate) fn vex_arch_int(name: &str) -> Option<u32> {
     Some(match name {
         "VexArchX86" => 0x401,
         "VexArchAMD64" => 0x402,
