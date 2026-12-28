@@ -34,11 +34,11 @@ from angr.analyses.decompiler.utils import (
     extract_jump_targets,
     has_nonlabel_nonphi_statements,
     insert_node,
+    is_pure,
     remove_last_statement,
 )
 from angr.errors import AngrDecompilationError
 from angr.knowledge_plugins.cfg import IndirectJump
-from angr.utils.ssa import AILBlacklistExprTypeWalker
 
 if TYPE_CHECKING:
     from angr.analyses.decompiler.region_overlay import RegionOverlay
@@ -348,20 +348,10 @@ class StructurerBase(Analysis):
                 block.statements[-1] = ailment.Stmt.SideEffectStatement(stmt.idx, expr, **{**stmt.tags, **expr.tags})
                 return
 
-            effects = AILBlacklistExprTypeWalker(
-                (
-                    ailment.Expr.Call,
-                    ailment.Expr.DirtyExpression,
-                    ailment.Expr.MultiStatementExpression,
-                    ailment.Expr.Load,
-                    ailment.Expr.Let,
-                )
-            )
-            effects.walk_expression(stmt.condition)
-            if effects.has_blacklisted_exprs:
-                block.statements[-1] = ailment.Stmt.SideEffectStatement(stmt.idx, stmt.condition, **stmt.tags)
-            else:
+            if is_pure(stmt.condition, allow_loads=False):
                 block.statements.pop()
+            else:
+                block.statements[-1] = ailment.Stmt.SideEffectStatement(stmt.idx, stmt.condition, **stmt.tags)
             return
 
         condition = stmt.condition

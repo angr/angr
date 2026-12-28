@@ -136,11 +136,6 @@ class ConstantCollector(SequenceWalker):
     def _handle_Block(self, block: ailment.Block, **kwargs):
         self._block_viewer.walk(block)
 
-    def _handle_CascadingCondition(self, node, **kwargs):
-        for condition, _ in node.condition_and_nodes:
-            self._block_viewer.walk_expression(condition)
-        return super()._handle_CascadingCondition(node, **kwargs)
-
     def _handle_ConditionalBreak(self, node, **kwargs):
         self._block_viewer.walk_expression(node.condition)
         return super()._handle_ConditionalBreak(node, **kwargs)

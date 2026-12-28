@@ -11,8 +11,9 @@ import unittest
 import angr
 from angr.ailment import AILBlockRewriter, BinaryOp, BinaryOpKind, Block, Const, Expr, Manager, Stmt
 from angr.analyses.decompiler import Decompiler
-from angr.analyses.decompiler.structurer_nodes import MultiNode, SequenceNode
+from angr.analyses.decompiler.structurer_nodes import CascadingConditionNode, MultiNode, SequenceNode
 from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
+from angr.analyses.decompiler.utils import collect_vvars
 from tests.common import bin_location, complete_calling_conventions_for
 
 test_location = os.path.join(bin_location, "tests")
@@ -60,6 +61,26 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         self.assertNotIn("Goto None", dec.codegen.text)
         self.assertIn("& 0x7fff) < 3", dec.codegen.text)
         self.assertNotRegex(dec.codegen.text, r"_INSERT\(.*& 0x7fff")
+
+    def test_cascade_predicates_are_counted_once(self):
+        var = Expr.VirtualVariable(0, 1, 64, Expr.VirtualVariableCategory.REGISTER, oident=16)
+        first = BinaryOp(1, BinaryOpKind.CmpEQ, [var, Const(2, 0, 64)], bits=1)
+        second = Expr.Register(3, 0, 1)
+        cascade = CascadingConditionNode(0x1000, [(first, Block(0x2000, 4)), (second, Block(0x3000, 4))])
+
+        self.assertEqual(collect_vvars(cascade).occurrences, {1: 1})
+
+    def test_fallthrough_preserves_potentially_trapping_division(self):
+        quotient = BinaryOp(0, BinaryOpKind.Div, [Const(1, 1, 64), Expr.Register(2, 0, 64)], bits=64)
+        cond = BinaryOp(3, BinaryOpKind.CmpEQ, [quotient, Const(4, 0, 64)], bits=1)
+        jump = Stmt.ConditionalJump(5, cond, Const(6, 0x2000, 64), None)
+        block = Block(0x1000, 4, statements=[jump])
+        seq = SequenceNode(block.addr, [block, Block(0x2000, 4)])
+
+        StructurerBase.remove_redundant_jumps(seq, Manager())
+        (effect,) = block.statements
+        assert isinstance(effect, Stmt.SideEffectStatement)
+        assert effect.expr == cond
 
     def test_fallthrough_keeps_the_call_in_the_condition(self):
         manager = Manager()

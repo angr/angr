@@ -1236,11 +1236,6 @@ class _NodeVVarWalker(SequenceWalker):
         else:
             super()._handle(node, **kwargs)
 
-    def _handle_CascadingCondition(self, node: CascadingConditionNode, **kwargs):
-        for cond, _ in node.condition_and_nodes:
-            self._handle(cond)
-        return super()._handle_CascadingCondition(node, **kwargs)
-
     def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
         self._handle(node.condition)
 
@@ -1272,6 +1267,8 @@ class ImpurityFinder(AILBlockViewer):
     Find loads, calls and other operations that cannot be evaluated early or twice.
     """
 
+    _extra_expr_handler_types = (ailment.Expr.Let,)
+
     def __init__(self, allow_loads: bool):
         super().__init__()
         self.allow_loads = allow_loads
@@ -1295,6 +1292,9 @@ class ImpurityFinder(AILBlockViewer):
         self.impure = True
 
     def _handle_MultiStatementExpression(self, expr_idx, expr, stmt_idx, stmt, block):
+        self.impure = True
+
+    def _handle_Let(self, expr_idx, expr, stmt_idx, stmt, block):
         self.impure = True
 
     def _handle_BinaryOp(self, expr_idx, expr: ailment.Expr.BinaryOp, stmt_idx, stmt, block):
