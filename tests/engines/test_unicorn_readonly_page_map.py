@@ -5,8 +5,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import angr
 import unicorn
+
+import angr
 from angr import sim_options as o
 from angr.state_plugins import unicorn_engine
 

@@ -8,9 +8,10 @@ import logging
 import threading
 import time
 
-import angr
 import archinfo
 import pyvex
+
+import angr
 from angr import claripy, unicornlib
 from angr import sim_options as options
 from angr.engines.vex.claripy import ccall
