@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from angr.misc import PicklableLock
+from angr.misc.picklable_lock import PicklableRLock
 from angr.storage.memory_mixins.memory_mixin import MemoryMixin
 
 
@@ -15,7 +15,7 @@ class RefcountMixin(MemoryMixin):
 
     def _init(self):
         self.refcount = 1
-        self.lock = PicklableLock()
+        self.lock = PicklableRLock()
 
     def copy(self, memo):
         o = super().copy(memo)
@@ -32,9 +32,7 @@ class RefcountMixin(MemoryMixin):
             if self.refcount == 1:
                 return self
             self.refcount -= 1
-        return self.copy(
-            {}
-        )  # TODO: evaluate if it's worth making the lock a reentrant lock (RLock) so this can go in the else arm
+            return self.copy({})
 
     def acquire_shared(self) -> None:
         """
