@@ -357,7 +357,7 @@ class ExpressionNarrower(AILBlockRewriter):
             self.replacement_core_vvars[new_dst.varid].append(new_dst)
 
             if isinstance(new_src, Phi):
-                new_src.bits = self.new_vvar_sizes[dst_in.varid] * self.project.arch.byte_width
+                new_src = new_src.copy_with(bits=self.new_vvar_sizes[dst_in.varid] * self.project.arch.byte_width)
             else:
                 new_src = Convert(
                     self.manager.next_atom(),

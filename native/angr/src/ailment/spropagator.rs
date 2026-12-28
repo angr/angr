@@ -16,9 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
-use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, ExprHeader, ExprInner, Expression, OIdent,
-};
+use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner, Expression, OIdent};
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -416,18 +414,18 @@ fn const_equals(value: &ConstValue, addr: i64) -> bool {
 struct BlockInfo<'py> {
     du: Arc<BlockDefUse>,
     list: Bound<'py, PyList>,
-    stmts: OnceCell<Vec<PyRef<'py, Statement>>>,
+    stmts: OnceCell<Vec<Bound<'py, Statement>>>,
     /// Indices of the store statements.
     stores: OnceCell<Vec<usize>>,
 }
 
 impl<'py> BlockInfo<'py> {
-    fn stmts(&self) -> ResultAndReason<&[PyRef<'py, Statement>]> {
+    fn stmts(&self) -> ResultAndReason<&[Bound<'py, Statement>]> {
         if self.stmts.get().is_none() {
             let mut v = Vec::with_capacity(self.list.len());
             for item in self.list.iter() {
                 match item.cast_into::<Statement>() {
-                    Ok(s) => v.push(s.borrow()),
+                    Ok(s) => v.push(s),
                     Err(_) => return Err(Stop::Unsupported("a statement is not a Statement")),
                 }
             }
@@ -440,7 +438,7 @@ impl<'py> BlockInfo<'py> {
     }
 
     fn stmt(&self, idx: usize) -> ResultAndReason<&AilStatement> {
-        Ok(&self.stmts()?[idx].stmt)
+        Ok(&self.stmts()?[idx].get().stmt)
     }
 
     fn len(&self) -> usize {
@@ -453,7 +451,7 @@ impl<'py> BlockInfo<'py> {
                 .stmts()?
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| matches!(s.stmt.inner, StmtInner::Store { .. }))
+                .filter(|(_, s)| matches!(s.get().stmt.inner, StmtInner::Store { .. }))
                 .map(|(i, _)| i)
                 .collect();
             let _ = self.stores.set(v);
@@ -973,7 +971,7 @@ impl<'a, 'py> Run<'a, 'py> {
             });
             let mut value = const_value;
             if let Some(c) = const_value
-                && tag_truthy(py, &c.header.tags, &TagKey::AlwaysPropagate)
+                && tag_truthy(py, &c.tags, &TagKey::AlwaysPropagate)
             {
                 // constant propagation
             } else if let Some(offsets) = &self.stack_arg_offsets
@@ -1326,7 +1324,7 @@ impl<'a, 'py> Run<'a, 'py> {
                             && non_exit.iter().all(|s| *s == non_exit[0])
                             && !has_ite_expr(src)
                             && !src_has_tmp
-                            && src.header.depth <= 3
+                            && src.depth <= 3
                             && !has_ite_stmt(self.stmt(non_exit[0])?)
                         {
                             // remove duplicate use locs (e.g., if the variable is used multiple times by the
@@ -1356,7 +1354,7 @@ impl<'a, 'py> Run<'a, 'py> {
                         }
                         ConstValue::Float(_) => continue,
                     };
-                    let gv_size = (inner.header.bits / 8) as i128;
+                    let gv_size = (inner.bits / 8) as i128;
                     let mut updated = false;
                     for s in &use_stmts {
                         updated |=
@@ -1407,7 +1405,7 @@ impl<'a, 'py> Run<'a, 'py> {
     ) -> ResultAndReason<bool> {
         let block = &self.blocks[def.0 as usize];
         let stmts = block.stmts()?;
-        match assignment(&stmts[def.1].stmt) {
+        match assignment(&stmts[def.1].get().stmt) {
             Some((_, src)) if !is_kind(src, ExpressionKind::Phi) => {}
             _ => return Ok(false),
         }
@@ -1415,7 +1413,7 @@ impl<'a, 'py> Run<'a, 'py> {
             if block.du.ins_addrs[i] != Some(ins_addr) {
                 break;
             }
-            if let Some((dst, _)) = assignment(&later.stmt)
+            if let Some((dst, _)) = assignment(&later.get().stmt)
                 && matches!(
                     &dst.inner,
                     ExprInner::VirtualVariable {
@@ -1516,7 +1514,7 @@ impl<'a, 'py> Run<'a, 'py> {
                 continue;
             };
             let offset = *offset;
-            let vvar_bits = vvar_expr.header.bits;
+            let vvar_bits = vvar_expr.bits;
             let (reg_offset, reg_bits) = if Some(offset) == sp_offset {
                 (offset, sp_bits)
             } else if Some(offset) == bp_offset {
@@ -1545,29 +1543,25 @@ impl<'a, 'py> Run<'a, 'py> {
                 if arch_bits > u8::MAX as u32 {
                     return Err(Stop::Unsupported("the architecture is wider than 255 bits"));
                 }
-                let mut value = AilExpression {
-                    header: ExprHeader::new(
-                        manager.borrow_mut().next_atom(),
-                        1,
-                        arch_bits,
-                        Tags::default(),
-                    ),
-                    inner: ExprInner::StackBaseOffset {
+                let mut value = AilExpression::new(
+                    manager.borrow_mut().next_atom(),
+                    1,
+                    arch_bits,
+                    Tags::default(),
+                    ExprInner::StackBaseOffset {
                         offset: crate::ailment::to_signed_i(sb_offset, arch_bits) as i64,
                     },
-                };
+                );
                 if let Some(reg_bits) = reg_bits
                     && vvar_bits < reg_bits
                 {
                     // truncation needed
-                    value = AilExpression {
-                        header: ExprHeader::new(
-                            manager.borrow_mut().next_atom(),
-                            value.header.depth + 1,
-                            vvar_bits,
-                            Tags::default(),
-                        ),
-                        inner: ExprInner::Convert {
+                    value = AilExpression::new(
+                        manager.borrow_mut().next_atom(),
+                        value.depth + 1,
+                        vvar_bits,
+                        Tags::default(),
+                        ExprInner::Convert {
                             operand: Arc::new(value),
                             from_bits: reg_bits,
                             to_bits: vvar_bits,
@@ -1577,7 +1571,7 @@ impl<'a, 'py> Run<'a, 'py> {
                             rounding_mode: None,
                             vector_count: None,
                         },
-                    };
+                    );
                 }
                 let value = wrap(py, &value)?;
                 self.replace(use_ref, &key, &value, false)?;
@@ -1662,7 +1656,7 @@ impl<'a, 'py> Run<'a, 'py> {
                     // we can propagate it!
                     value = wrap(py, src)?;
                 } else if only_has_kinds(src, self.tables.const_vvar_tmp) {
-                    if n_uses > 1 && src.header.depth > 4 {
+                    if n_uses > 1 && src.depth > 4 {
                         // duplicating a deep expression into every use overfolds (e.g., a rewritten adc carry
                         // feeding the result, DEP2, and NDEP of the next adc); keep it as a variable instead
                         continue;
@@ -1895,7 +1889,7 @@ fn run<'py>(
                     "a function argument is not an Expression",
                 ));
             };
-            let expr = arg.borrow().expr.clone();
+            let expr = arg.get().expr.clone();
             let Some(vvar) = vvar_of(&expr) else {
                 return Err(Stop::Unsupported("a function argument is not a vvar"));
             };
@@ -1950,10 +1944,7 @@ mod tests {
     use super::*;
 
     fn expr(bits: u32, depth: u32, inner: ExprInner) -> AilExpression {
-        AilExpression {
-            header: ExprHeader::new(0, depth, bits, Tags::default()),
-            inner,
-        }
+        AilExpression::new(0, depth, bits, Tags::default(), inner)
     }
 
     fn constant(v: i128) -> AilExpression {
@@ -2029,13 +2020,14 @@ mod tests {
 
     #[test]
     fn whitelist_rejects_a_symbol_target() {
-        let jump = AilStatement {
-            header: crate::ailment::ail_stmt::StmtHeader::new(0, Tags::default()),
-            inner: StmtInner::Jump {
+        let jump = AilStatement::new(
+            0,
+            Tags::default(),
+            StmtInner::Jump {
                 target: CFGTarget::Symbol("exit".to_string()),
                 target_idx: 0,
             },
-        };
+        );
         let e = expr(
             32,
             1,

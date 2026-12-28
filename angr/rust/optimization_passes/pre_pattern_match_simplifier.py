@@ -214,8 +214,7 @@ class PrePatternMatchSimplifier(OptimizationPass, ReturnDuplicatorBase, DFAMixin
                 and op0.op == BinaryOpKind.And
                 and isinstance(op0.operands[1], Const)
             ):
-                op1 = op1.copy()
-                op1.value = op0.operands[1].value
+                op1 = op1.copy_with(value=op0.operands[1].value)
                 op0 = op0.operands[0]
                 cmp_op = BinaryOpKind.CmpNE if cmp_op == BinaryOpKind.CmpEQ else BinaryOpKind.CmpEQ
             scrutinee = PrePatternMatchSimplifier._match_scrutinee(op0)

@@ -19,12 +19,12 @@ impl BitVec {
             .zip(rhs.words.iter())
             .map(|(l, r)| op(*l, *r))
             .collect();
-        BitVec::new(words, self.length)
+        Ok(BitVec::new(words, self.length))
     }
 }
 
 impl Not for BitVec {
-    type Output = Result<Self, BitVecError>;
+    type Output = Self;
 
     fn not(self) -> Self::Output {
         // `new` masks the bits above `length` in the final word.
@@ -58,27 +58,27 @@ impl BitXor for BitVec {
 }
 
 impl Shl<u32> for BitVec {
-    type Output = Result<Self, BitVecError>;
+    type Output = Self;
 
     fn shl(self, rhs: u32) -> Self::Output {
         // Shifting by at least the width zeros out the whole vector.
         if rhs >= self.length {
-            return Ok(BitVec::zeros(self.length));
+            return BitVec::zeros(self.length);
         }
         // `from_biguint` truncates to `length`, discarding bits shifted past the top.
-        Ok(BitVec::from((self.to_biguint() << rhs, self.length)))
+        BitVec::from((self.to_biguint() << rhs, self.length))
     }
 }
 
 impl Shr<u32> for BitVec {
-    type Output = Result<Self, BitVecError>;
+    type Output = Self;
 
     /// Logical shift right (zero-fill).
     fn shr(self, rhs: u32) -> Self::Output {
         if rhs >= self.length {
-            return Ok(BitVec::zeros(self.length));
+            return BitVec::zeros(self.length);
         }
-        Ok(BitVec::from((self.to_biguint() >> rhs, self.length)))
+        BitVec::from((self.to_biguint() >> rhs, self.length))
     }
 }
 
@@ -91,14 +91,14 @@ impl BitVec {
             .unwrap_or(u32::MAX)
     }
 
-    fn rotate(&self, rotate_amount: u32, left: bool) -> Result<Self, BitVecError> {
+    fn rotate(&self, rotate_amount: u32, left: bool) -> Self {
         let bit_length = self.len();
         if bit_length == 0 {
-            return Ok(self.clone());
+            return self.clone();
         }
         let rotate = rotate_amount % bit_length;
         if rotate == 0 {
-            return Ok(self.clone());
+            return self.clone();
         }
 
         let value = self.to_biguint();
@@ -110,14 +110,14 @@ impl BitVec {
         };
 
         let rotated = ((&value << left_amount) | (&value >> right_amount)) & &mask;
-        Ok(BitVec::from((rotated, bit_length)))
+        BitVec::from((rotated, bit_length))
     }
 
-    pub fn rotate_left(&self, rotate_amount: u32) -> Result<Self, BitVecError> {
+    pub fn rotate_left(&self, rotate_amount: u32) -> Self {
         self.rotate(rotate_amount, true)
     }
 
-    pub fn rotate_right(&self, rotate_amount: u32) -> Result<Self, BitVecError> {
+    pub fn rotate_right(&self, rotate_amount: u32) -> Self {
         self.rotate(rotate_amount, false)
     }
 }
@@ -133,17 +133,17 @@ mod tests {
     fn test_not() -> Result<(), BitVecError> {
         // Test 8-bit NOT
         let bv = BitVec::from((0b10101010, 8));
-        let result = (!bv)?;
+        let result = !bv;
         assert_eq!(result.to_u64().unwrap(), 0b01010101);
 
         // Test with non-byte aligned length
         let bv = BitVec::from((0b101, 3));
-        let result = (!bv)?;
+        let result = !bv;
         assert_eq!(result.to_u64().unwrap(), 0b010);
 
         // Test with multiple words
         let bv = BitVec::from((u64::MAX, 64));
-        let result = (!bv)?;
+        let result = !bv;
         assert_eq!(result.to_u64().unwrap(), 0);
 
         Ok(())
@@ -153,7 +153,7 @@ mod tests {
     fn test_neg() -> Result<(), BitVecError> {
         // Arithmatic negation
         let bv = BitVec::from((0b1010, 4));
-        let result = (!bv)?;
+        let result = !bv;
         assert_eq!(result.to_u64().unwrap(), 0b0101);
 
         Ok(())
@@ -214,17 +214,17 @@ mod tests {
     fn test_shl() -> Result<(), BitVecError> {
         // Test basic left shift
         let bv = BitVec::from((0b1010, 8));
-        let result = (bv << 2)?;
+        let result = bv << 2;
         assert_eq!(result.to_u64().unwrap(), 0b101000);
 
         // Test shift with carry across word boundaries
         let bv = BitVec::from((0b1, 64));
-        let result = (bv << 63)?;
+        let result = bv << 63;
         assert_eq!(result.to_u64().unwrap(), 1u64 << 63);
 
         // Test shift beyond bit length
         let bv = BitVec::from((0b1010, 8));
-        let result = (bv << 4)?;
+        let result = bv << 4;
         assert_eq!(result.to_u64().unwrap(), 0b10100000);
 
         Ok(())
@@ -234,17 +234,17 @@ mod tests {
     fn test_shr() -> Result<(), BitVecError> {
         // Test basic right shift
         let bv = BitVec::from((0b1010, 4));
-        let result = (bv >> 2)?;
+        let result = bv >> 2;
         assert_eq!(result.to_u64().unwrap(), 0b10);
 
         // Test shift with carry across word boundaries
         let bv = BitVec::from((1u64 << 63, 64));
-        let result = (bv >> 63)?;
+        let result = bv >> 63;
         assert_eq!(result.to_u64().unwrap(), 1);
 
         // Test shift that results in all zeros
         let bv = BitVec::from((0b1010, 4));
-        let result = (bv >> 4)?;
+        let result = bv >> 4;
         assert_eq!(result.to_u64().unwrap(), 0);
 
         Ok(())
@@ -264,17 +264,17 @@ mod tests {
     fn test_rotate_left() -> Result<(), BitVecError> {
         // Test basic rotation
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_left(1).unwrap();
+        let result = bv.rotate_left(1);
         assert_eq!(result.to_u64().unwrap(), 0b0101);
 
         // Test full rotation (should be same as original)
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_left(4).unwrap();
+        let result = bv.rotate_left(4);
         assert_eq!(result.to_u64().unwrap(), 0b1010);
 
         // Test rotation with amount larger than length
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_left(5).unwrap(); // Same as rotating left by 1
+        let result = bv.rotate_left(5); // Same as rotating left by 1
         assert_eq!(result.to_u64().unwrap(), 0b0101);
 
         Ok(())
@@ -284,17 +284,17 @@ mod tests {
     fn test_rotate_right() -> Result<(), BitVecError> {
         // Test basic rotation
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_right(1).unwrap();
+        let result = bv.rotate_right(1);
         assert_eq!(result.to_u64().unwrap(), 0b0101);
 
         // Test full rotation (should be same as original)
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_right(4).unwrap();
+        let result = bv.rotate_right(4);
         assert_eq!(result.to_u64().unwrap(), 0b1010);
 
         // Test rotation with amount larger than length
         let bv = BitVec::from((0b1010, 4));
-        let result = bv.rotate_right(5).unwrap(); // Same as rotating right by 1
+        let result = bv.rotate_right(5); // Same as rotating right by 1
         assert_eq!(result.to_u64().unwrap(), 0b0101);
 
         Ok(())

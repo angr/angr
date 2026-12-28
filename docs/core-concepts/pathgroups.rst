@@ -78,11 +78,9 @@ states to be moved to it. All the states in this stash have "Welcome" in their
 stdout, which is a fine metric for now.
 
 Each stash is just a list, and you can index into or iterate over the list to
-access each of the individual states, but there are some alternate methods to
-access the states too. If you prepend the name of a stash with ``one_``, you
-will be given the first state in the stash. If you prepend the name of a stash
-with ``mp_``, you will be given a `mulpyplexed
-<https://github.com/zardus/mulpyplexer>`_ version of the stash.
+access each of the individual states. If you prepend the name of a stash with
+``one_``, you will be given the first state in the stash. To query every state in
+a stash at once, use a list comprehension.
 
 .. code-block:: python
 
@@ -94,11 +92,11 @@ with ``mp_``, you will be given a `mulpyplexed
 
    >>> simgr.one_deadended
    <SimState @ 0x1000030>
-   >>> simgr.mp_authenticated
-   MP([<SimState @ 0x1000078>, <SimState @ 0x1000078>])
-   >>> simgr.mp_authenticated.posix.dumps(0)
-   MP(['\x00\x00\x00\x00\x00\x00\x00\x00\x00SOSNEAKY\x00',
-       '\x00\x00\x00\x00\x00\x00\x00\x00\x00S\x80\x80\x80\x80@\x80@\x00'])
+   >>> simgr.authenticated
+   [<SimState @ 0x1000078>, <SimState @ 0x1000078>]
+   >>> [s.posix.dumps(0) for s in simgr.authenticated]
+   [b'\x00\x00\x00\x00\x00\x00\x00\x00\x00SOSNEAKY\x00',
+    b'\x00\x00\x00\x00\x00\x00\x00\x00\x00S\x80\x80\x80\x80@\x80@\x00']
 
 Of course, ``step``, ``run``, and any other method that operates on a single
 stash of paths can take a ``stash`` argument, specifying which stash to operate

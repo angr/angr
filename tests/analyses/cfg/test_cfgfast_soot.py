@@ -7,6 +7,7 @@ import os
 import unittest
 
 import angr
+from angr.analyses.cfg import CFGFast
 
 try:
     import pysoot
@@ -27,6 +28,8 @@ class TestCfgfastSoot(unittest.TestCase):
         p = angr.Project(binary_path, main_opts={"entry_point": "simple1.Class1.main"}, auto_load_libs=False)
         cfg = p.analyses.CFGFastSoot()
         assert cfg.graph.nodes()
+        assert not isinstance(cfg, CFGFast)
+        assert p.kb.cfgs.get_most_accurate() is cfg.model
 
     def test_simple2(self):
         binary_path = os.path.join(test_location, "java", "simple2.jar")
@@ -59,6 +62,32 @@ class TestCfgfastSoot(unittest.TestCase):
         assert cfg.graph.nodes()
         names = {f.name for f in cfg.kb.functions.values()}
         assert any("greet" in name for name in names), names
+
+    def _hooked_callee(self, procedure: angr.SimProcedure):
+        binary_path = os.path.join(test_location, "java", "simple2.jar")
+        p = angr.Project(binary_path, main_opts={"entry_point": "simple2.Class1.main"}, auto_load_libs=False)
+        callee = next(f for f in p.analyses.CFGFastSoot().kb.functions.values() if "doStuff" in f.name)
+        hooked_addr = callee.startpoint.addr
+
+        p = angr.Project(binary_path, main_opts={"entry_point": "simple2.Class1.main"}, auto_load_libs=False)
+        p.hook(hooked_addr, procedure)
+        cfg = p.analyses.CFGFastSoot()
+
+        node = cfg.model.get_any_node(hooked_addr)
+        assert node is not None
+        assert node.is_simprocedure
+        assert not list(cfg.graph.successors(node))
+        assert any(data["jumpkind"] == "Ijk_Call" for _, _, data in cfg.graph.in_edges(node, data=True))
+        return node, p.kb.functions[hooked_addr.method]
+
+    def test_hooked_returning_procedure(self):
+        node, func = self._hooked_callee(angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
+        assert node.no_ret is False
+        assert func.returning is True
+
+    def test_hooked_nonreturning_procedure(self):
+        node, _ = self._hooked_callee(angr.SIM_PROCEDURES["stubs"]["PathTerminator"]())
+        assert node.no_ret is True
 
 
 if __name__ == "__main__":

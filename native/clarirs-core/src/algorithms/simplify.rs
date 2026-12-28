@@ -57,6 +57,8 @@ struct SimplifyState<'c> {
     children: Vec<Option<AstRef<'c>>>,
     /// Children scheduled on the work stack, collected when this state pops again.
     missed: Vec<usize>,
+    /// Nodes rewritten into `expr` through `ReRun`; they share its result.
+    origins: Vec<AstRef<'c>>,
 }
 
 impl<'c> SimplifyState<'c> {
@@ -67,13 +69,14 @@ impl<'c> SimplifyState<'c> {
             .map(|child| {
                 (!child.has_blocking_annotations
                     && child.simplified.load(Ordering::Relaxed) == child.hash())
-                .then_some(child)
+                .then(|| child.clone())
             })
             .collect();
         Self {
             expr,
             children,
             missed: Vec::new(),
+            origins: Vec::new(),
         }
     }
 
@@ -210,6 +213,22 @@ fn simplify<'c>(
                         );
                     }
 
+                    // A cache hit re-applies the annotation transfer above, so an origin
+                    // only caches a result with the same relocatable annotations.
+                    for origin in state.origins.drain(..) {
+                        if origin
+                            .annotations()
+                            .iter()
+                            .filter(|a| a.relocatable())
+                            .eq(annotated.annotations().iter().filter(|a| a.relocatable()))
+                        {
+                            origin
+                                .simplified
+                                .store(annotated.as_ref().hash(), Ordering::Relaxed);
+                        }
+                        keep_alive.push(origin);
+                    }
+
                     keep_alive.push(annotated.clone());
                     keep_alive.push(state.expr);
                     results.push(annotated);
@@ -249,7 +268,10 @@ fn simplify<'c>(
                             .annotate(&new_ast, relocatable_annotations)?
                     };
                     // Push a new state with the new_ast onto the stack
-                    work_stack.push(SimplifyState::new(new_ast));
+                    let mut new_state = SimplifyState::new(new_ast);
+                    new_state.origins = std::mem::take(&mut state.origins);
+                    new_state.origins.push(state.expr);
+                    work_stack.push(new_state);
                 }
                 Err(SimplifyError::Error(e)) => {
                     return Err(e);

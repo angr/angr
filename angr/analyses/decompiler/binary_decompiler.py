@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import networkx
 
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.analyses.cfg import CFGFast
+from angr.analyses.cfg import CFGBase, CFGFast
 from angr.analyses.complete_calling_conventions import CompleteCallingConventionsAnalysis
 from angr.enums import Flavors
 from angr.knowledge_plugins.cfg import CFGModel
@@ -117,7 +117,7 @@ class BinaryDecompiler(Analysis):
 
     def __init__(
         self,
-        cfg: CFGFast | CFGModel | None = None,
+        cfg: CFGBase | CFGModel | None = None,
         functions: Iterable[int | str | Function] | None = None,
         second_pass: SecondPassOrder | str = SecondPassOrder.ROOT_TO_LEAF,
         flavor: str = Flavors.DEFAULT_FLAVOR,
@@ -219,8 +219,8 @@ class BinaryDecompiler(Analysis):
     # Analysis
     #
 
-    def _get_cfg(self, cfg: CFGFast | CFGModel | None) -> CFGModel:
-        if isinstance(cfg, CFGFast):
+    def _get_cfg(self, cfg: CFGBase | CFGModel | None) -> CFGModel:
+        if isinstance(cfg, CFGBase):
             return cfg.model
         if cfg is not None:
             return cfg

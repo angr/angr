@@ -203,7 +203,7 @@ class TestUnicorn(unittest.TestCase):
         pg = p.factory.simulation_manager(s_unicorn)
         pg.explore()
         assert all("Unicorn" in "".join(p.history.descriptions.hardcopy) for p in pg.deadended)
-        assert sorted(pg.mp_deadended.posix.dumps(1).mp_items) == sorted(
+        assert sorted(s.posix.dumps(1) for s in pg.deadended) == sorted(
             (
                 b"Username: \nPassword: \nWelcome to the admin console, trusted user!\n",
                 b"Username: \nPassword: \nGo away!",
@@ -218,7 +218,7 @@ class TestUnicorn(unittest.TestCase):
         pg.explore()
 
         assert all("Unicorn" in "".join(p.history.descriptions.hardcopy) for p in pg.deadended)
-        assert sorted(pg.mp_deadended.posix.dumps(1).mp_items) == sorted(
+        assert sorted(s.posix.dumps(1) for s in pg.deadended) == sorted(
             (
                 b"Username: \nPassword: \nWelcome to the admin console, trusted user!\n",
                 b"Username: \nPassword: \nGo away!",
@@ -347,7 +347,7 @@ class TestUnicorn(unittest.TestCase):
         pg2 = pickle.loads(pgp)
         pg2.explore()
 
-        assert sorted(pg2.mp_deadended.posix.dumps(1).mp_items) == sorted(
+        assert sorted(s.posix.dumps(1) for s in pg2.deadended) == sorted(
             (
                 b"Username: \nPassword: \nWelcome to the admin console, trusted user!\n",
                 b"Username: \nPassword: \nGo away!",
@@ -367,7 +367,7 @@ class TestUnicorn(unittest.TestCase):
         pg2 = pickle.loads(pgp)
         pg2.explore()
 
-        assert sorted(pg2.mp_deadended.posix.dumps(1).mp_items) == sorted(
+        assert sorted(s.posix.dumps(1) for s in pg2.deadended) == sorted(
             (
                 b"Username: \nPassword: \nWelcome to the admin console, trusted user!\n",
                 b"Username: \nPassword: \nGo away!",

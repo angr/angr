@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
+from angr.utils.vex import block_branch_ins_addr
 
 from .constants import OP_AFTER, OP_BEFORE
 from .rd_model import ReachingDefinitionsModel
@@ -63,10 +64,11 @@ class KeyDefinitionManager(KnowledgeBasePlugin):
                 block = func._get_block(block_addr)
                 if block is None:
                     continue
-                if not block.instruction_addrs:
-                    continue
-                call_insn_addr = block.instruction_addrs[-1]
-                call_insn_addrs.add(call_insn_addr)
+                call_insn_addr = block_branch_ins_addr(
+                    block.instruction_addrs, block.addr, block.size, self._kb.project.arch
+                )
+                if call_insn_addr is not None:
+                    call_insn_addrs.add(call_insn_addr)
             observer = RDAObserverControl(func_addr, callsites, call_insn_addrs)
             rda = self._kb.project.analyses.ReachingDefinitions(
                 subject=self._kb.functions[func_addr], observe_callback=observer.rda_observe_callback

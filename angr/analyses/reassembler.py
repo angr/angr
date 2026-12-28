@@ -2201,6 +2201,8 @@ class Reassembler(Analysis):
             return False
 
         insn_addr = next(iter(refs.get_xrefs_by_dst(cgcpl_memory_data.addr))).ins_addr
+        if insn_addr is None:
+            return False
         # get the basic block
         cfg_node = self.cfg.model.get_any_node(insn_addr, anyaddr=True)
         if not cfg_node:

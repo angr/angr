@@ -10,6 +10,7 @@ from angr.angrdb.models import DbCallGraph
 
 if TYPE_CHECKING:
     from angr.angrdb.models import DbKnowledgeBase
+    from angr.knowledge_plugins.functions.callgraph import CallGraph
 
 l = logging.getLogger(name=__name__)
 
@@ -24,7 +25,7 @@ class CallGraphSerializer:
     """
 
     @staticmethod
-    def dump(session, db_kb: DbKnowledgeBase, callgraph: networkx.MultiDiGraph) -> None:
+    def dump(session, db_kb: DbKnowledgeBase, callgraph: CallGraph) -> None:
         """
         :param session:
         :param db_kb:       The database object for KnowledgeBase.

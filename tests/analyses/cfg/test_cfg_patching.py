@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import angr
-from angr.analyses import CFGFast
+from angr.analyses import CFGFast, Decompiler
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import MemoryData, MemoryDataSort
 
@@ -115,6 +115,7 @@ class TestCfgReclassification(unittest.TestCase):
         proj = angr.Project(FAUXWARE_PATH, auto_load_libs=False)
         model = proj.kb.cfgs.new_model("initial")
         md = MemoryData(0x40069D, 22, MemoryDataSort.String)
+        assert md.size is not None
         model.memory_data[md.addr] = md.copy()
         cfg = proj.analyses[CFGFast].prep()(model=model)
         assert cfg.model.memory_data[md.addr] == md
@@ -141,6 +142,7 @@ class TestCfgReclassification(unittest.TestCase):
 
         # Define the data region and run analysis for function reconstruction
         md = MemoryData(0x40069D, 22, MemoryDataSort.String)
+        assert md.size is not None
         cfg.model.memory_data[md.addr] = md.copy()
         cfg.model.clear_region_for_reflow(func.addr)
         cfg = proj.analyses[CFGFast].prep()(
@@ -230,6 +232,50 @@ class TestCfgReclassification(unittest.TestCase):
         )
         assert len(cfg.functions) == 2
         assert len(cfg.functions[0xB].block_addrs) == 3
+
+
+class TestCfgReflowWithDecompilation(unittest.TestCase):
+    """
+    Test that CFGFast can recover a function again after the function or its caller is decompiled.
+    """
+
+    def _reflow(self, proj: angr.Project, model: CFGModel, addr: int) -> set[int]:
+        proj.analyses[CFGFast].prep()(
+            normalize=True,
+            symbols=False,
+            function_prologues=False,
+            start_at_entry=False,
+            force_smart_scan=False,
+            force_complete_scan=False,
+            function_starts=[addr],
+            model=model,
+        )
+        assert proj.kb.functions.contains_addr(addr)
+        return set(proj.kb.functions[addr].block_addrs_set)
+
+    def test_cfgfast_reflow_after_decompilation(self):
+        """Decompile main, then clear and re-flow main or its callee."""
+        for name in ("authenticate", "main"):
+            with self.subTest(function=name):
+                proj = angr.Project(FAUXWARE_PATH, auto_load_libs=False)
+                cfg = proj.analyses[CFGFast].prep()(normalize=True)
+                func = cfg.functions[name]
+                block_addrs = set(func.block_addrs_set)
+
+                proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions["main"], cfg=cfg.model)
+                cfg.model.clear_region_for_reflow(func.addr, func.size)
+                assert self._reflow(proj, cfg.model, func.addr) == block_addrs
+
+    def test_cfgfast_reflow_callee_cleared_before_decompilation(self):
+        """Clear a callee, decompile main while the callee is missing, then re-flow the callee."""
+        proj = angr.Project(FAUXWARE_PATH, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        func = cfg.functions["authenticate"]
+        block_addrs = set(func.block_addrs_set)
+
+        cfg.model.clear_region_for_reflow(func.addr, func.size)
+        proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions["main"], cfg=cfg.model)
+        assert self._reflow(proj, cfg.model, func.addr) == block_addrs
 
 
 class TestCfgPatching(unittest.TestCase):

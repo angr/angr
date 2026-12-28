@@ -15,6 +15,7 @@ from angr.codenode import BlockNode
 from angr.engines.vex.lifter import VEXLifter
 from angr.knowledge_plugins.functions import Function, FunctionManager
 from angr.knowledge_plugins.functions.function import PrototypeSource
+from angr.procedures.stubs.UnresolvableJumpTarget import UnresolvableJumpTarget
 from angr.project import Project
 from angr.rustylib.fact_collector import FactCollectorConfig, FactCollectorCore
 from angr.sim_type import SimTypeBottom, SimTypeFloat, SimTypeFunction
@@ -209,7 +210,11 @@ class FactCollectorCallbacks:
                 or func.is_plt
                 or func.is_prototype_args_groundtruth_for(self._flavor),
                 func.is_syscall,
-                func.returning is False,
+                # The target of an unresolved indirect jump is unknown, so we do not report it as non-returning
+                func.returning is False
+                and not (
+                    func.is_simprocedure and isinstance(self._project.hooked_by(func.addr), UnresolvableJumpTarget)
+                ),
                 ret_kind,
                 func.is_prototype_guessed_for(self._flavor),
                 func.name == "_security_check_cookie",

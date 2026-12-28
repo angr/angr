@@ -966,6 +966,9 @@ impl FactCollectorCore {
                     let Some(func) = self.callee(py, addr)? else {
                         continue;
                     };
+                    if func.never_returns {
+                        continue;
+                    }
                     if func.has_cc && func.ret_kind == RetKind::Other {
                         // We assume that the function overwrites the return register
                         let bits = self.callee_ret_bits(py, addr, false)?.ok_or_else(|| {
@@ -994,6 +997,10 @@ impl FactCollectorCore {
                     && let Some(func_succ) = self.callee(py, succ_addr)?
                     && !func_succ.is_security_check_cookie
                 {
+                    if func_succ.never_returns {
+                        // A block that calls a non-returning function is not on a path to a return site
+                        continue;
+                    }
                     if func_succ.has_cc && func_succ.ret_kind == RetKind::Other {
                         let retval_size = match self.callee_ret_bits(py, succ_addr, true)? {
                             Some(bits) => bits / 8,

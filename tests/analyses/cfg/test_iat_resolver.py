@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# pylint: disable=missing-class-docstring,disable=no-self-use
+# pylint: disable=missing-class-docstring,disable=no-self-use,protected-access
 from __future__ import annotations
 
 __package__ = __package__ or "tests.analyses.cfg"  # pylint:disable=redefined-builtin
@@ -41,15 +41,19 @@ class TestIatResolver(unittest.TestCase):
         # call dword ptr [0x80400010]; ret
         code = bytes.fromhex("ff1510004080c3").ljust(0x10, b"\xcc") + struct.pack("<I", stub_addr)
         code = code.ljust(0x30, b"\xcc")
-        p = angr.Project(
-            io.BytesIO(code),
-            auto_load_libs=False,
-            main_opts={"backend": "blob", "arch": "x86", "base_addr": base, "entry_point": base},
-        )
-        p.hook(stub_addr, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
-        cfg = p.analyses.CFGFast(normalize=True, function_starts=[base], indirect_jump_resolvers=[X86PeIatResolver(p)])
-        caller = cfg.model.get_any_node(base)
-        assert [(n.addr, n.is_simprocedure) for n in caller.successors] == [(stub_addr, True)]
+        for rust in (True, False):
+            p = angr.Project(
+                io.BytesIO(code),
+                auto_load_libs=False,
+                main_opts={"backend": "blob", "arch": "x86", "base_addr": base, "entry_point": base},
+            )
+            p.hook(stub_addr, angr.SIM_PROCEDURES["stubs"]["ReturnUnconstrained"]())
+            resolver = X86PeIatResolver(p)
+            resolver.use_rust = rust
+            cfg = p.analyses.CFGFast(normalize=True, function_starts=[base], indirect_jump_resolvers=[resolver])
+            caller = cfg.model.get_any_node(base)
+            assert [(n.addr, n.is_simprocedure) for n in caller.successors] == [(stub_addr, True)], rust
+            assert cfg._ijr_stats.get("X86PeIatResolver:resolved", 0) == (1 if rust else 0)
 
 
 if __name__ == "__main__":

@@ -314,7 +314,7 @@ fn to_smtlib_limited(ast: &AstRef<'_>, remaining_depth: usize) -> String {
             .collect()
     } else {
         ast.child_iter()
-            .map(|child| to_smtlib_limited(&child, remaining_depth - 1))
+            .map(|child| to_smtlib_limited(child, remaining_depth - 1))
             .collect()
     };
     to_smtlib_op(ast, &children)

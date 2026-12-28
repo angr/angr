@@ -92,7 +92,7 @@ impl BitVec {
             }
             offset += part.length;
         }
-        Self::new(words, length)
+        Ok(Self::new(words, length))
     }
 
     pub fn zero_extend(&self, additional_bits: u32) -> Result<BitVec, BitVecError> {

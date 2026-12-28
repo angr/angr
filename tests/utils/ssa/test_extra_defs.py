@@ -13,9 +13,7 @@ def _stack_vvar(varid: int) -> VirtualVariable:
 
 
 def _call_block(addr: int, extra_def: bool, tag: list[int]) -> Block:
-    ref = UnaryOp(0, UnaryOpKind.Reference, _stack_vvar(7), bits=64)
-    if extra_def:
-        ref.tags["extra_def"] = True
+    ref = UnaryOp(0, UnaryOpKind.Reference, _stack_vvar(7), bits=64, **({"extra_def": True} if extra_def else {}))
     call = Call(1, "callee", args=[ref])
     stmt = SideEffectStatement(2, call, ins_addr=addr, extra_defs=tag)
     return Block(addr, 1, statements=[stmt], idx=0)

@@ -67,6 +67,7 @@ from angr.analyses.typehoon.typevars import (
     TypeVariable,
 )
 from angr.analyses.typehoon.variance import Variance
+from angr.enums import Flavors
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
     SimStruct,
@@ -77,8 +78,10 @@ from angr.sim_type import (
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
+    SimTypeLongLong,
     SimTypeNum,
     SimTypePointer,
+    SimTypeShort,
 )
 from angr.sim_variable import SimStackVariable
 from angr.utils.constants import MAX_POINTSTO_BITS, MAX_TYPE_NESTING
@@ -110,6 +113,79 @@ class TestTypehoon(unittest.TestCase):
 
         # t = p.analyses.Typehoon(main_func) #, clinic)
         # print(t)
+
+    @staticmethod
+    def _load_linked_list_sum():
+        # sum() walks a list whose nodes have an int at offset 0 and a pointer to the next node at offset 8
+        proj = angr.Project(os.path.join(test_location, "x86_64", "linked_list"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, regions=[(0x40057D, 0x4005E9)])
+        return proj, cfg, cfg.functions[0x40057D]
+
+    @staticmethod
+    def _decompile_again(proj, cfg, func) -> str:
+        dec = proj.analyses.Decompiler(func, cfg=cfg.model, use_cache=False, regen_clinic=True)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        return dec.codegen.text
+
+    def test_struct_of_an_earlier_decompilation_is_replaced(self):
+        proj, cfg, func = self._load_linked_list_sum()
+        # The variable manager already has a struct with the same name and other fields
+        manager = proj.kb.dec_variables[func.addr]
+        manager.flavor = Flavors.DEFAULT_FLAVOR
+        old = SimStruct(OrderedDict({"field_0": SimTypeLongLong(), "field_8": SimTypeInt()}), name="st_40057d_0")
+        old.fields["field_c"] = SimTypeInt()
+        manager.set_variable_type(
+            SimStackVariable(-0x100, 8, ident="old"), SimTypePointer(old.with_arch(proj.arch)).with_arch(proj.arch)
+        )
+
+        text = self._decompile_again(proj, cfg, func)
+        assert "field_c" not in text
+        assert "->field_8" in text
+
+    def test_edited_field_type_survives_decompilation(self):
+        proj, cfg, func = self._load_linked_list_sum()
+        manager = proj.kb.dec_variables[func.addr]
+        manager.flavor = Flavors.DEFAULT_FLAVOR
+        old = SimStruct(OrderedDict({"field_0": SimTypeLongLong(), "field_8": SimTypeInt()}), name="st_40057d_0")
+        old.fields["field_c"] = SimTypeInt()
+        manager.set_variable_type(
+            SimStackVariable(-0x100, 8, ident="old"), SimTypePointer(old.with_arch(proj.arch)).with_arch(proj.arch)
+        )
+        struct = manager.types.get_own("st_40057d_0").type
+        assert isinstance(struct, SimStruct)
+        struct.fields["field_c"] = SimTypeInt(signed=False).with_arch(proj.arch)
+
+        self._decompile_again(proj, cfg, func)
+        assert manager.types.get_own("st_40057d_0").type is struct
+
+    def test_store_struct_with_field_of_unknown_size(self):
+        proj, _, func = self._load_linked_list_sum()
+        manager = proj.kb.dec_variables[func.addr]
+        struct = SimStruct(OrderedDict({"id": SimTypeInt(), "opaque": SimTypeBottom()}), name="opaque_struct")
+        manager.set_variable_type(
+            SimStackVariable(-0x100, 8, ident="var"), SimTypePointer(struct.with_arch(proj.arch)).with_arch(proj.arch)
+        )
+        assert "opaque_struct" in manager.types
+
+    def test_edited_struct_survives_decompilation(self):
+        proj, cfg, func = self._load_linked_list_sum()
+        assert "->field_8" in self._decompile_again(proj, cfg, func)
+
+        # The edit splits the padding at offset 4, so the field offsets change
+        struct = proj.kb.dec_variables[func.addr].types.get_own("st_40057d_0").type
+        assert isinstance(struct, SimStruct)
+        fields = [
+            ("value", SimTypeInt()),
+            ("kind", SimTypeShort()),
+            ("flags", SimTypeShort()),
+            ("next", struct.fields["field_8"]),
+        ]
+        struct.fields = OrderedDict((name, ty.with_arch(proj.arch)) for name, ty in fields)
+
+        for _ in range(2):
+            text = self._decompile_again(proj, cfg, func)
+            assert "short kind;" in text
+            assert "->value" in text and "->next" in text
 
     def test_type_inference_byte_pointer_cast(self):
         proj = angr.Project(os.path.join(test_location, "i386", "type_inference_1"), auto_load_libs=False)

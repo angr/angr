@@ -15,7 +15,7 @@ test_location = os.path.join(bin_location, "tests")
 
 
 class TestPhoenixIncompleteSwitchRegionHead(unittest.TestCase):
-    def test_jump_table_latch_does_not_absorb_loop_head(self):
+    def test_boolean_jump_table_latch_becomes_loop_condition(self):
         # The loop at 0x422deb ends in the block at 0x422dd0, which is "setne al; jmp [eax*4+0x443634]". The two
         # jump table entries are the loop successor 0x422c92 and the loop head 0x422deb.
         bin_path = os.path.join(
@@ -40,11 +40,40 @@ class TestPhoenixIncompleteSwitchRegionHead(unittest.TestCase):
         print_decompilation_result(d)
         assert d.structuring_failures == []
         text = d.codegen.text
-        # the indirect jump stays at the end of the loop body
-        loop_start = text.index("while (1)")
-        dispatch = text.index("goto *((void *)(g_443634[", loop_start)
+        # the two-entry jump table becomes the condition of the loop
+        loop_start = text.index("do\n")
+        loop_end = text.index("} while (v0->field_4);", loop_start)
+        assert "goto *((void *)(g_443634[" not in text
         # the code of the loop head is in the loop body
-        assert loop_start < text.index("sub_408a50(") < dispatch
+        assert loop_start < text.index("sub_408a50(") < loop_end
+
+    def test_jump_table_latch_does_not_absorb_region_head(self):
+        # The loop ends with `div ecx; jmp [edx*4+table]`. The two jump table entries are the loop successor and the
+        # loop head. The index is not a condition, so the jump table does not become a conditional jump.
+        bin_path = os.path.join(test_location, "i386", "condition_indexed_jump_tables")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(show_progressbar=not WORKER, normalize=True)
+        func = proj.kb.functions["remainder_indexed_loop"]
+        (latch_addr,) = func.block_addrs_set & set(cfg.model.jump_tables)
+        entries = cfg.model.jump_tables[latch_addr].jumptable_entries
+        assert entries is not None and len(entries) == 2
+        assert entries[1] < latch_addr < entries[0]
+
+        for structurer in ("sailr", "phoenix"):
+            with self.subTest(structurer=structurer):
+                # used to raise StopIteration
+                d = proj.analyses[Decompiler].prep(fail_fast=True)(
+                    func, cfg=cfg.model, options=[("structurer_cls", structurer)]
+                )
+                assert d.codegen is not None and d.codegen.text is not None
+                print_decompilation_result(d)
+                assert d.structuring_failures == []
+                text = d.codegen.text
+                # the indirect jump stays at the end of the loop body
+                loop_start = text.index("while (1)")
+                dispatch = text.index("goto *((void *)(", loop_start)
+                # the code of the loop head is in the loop body
+                assert loop_start < text.index("next_state(") < dispatch
 
 
 if __name__ == "__main__":

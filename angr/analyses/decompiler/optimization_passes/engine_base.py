@@ -211,9 +211,7 @@ class SimplifierAILEngine(
         # resolve constant indices to concrete Registers.
         reg_offset = self._expr(expr.reg_offset)
         if reg_offset is not expr.reg_offset:
-            new_expr = expr.copy()
-            new_expr.reg_offset = reg_offset
-            return new_expr
+            return expr.copy_with(reg_offset=reg_offset)
         return expr
 
     @ail_binop_handler

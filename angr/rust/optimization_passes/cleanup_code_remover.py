@@ -87,7 +87,9 @@ class CleanupCodeRemover(OptimizationPass, CFGTransformationMixin, CFAMixin, SRD
                 else:
                     blocks_to_remove.add(block)
         for block in blocks_to_remove:
-            self.remove_block(block)
+            if not self.remove_block(block):
+                # remove_block() keeps the entry block; drop only its cleanup call
+                block.statements = block.statements[:-1]
 
     def _clean_return_exprs(self):
         for block in self._graph.nodes:
@@ -96,7 +98,7 @@ class CleanupCodeRemover(OptimizationPass, CFGTransformationMixin, CFAMixin, SRD
                 last_stmt = last_stmt.copy_with(ret_exprs=[])
                 block.statements[-1] = last_stmt
                 if call and not self._should_remove(call):
-                    call.bits = None  # pyright: ignore[reportAttributeAccessIssue]
+                    call = call.copy_with(bits=0)  # the call is now a statement of its own: it has no value
                     new_stmts = block.statements.copy()
                     new_stmts[-1] = SideEffectStatement(self.manager.next_atom(), call, **call.tags)
                     new_stmts.append(last_stmt)

@@ -1,8 +1,8 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 def quasi_topological_sort_nodes(
-    successors: Mapping[Any, Mapping[Any, Any]],
+    successors: Mapping[Any, Iterable[Any]],
     loop_heads: Sequence[Any] | None = None,
     panic_mode_threshold: int = 3000,
     scc_membership: bool = False,
