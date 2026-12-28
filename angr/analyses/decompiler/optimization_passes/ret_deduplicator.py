@@ -8,10 +8,10 @@ from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, Return
 from angr.analyses.decompiler.structuring import DreamStructurer, SAILRStructurer
 from angr.analyses.decompiler.utils import (
+    add_labels,
     remove_labels,
     set_conditional_jump_targets,
     to_ail_supergraph,
-    update_labels,
 )
 from angr.utils.graph import subgraph_between_nodes
 
@@ -52,7 +52,7 @@ class ReturnDeduplicator(OptimizationPass):
             graph_updated |= self._fix_if_ret_region(region_head, true_child, false_child, super_true, super_false)
 
         if graph_updated:
-            self.out_graph = update_labels(self._graph, self.manager)
+            self.out_graph = add_labels(remove_labels(self._graph), self.manager)
 
     def _fix_if_ret_region(self, region_head, true_child, false_child, super_true, super_false):
         """

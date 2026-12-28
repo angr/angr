@@ -1054,14 +1054,6 @@ def add_labels(graph: networkx.DiGraph, ail_manager: ailment.Manager):
     return new_graph
 
 
-def update_labels(graph: networkx.DiGraph, ail_manager: ailment.Manager):
-    """
-    A utility function to recreate the labels for every node in an AIL graph. This useful when you are working with
-    a graph where only _some_ of the nodes have labels.
-    """
-    return add_labels(remove_labels(graph), ail_manager)
-
-
 def _flatten_structured_node(packed_node: SequenceNode | MultiNode) -> list[ailment.Block]:
     if not packed_node or not packed_node.nodes:
         return []
@@ -1733,17 +1725,6 @@ def decompile_functions(
     return decompilation
 
 
-def calls_in_graph(graph: networkx.DiGraph, consider_conditions: bool = False) -> int:
-    """
-    Counts the number of calls in a graph full of AIL Blocks
-    """
-    counter = AILBlockCallCounter(consider_conditions=consider_conditions)
-    for node in graph.nodes:
-        counter.walk(node)
-
-    return counter.calls
-
-
 def call_exprs_in_graph(
     graph: networkx.DiGraph, consider_conditions: bool = False
 ) -> list[tuple[tuple[Address, int], ailment.expression.Call]]:
@@ -1786,28 +1767,6 @@ def sequence_to_blocks(seq: BaseNode) -> list[ailment.Block]:
     walker = SequenceToBlocks()
     walker.walk(seq)
     return walker.blocks
-
-
-def sequence_to_statements(
-    seq: BaseNode, exclude=(ailment.statement.Jump, ailment.statement.Jump)
-) -> list[ailment.statement.Statement]:
-    """
-    Converts a sequence node (BaseNode) to a list of ailment Statements contained in it and all its children.
-    May exclude certain types of statements.
-    """
-    statements = []
-    blocks = sequence_to_blocks(seq)
-    block: ailment.Block
-    for block in blocks:
-        if not block.statements:
-            continue
-
-        for stmt in block.statements:
-            if isinstance(stmt, exclude):
-                continue
-            statements.append(stmt)
-
-    return statements
 
 
 def remove_edges_in_ailgraph(
