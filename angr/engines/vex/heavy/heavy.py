@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 import pyvex
+
 from angr import claripy, errors
 from angr import sim_options as o
 from angr.engines.successors import SuccessorsEngine
