@@ -89,8 +89,7 @@ class TestUnicornX86Sync(unittest.TestCase):
             self.assertEqual(state.addr, 0x10001)
         finally:
             state.unicorn._uc_state = orig_uc_state
-            if state.unicorn._uc_state is not None:
-                state.unicorn.destroy(None)
+            state.unicorn.destroy(None)
 
     def test_direction_flag_roundtrip_vex_to_unicorn_and_back(self):
         # 1) Setting state.regs.d = -1 (DF=1, as VEX std does) must enter Unicorn with EFLAGS.DF=1
@@ -174,7 +173,3 @@ class TestUnicornX86Sync(unittest.TestCase):
         succ_sym = proj.factory.successors(state_sym, extra_stop_points={0x10003})
         self.assertEqual(succ_sym.sort, "Unicorn")
         self.assertTrue(succ_sym.flat_successors[0].regs.d.symbolic)
-
-
-if __name__ == "__main__":
-    unittest.main()
