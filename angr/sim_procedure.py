@@ -6,6 +6,9 @@ import itertools
 import logging
 from typing import TYPE_CHECKING, Any
 
+from archinfo.arch_soot import SootAddressDescriptor
+from cle import SymbolType
+
 import angr
 from angr import claripy
 from angr import sim_options as o
@@ -20,8 +23,6 @@ from angr.calling_conventions import (
 )
 from angr.errors import SimProcedureError, SimShadowStackError
 from angr.state_plugins.sim_action import SimActionExit
-from archinfo.arch_soot import SootAddressDescriptor
-from cle import SymbolType
 
 from .sim_type import parse_signature, parse_type
 from .state_plugins.inspect import BP_AFTER, BP_BEFORE, NO_OVERRIDE
