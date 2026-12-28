@@ -474,8 +474,7 @@ class PropagatorVEXState(PropagatorState):
     def _has_memory_lattice_change(before_mem: LabeledMemory, after_mem: LabeledMemory) -> bool:
         page_size = after_mem.page_size
         for pageno, after_page in after_mem._pages.items():
-            if after_page is None:
-                continue
+            assert after_page is not None
             before_page = before_mem._pages.get(pageno)
             if before_page is after_page:
                 continue
@@ -491,9 +490,7 @@ class PropagatorVEXState(PropagatorState):
                 lbl_after = mo_after.label if isinstance(mo_after, SimLabeledMemoryObject) else None
                 if lbl_before != lbl_after:
                     return True
-                if PropagatorState.is_top(mo_before.object) and PropagatorState.is_top(mo_after.object):
-                    continue
-                if mo_before.bytes_at(page_addr + off, 1) is not mo_after.bytes_at(page_addr + off, 1):
+                if not (PropagatorState.is_top(mo_before.object) and PropagatorState.is_top(mo_after.object)):
                     return True
         return False
 
