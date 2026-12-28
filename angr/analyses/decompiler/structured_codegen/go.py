@@ -5125,7 +5125,14 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
         return GoAssignment(cdst, csrc, tags=stmt.tags, codegen=self)
 
     def _handle_Stmt_SideEffectStatement(self, stmt: Stmt.SideEffectStatement, is_expr: bool = False, **kwargs):
-        call = cast(Expr.Call, stmt.expr)  # the statements this handler sees wrap calls
+        call = stmt.expr
+        if not isinstance(call, Expr.Call):
+            expr = self._handle(call)
+            if is_expr:
+                return expr
+            discard = GoFakeVariable("_", SimTypeBottom(), codegen=self)
+            return GoAssignment(discard, expr, tags=stmt.tags, codegen=self)
+
         if not is_expr and call.target == "memset":
             cleared = self._whole_variable_clear(call)
             if cleared is not None:

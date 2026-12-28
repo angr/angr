@@ -334,8 +334,7 @@ class StructurerBase(Analysis):
             return
 
         if target is None:
-            # A previous pass already removed the other arm. Only an unconditionally evaluated call can
-            # stand alone. In particular, pulling a call out of a short-circuit expression would unguard it.
+            # Only an eagerly evaluated call can be extracted. Keep short-circuit guards with their calls.
             expr = stmt.condition
             while isinstance(expr, ailment.Expr.UnaryOp) and expr.op == ailment.UnaryOpKind.Not:
                 expr = expr.operand
@@ -359,13 +358,11 @@ class StructurerBase(Analysis):
                 )
             )
             effects.walk_expression(stmt.condition)
-            if not effects.has_blacklisted_exprs:
+            if effects.has_blacklisted_exprs:
+                block.statements[-1] = ailment.Stmt.SideEffectStatement(stmt.idx, stmt.condition, **stmt.tags)
+            else:
                 block.statements.pop()
-                return
-            if stmt.true_target is not None:
-                return
-            target, idx = stmt.false_target, stmt.false_target_idx
-            invert = True
+            return
 
         condition = stmt.condition
         if invert:

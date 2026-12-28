@@ -5163,6 +5163,14 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return CAssignment(cdst, csrc, tags=stmt.tags, codegen=self)
 
     def _handle_Stmt_SideEffectStatement(self, stmt: Stmt.SideEffectStatement, is_expr: bool = False, **kwargs):
+        if not isinstance(stmt.expr, Expr.Call):
+            expr = self._handle(stmt.expr)
+            if is_expr:
+                return expr
+            if expr.type is not None:
+                expr = CTypeCast(expr.type, SimTypeBottom(label="void"), expr, codegen=self)
+            return CExpressionStatement(expr, tags=stmt.tags, codegen=self)
+
         try:
             # Try to handle it as a normal function call
             target = (

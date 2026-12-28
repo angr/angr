@@ -8,7 +8,7 @@ import os
 import unittest
 
 import angr
-from angr.ailment import BinaryOp, BinaryOpKind, Block, Const, Expr, Manager, Stmt
+from angr.ailment import AILBlockRewriter, BinaryOp, BinaryOpKind, Block, Const, Expr, Manager, Stmt
 from angr.analyses.decompiler.structurer_nodes import MultiNode, SequenceNode
 from angr.analyses.decompiler.structuring.structurer_base import StructurerBase
 from tests.common import bin_location, complete_calling_conventions_for
@@ -27,6 +27,29 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         assert dec.codegen.text.strip()
         assert "Goto None" not in dec.codegen.text
+
+    def test_fallthrough_load_does_not_introduce_a_goto(self):
+        func_addr = 0x407C60
+        proj = angr.Project(os.path.join(test_location, "s390x", "ld64.so.1"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        complete_calling_conventions_for(proj, [func_addr], recover_variables=True)
+        for flavor, prefix in (("pseudocode", "(void)"), ("go", "_ = "), ("rust", "if ")):
+            with self.subTest(flavor=flavor):
+                dec = proj.analyses.Decompiler(
+                    cfg.functions[func_addr],
+                    cfg=cfg.model,
+                    preset="full",
+                    flavor=flavor,
+                    use_cache=False,
+                    fail_fast=True,
+                )
+                assert dec.codegen is not None and dec.codegen.text
+                text = dec.codegen.text
+                self.assertNotIn("Goto None", text)
+                self.assertNotIn("goto LABEL_0x407d00", text)
+                self.assertTrue(
+                    any(line.lstrip().startswith(prefix) and "_rtld_global_ro" in line for line in text.splitlines())
+                )
 
     def test_fallthrough_keeps_the_call_in_the_condition(self):
         manager = Manager()
@@ -52,9 +75,11 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         seq = SequenceNode(block.addr, [block, Block(0x2000, 4)])
 
         StructurerBase.remove_redundant_jumps(seq, Manager())
-        assert block.statements == [jump]
+        (effect,) = block.statements
+        assert isinstance(effect, Stmt.SideEffectStatement)
+        assert effect.expr == cond
 
-    def test_false_only_load_keeps_its_target(self):
+    def test_false_only_load_keeps_its_evaluation(self):
         cond = Expr.Load(0, Const(1, 0x3000, 64), 1, "Iend_LE")
         dest = Const(2, 0x2000, 64)
         jump = Stmt.ConditionalJump(3, cond, None, dest, false_target_idx=2)
@@ -62,12 +87,22 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
         seq = SequenceNode(block.addr, [block, Block(0x2000, 4, idx=2)])
 
         StructurerBase.remove_redundant_jumps(seq, Manager())
-        (remaining,) = block.statements
-        assert isinstance(remaining, Stmt.ConditionalJump)
-        assert remaining.true_target == dest and remaining.true_target_idx == 2
-        assert remaining.false_target is None
-        assert isinstance(remaining.condition, Expr.UnaryOp)
-        assert remaining.condition.op == Expr.UnaryOpKind.Not and remaining.condition.operand == cond
+        (effect,) = block.statements
+        assert isinstance(effect, Stmt.SideEffectStatement)
+        assert effect.expr == cond
+
+    def test_rewriter_updates_the_address_in_a_discarded_load(self):
+        class ChangeAddress(AILBlockRewriter):
+            def _handle_Const(self, expr_idx, expr, stmt_idx, stmt, block):
+                if expr.value == 0x3000:
+                    return Const(expr.idx, 0x4000, expr.bits)
+                return super()._handle_Const(expr_idx, expr, stmt_idx, stmt, block)
+
+        cond = Expr.Load(0, Const(1, 0x3000, 64), 1, "Iend_LE")
+        stmt = Stmt.SideEffectStatement(2, cond)
+        effect = ChangeAddress().walk_statement(stmt)
+        self.assertIsInstance(effect, Stmt.SideEffectStatement)
+        self.assertEqual(effect.expr.addr.value, 0x4000)
 
     def test_two_blocks_at_the_same_address(self):
         dest = Const(0, 0x2000, 64)
