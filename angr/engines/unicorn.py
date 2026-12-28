@@ -14,16 +14,12 @@ from angr import sim_options as o
 from angr.errors import SimEngineError, SimIRSBError, SimIRSBNoDecodeError, SimMemoryError, SimValueError
 from angr.misc.ux import once
 from angr.state_plugins.inspect import BP_AFTER, BP_BEFORE
+from angr.state_plugins.unicorn_engine import unicorn as _uc_module
 from angr.unicornlib import StopReason
 from angr.utils.constants import DEFAULT_STATEMENT
 
 from .successors import SuccessorsEngine
 from .vex.heavy.heavy import VEXEarlyExit
-
-try:
-    import unicorn as _uc_module
-except ImportError:
-    _uc_module = None  # type: ignore
 
 # pylint: disable=arguments-differ
 
@@ -147,8 +143,7 @@ class SimEngineUnicorn(SuccessorsEngine):
 
         self.state.scratch.set_tyenv(vex_block.tyenv)
         self.state.scratch.irsb = vex_block
-        if self.successors is not None:
-            self.successors.artifacts.setdefault("insn_addrs", [])
+        self.successors.artifacts.setdefault("insn_addrs", [])
         execute_default_exit = True
         try:
             for stmt_entry in block_details["stmts"]:
@@ -222,7 +217,7 @@ class SimEngineUnicorn(SuccessorsEngine):
                             syscall_simproc.cc = self.state.project.simos.syscall_cc(self.state)
                             ret_val = getattr(syscall_simproc, syscall_simproc.run_func)(*syscall_args)
                             self.state.registers.store("eax", ret_val, inspect=False, disable_actions=True)
-                        elif block_details["block_addr"] == self.state.unicorn.cgc_random_addr:
+                        else:
                             syscall_simproc = self.state.project.simos.syscall_from_number(7, abi=None)
                             # rnd_bytes argument is set to 0 since we care about updating symbolic values only
                             syscall_args = [reg_vals.get("ebx", curr_regs.ebx), reg_vals.get("ecx", curr_regs.ecx), 0]
@@ -294,34 +289,31 @@ class SimEngineUnicorn(SuccessorsEngine):
         if block_size <= 0:
             return b""
         uc_plug = self._active_uc_plugin
-        if uc_plug is not None and uc_plug._uc_state is not None and _uc_module is not None:
+        uc_err_cls = getattr(_uc_module, "UcError", Exception)
+        if uc_plug is not None and uc_plug._uc_state is not None:
             try:
-                raw = bytes(uc_plug.uc.mem_read(mem_addr, block_size))
-                if len(raw) == block_size:
-                    return raw
-            except _uc_module.UcError:
+                return bytes(uc_plug.uc.mem_read(mem_addr, block_size))
+            except uc_err_cls:
                 pass
         if self.state is not None:
             try:
                 bv = self.state.memory.load(mem_addr, block_size, inspect=False, disable_actions=True)
                 if not bv.symbolic:
                     return self.state.solver.eval(bv, cast_to=bytes)
-                prefix = bytearray()
-                for i in range(block_size):
-                    b1 = self.state.memory.load(mem_addr + i, 1, inspect=False, disable_actions=True)
-                    if b1.symbolic:
-                        break
-                    prefix.append(self.state.solver.eval(b1))
-                if prefix:
-                    return bytes(prefix)
+                sym_idx = next(
+                    i
+                    for i in range(block_size)
+                    if self.state.memory.load(mem_addr + i, 1, inspect=False, disable_actions=True).symbolic
+                )
+                if sym_idx > 0:
+                    prefix_bv = self.state.memory.load(mem_addr, sym_idx, inspect=False, disable_actions=True)
+                    return self.state.solver.eval(prefix_bv, cast_to=bytes)
             except SimMemoryError:
                 pass
-        if self.project is not None and self.project.loader is not None:
-            try:
-                return bytes(self.project.loader.memory.load(mem_addr, block_size))
-            except KeyError:
-                return b""
-        return b""
+        try:
+            return bytes(self.project.loader.memory.load(mem_addr, block_size))
+        except KeyError:
+            return b""
 
     def _get_vex_block_details(self, block_addr, block_size):
         arch = self.state.arch if self.state is not None else self.project.arch
