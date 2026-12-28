@@ -7,7 +7,6 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Self
 
 import archinfo
-
 from angr import ailment, claripy
 from angr.code_location import CodeLocation
 from angr.engines.light.engine import SimEngineLight
@@ -16,9 +15,8 @@ from angr.storage.memory_mixins import LabeledMemory
 from angr.storage.memory_object import SimLabeledMemoryObject, SimMemoryObject
 
 if TYPE_CHECKING:
-    from archinfo import Arch
-
     from angr.project import Project
+    from archinfo import Arch
 
 
 class CallExprFinder(ailment.AILBlockRewriter):
@@ -146,10 +144,11 @@ class PropagatorState:
 
         # TODO what if object is bytes?
         if mo_self.object.symbolic or mo_other.object.symbolic:
+            both_top = PropagatorState.is_top(mo_self.object) and PropagatorState.is_top(mo_other.object)
             if type(mo_self) is SimLabeledMemoryObject and type(mo_other) is SimLabeledMemoryObject:
-                return mo_self.label == mo_other.label and mo_self.object is mo_other.object
+                return mo_self.label == mo_other.label and (both_top or mo_self.object is mo_other.object)
             if type(mo_self) is SimMemoryObject and type(mo_other) is SimMemoryObject:
-                return mo_self.object is mo_other.object
+                return both_top or mo_self.object is mo_other.object
             # SimMemoryObject vs SimLabeledMemoryObject -> the label must be different
             return False
         return None
@@ -469,10 +468,40 @@ class PropagatorVEXState(PropagatorState):
             artificial_reg_offsets=self._artificial_reg_offsets,
         )
 
+    @staticmethod
+    def _has_memory_lattice_change(before_mem: LabeledMemory, after_mem: LabeledMemory) -> bool:
+        page_size = after_mem.page_size
+        for pageno, after_page in after_mem._pages.items():
+            if after_page is None:
+                continue
+            before_page = before_mem._pages.get(pageno)
+            if before_page is after_page:
+                continue
+            page_addr = pageno * page_size
+            for off in after_page.stored_offset:
+                if before_page is None or not before_page._contains(off, page_addr):
+                    return True
+                mo_before = before_page.content[off]
+                mo_after = after_page.content[off]
+                if mo_before is mo_after:
+                    continue
+                lbl_before = mo_before.label if isinstance(mo_before, SimLabeledMemoryObject) else None
+                lbl_after = mo_after.label if isinstance(mo_after, SimLabeledMemoryObject) else None
+                if lbl_before != lbl_after:
+                    return True
+                if PropagatorState.is_top(mo_before.object) and PropagatorState.is_top(mo_after.object):
+                    continue
+                if mo_before.bytes_at(page_addr + off, 1) is not mo_after.bytes_at(page_addr + off, 1):
+                    return True
+        return False
+
     def merge(self, *others: PropagatorVEXState) -> tuple[PropagatorVEXState, bool]:
         state = self.copy()
-        merge_occurred = state._registers.merge([o._registers for o in others], None)
-        merge_occurred |= state._stack_variables.merge([o._stack_variables for o in others], None)
+        reg_touched = state._registers.merge([o._registers for o in others], None)
+        stack_touched = state._stack_variables.merge([o._stack_variables for o in others], None)
+        merge_occurred = bool(
+            reg_touched and self._has_memory_lattice_change(self._registers, state._registers)
+        ) or bool(stack_touched and self._has_memory_lattice_change(self._stack_variables, state._stack_variables))
         return state, merge_occurred
 
     def store_local_variable(self, offset, size, value, endness):  # pylint:disable=unused-argument
