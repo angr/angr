@@ -224,29 +224,6 @@ def remove_last_statements(node) -> bool:
     raise NotImplementedError(type(node))
 
 
-def append_statement(node, stmt):
-    if type(node) is CodeNode:
-        append_statement(node.node, stmt)
-        return
-    if type(node) is ailment.Block:
-        node.statements.append(stmt)
-        return
-    if type(node) is MultiNode:
-        if node.nodes:
-            append_statement(node.nodes[-1], stmt)
-        else:
-            raise NotImplementedError("MultiNode without nodes")
-        return
-    if type(node) is SequenceNode:
-        if node.nodes:
-            append_statement(node.nodes[-1], stmt)
-        else:
-            raise NotImplementedError("SequenceNode without nodes")
-        return
-
-    raise NotImplementedError(type(node))
-
-
 def replace_last_statement(node, old_stmt, new_stmt):
     if type(node) is CodeNode:
         replace_last_statement(node.node, old_stmt, new_stmt)
@@ -987,7 +964,7 @@ def is_empty_node(node) -> bool:
 
 def is_empty_or_label_only_node(node) -> bool:
     if isinstance(node, ailment.Block):
-        return not has_nonlabel_statements(node)
+        return all(isinstance(stmt, ailment.Stmt.Label) for stmt in node.statements)
     if isinstance(node, MultiNode):
         return all(is_empty_or_label_only_node(n) for n in node.nodes)
     if isinstance(node, SequenceNode):
@@ -995,36 +972,11 @@ def is_empty_or_label_only_node(node) -> bool:
     return False
 
 
-def has_nonlabel_statements(block: ailment.Block) -> bool:
-    return bool(block.statements and any(not isinstance(stmt, ailment.Stmt.Label) for stmt in block.statements))
-
-
 def has_nonlabel_nonphi_statements(block: ailment.Block) -> bool:
     return bool(
         block.statements
         and any(not (isinstance(stmt, ailment.Stmt.Label) or is_phi_assignment(stmt)) for stmt in block.statements)
     )
-
-
-def first_nonlabel_statement(block: ailment.Block | MultiNode) -> ailment.Stmt.Statement | None:
-    if isinstance(block, MultiNode):
-        for n in block.nodes:
-            stmt = first_nonlabel_statement(n)
-            if stmt is not None:
-                return stmt
-        return None
-
-    for stmt in block.statements:
-        if not isinstance(stmt, ailment.Stmt.Label):
-            return stmt
-    return None
-
-
-def first_nonlabel_statement_id(block: ailment.Block) -> int | None:
-    for idx, stmt in enumerate(block.statements):
-        if not isinstance(stmt, ailment.Stmt.Label):
-            return idx
-    return len(block.statements)
 
 
 def first_nonlabel_nonphi_statement(block: ailment.Block | MultiNode) -> ailment.Stmt.Statement | None:
@@ -1041,13 +993,6 @@ def first_nonlabel_nonphi_statement(block: ailment.Block | MultiNode) -> ailment
     return None
 
 
-def last_nonlabel_statement(block: ailment.Block) -> ailment.Stmt.Statement | None:
-    for stmt in reversed(block.statements):
-        if not isinstance(stmt, ailment.Stmt.Label):
-            return stmt
-    return None
-
-
 def last_node(node: BaseNode | Block) -> BaseNode | ailment.Block | None:
     """
     Get the last node in a sequence or code node.
@@ -1059,15 +1004,6 @@ def last_node(node: BaseNode | Block) -> BaseNode | ailment.Block | None:
             return None
         return last_node(node.nodes[-1])
     return node
-
-
-def first_nonlabel_node(seq: SequenceNode) -> BaseNode | ailment.Block | None:
-    for node in seq.nodes:
-        inner_node = node.node if isinstance(node, CodeNode) else node
-        if isinstance(inner_node, ailment.Block) and not has_nonlabel_statements(inner_node):
-            continue
-        return node
-    return None
 
 
 def first_nonlabel_nonphi_node(seq: SequenceNode) -> BaseNode | ailment.Block | None:
@@ -1820,10 +1756,6 @@ def call_exprs_in_graph(
     # the above has an interface which includes nullable addresses because block can be none
     # but we always specify block here so we can ignore the Nones
     return cast(list[tuple[tuple[Address, int], ailment.expression.Call]], counter.call_exprs)
-
-
-def has_addr_dups(graph: networkx.DiGraph[Block]) -> bool:
-    return len({block.addr for block in graph}) != len(graph)
 
 
 def find_block_by_addr(graph: networkx.DiGraph, addr, insn_addr=False) -> ailment.Block:
