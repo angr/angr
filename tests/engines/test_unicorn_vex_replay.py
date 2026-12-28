@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import unittest
-
-import pyvex
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import angr
+import pyvex
+import unicorn
 from angr import claripy
 from angr import sim_options as o
 from angr.engines import SimSuccessors, UberEngine
-from angr.errors import SimMissingTempError
+from angr.engines.vex.heavy.heavy import VEXEarlyExit
+from angr.errors import SimEngineError, SimIRSBNoDecodeError, SimMemoryError, SimMissingTempError, SimValueError
 from angr.state_plugins import unicorn_engine
 from angr.state_plugins.inspect import BP_AFTER
 
@@ -162,6 +165,23 @@ class TestUnicornVexReplay(unittest.TestCase):
         state.memory.store(0x20000, claripy.BVV(0x1234, 64))
         self.assertEqual(len(write_events), 1)
 
+        # VEXEarlyExit suppresses default exit while still restoring breakpoints cleanly
+        with patch.object(
+            UberEngine.__mro__[UberEngine.__mro__.index(angr.engines.SimEngineUnicorn) + 1],
+            "_handle_vex_stmt",
+            side_effect=VEXEarlyExit,
+        ):
+            engine._execute_block_instrs_in_vex(
+                {
+                    "block_addr": 0x10000,
+                    "block_size": len(code),
+                    "registers": [("rax", 7)],
+                    "stmts": [{"stmt_idx": 1, "mem_dep": []}],
+                    "has_symbolic_exit": True,
+                }
+            )
+        self.assertEqual(len(engine.successors.successors), 0)
+
         # Empty stmts + has_symbolic_exit=True must not raise UnboundLocalError and must keep jmp_bp on successors
         jmp_proj = angr.load_shellcode(b"\xeb\x00\x90", arch="AMD64", load_address=0x10000)
         jmp_engine = UberEngine(jmp_proj)
@@ -197,9 +217,20 @@ class TestUnicornVexReplay(unittest.TestCase):
         engine.state = None  # type: ignore[assignment]
         irsb_loader = engine._get_vex_block_details(0x10000, len(code))
         self.assertEqual(irsb_loader.size, len(code))
-        with self.assertRaises(angr.errors.SimEngineError):
+        with self.assertRaises(SimEngineError):
             engine._get_vex_block_details(0x90000, 4)
         self.assertEqual(engine._load_live_block_bytes(0x10000, 0), b"")
+
+        # Active unicorn plugin live read success and UcError fallback
+        engine._active_uc_plugin = SimpleNamespace(_uc_state=object(), uc=SimpleNamespace(mem_read=lambda a, s: code))
+        self.assertEqual(engine._load_live_block_bytes(0x10000, len(code)), code)
+
+        engine._active_uc_plugin = SimpleNamespace(
+            _uc_state=object(),
+            uc=SimpleNamespace(mem_read=lambda a, s: (_ for _ in ()).throw(unicorn.UcError(1))),
+        )
+        self.assertEqual(engine._load_live_block_bytes(0x10000, len(code)), code)
+        engine._active_uc_plugin = None
 
         # Concrete prefix extraction when trailing byte in block window is symbolic, plus x86_cr0 cache key
         state = proj.factory.blank_state(
@@ -214,6 +245,115 @@ class TestUnicornVexReplay(unittest.TestCase):
         # Second lookup hits _block_details_cache
         self.assertIs(engine._get_vex_block_details(0x10000, len(code) + 1), irsb_prefix)
 
+        # SimMemoryError fallback to loader.memory and PyVEXError translation to SimIRSBNoDecodeError
+        with patch.object(state.memory, "load", side_effect=SimMemoryError("fault")):
+            self.assertEqual(engine._load_live_block_bytes(0x10000, len(code)), code)
+        with (
+            patch("pyvex.lift", side_effect=pyvex.PyVEXError("decode err")),
+            self.assertRaises(SimIRSBNoDecodeError),
+        ):
+            engine._get_vex_block_details(0x10000, 1)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_execute_symbolic_instrs_branch_selection_and_cgc_replay(self):
+        # 0x10000: test eax, eax (85 c0); je 0x10006 (74 02); nop (90); nop (90)
+        code = b"\x85\xc0\x74\x02\x90\x90"
+        proj = angr.load_shellcode(code, arch="X86", load_address=0x10000)
+        engine = UberEngine(proj)
+        state = proj.factory.blank_state(
+            addr=0x10000,
+            add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
+        )
+        engine.state = state
+        irsb = engine._get_vex_block_details(0x10000, 4)
+        assert irsb.statements is not None
+        all_stmts = [
+            {"stmt_idx": i, "mem_dep": []}
+            for i, st in enumerate(irsb.statements)
+            if not isinstance(st, pyvex.IRStmt.IMark)
+        ]
+
+        # 1) Single-successor symbolic exit (unconditional jmp) and multi-successor selection via recent_bbl_addrs & stop_details
+        state.regs.eax = claripy.BVS("sym_eax", 32)
+        engine.state = state
+        engine.successors = SimSuccessors(0x10000, state)
+        blocks = [
+            {
+                "block_addr": 0x10000,
+                "block_size": 4,
+                "block_hist_ind": 0,
+                "registers": [],
+                "stmts": all_stmts,
+                "has_symbolic_exit": True,
+            },
+            {
+                "block_addr": 0x10000,
+                "block_size": 4,
+                "block_hist_ind": 1,
+                "registers": [("eax", claripy.BVS("sym_eax3", 32))],
+                "stmts": all_stmts,
+                "has_symbolic_exit": True,
+            },
+        ]
+        with (
+            patch.object(state.unicorn, "get_details_of_blocks_with_symbolic_vex_stmts", return_value=blocks),
+            patch.object(state.unicorn, "get_recent_bbl_addrs", return_value=[0x10000, 0x10006]),
+            patch.object(state.unicorn, "get_stop_details", return_value=SimpleNamespace(block_addr=0x10004)),
+        ):
+            state.regs.eax = claripy.BVS("sym_eax2", 32)
+            engine._execute_symbolic_instrs({})
+        self.assertEqual(engine.state.addr, 0x10004)
+        self.assertFalse(hasattr(engine, "_instr_mem_write_addrs"))
+
+        # 2) Single newly-added successor path, SimValueError recovery, and CGC receive/random syscall replay
+        jmp_proj = angr.load_shellcode(b"\xeb\x00\x90", arch="X86", load_address=0x20000)
+        jmp_engine = UberEngine(jmp_proj)
+        cgc_state = jmp_proj.factory.blank_state(
+            addr=0x20000,
+            add_options={
+                o.UNICORN_HANDLE_CGC_RANDOM_SYSCALL,
+                o.ZERO_FILL_UNCONSTRAINED_MEMORY,
+                o.ZERO_FILL_UNCONSTRAINED_REGISTERS,
+            },
+        )
+        cgc_state.unicorn.cgc_receive_addr = 0xDEAD0001
+        cgc_state.unicorn.cgc_random_addr = 0xDEAD0002
+        cgc_state.regs.ecx = 4
+
+        class DummySyscall:
+            run_func = "run"
+
+            def run(self, *_args):
+                return claripy.BVV(0x77, 32)
+
+        jmp_proj.simos = SimpleNamespace(
+            syscall_from_number=lambda num, abi=None: DummySyscall(),
+            syscall_cc=lambda st: None,
+        )
+        cgc_blocks = [
+            {"block_addr": 0xDEAD0001, "registers": [("ebx", 1)], "stmts": [], "has_symbolic_exit": False},
+            {"block_addr": 0xDEAD0002, "registers": [("ebx", 0x30000)], "stmts": [], "has_symbolic_exit": False},
+            {"block_addr": 0x20000, "block_size": 2, "registers": [], "stmts": [], "has_symbolic_exit": True},
+        ]
+        cgc_state.os_name = "CGC"
+        jmp_engine.state = cgc_state
+        jmp_engine.successors = SimSuccessors(0x20000, cgc_state)
+        with (
+            patch.object(cgc_state.unicorn, "get_details_of_blocks_with_symbolic_vex_stmts", return_value=cgc_blocks),
+            patch.object(cgc_state.unicorn, "get_recent_bbl_addrs", return_value=[0x20000]),
+            patch.object(cgc_state.unicorn, "get_stop_details", return_value=SimpleNamespace(block_addr=0x20000)),
+        ):
+            jmp_engine._execute_symbolic_instrs({"random": [(0x11223344, 4)]})
+        self.assertEqual(jmp_engine.state.solver.eval(jmp_engine.state.regs.eax), 0x77)
+
+        # Also exercise SimValueError catch inside _execute_symbolic_instrs
+        with (
+            patch.object(
+                jmp_engine.state.unicorn,
+                "get_details_of_blocks_with_symbolic_vex_stmts",
+                return_value=[
+                    {"block_addr": 0x20000, "block_size": 2, "registers": [], "stmts": [], "has_symbolic_exit": False}
+                ],
+            ),
+            patch.object(jmp_engine, "_execute_block_instrs_in_vex", side_effect=SimValueError("bad val")),
+        ):
+            jmp_engine._execute_symbolic_instrs({})
