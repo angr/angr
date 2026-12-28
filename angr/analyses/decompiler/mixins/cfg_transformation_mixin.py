@@ -140,8 +140,8 @@ class CFGTransformationMixin:
                 and last_stmt.target.value_int == old_target
                 and last_stmt.target_idx == old_target_idx
             ):
-                block.statements[-1] = last_stmt.copy_with(
-                    target=Const(0, new_target, last_stmt.target.bits), target_idx=new_target_idx
+                block.statements[-1] = Jump(
+                    last_stmt.idx, Const(0, new_target, last_stmt.target.bits), new_target_idx, **last_stmt.tags
                 )
         elif isinstance(last_stmt, ConditionalJump):
             true_tgt = last_stmt.true_target

@@ -123,7 +123,7 @@ class _StackVVarRewriter(AILBlockRewriter):
                     return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
                 vvar = self._srda.get_stack_vvar_by_insn(operand.stack_offset, ins_addr, block.idx)
                 if vvar and vvar.varid in self._new_stack_vvars:
-                    return expr.copy_with(operand=vvar)
+                    return UnaryOp(expr.idx, expr.op, vvar, bits=expr.bits, **expr.tags)
         return super()._handle_UnaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_VirtualVariable(

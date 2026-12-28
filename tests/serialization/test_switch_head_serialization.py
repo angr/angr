@@ -124,11 +124,14 @@ class TestSwitchHeadLabelWidth(TestCase):
         original = list(stmt.case_addrs)
         try:
             for value in (-(2**63), -2, 0, 1, 2**63 - 1, 2**63, 2**64 - 1):
-                block.statements[i] = stmt.copy_with(
-                    case_addrs=[
+                block.statements[i] = IncompleteSwitchCaseHeadStatement(
+                    stmt.idx,
+                    stmt.switch_variable,
+                    [
                         case if isinstance(case[1], str) else (case[0], value, case[2], case[3], case[4])
                         for case in original
-                    ]
+                    ],
+                    **stmt.tags,
                 )
                 msg = pack_graph(graph)
                 back = parse_graph(type(msg).FromString(msg.SerializeToString()))

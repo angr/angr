@@ -135,9 +135,14 @@ class FunctionPrototypeInference(OptimizationPass, CFAMixin, SSAVariableMixin):
             and arg0.operand.was_stack
         ):
             return None
-        call = call_expr.copy_with(bits=returnty.size)
-        if call.args is not None:
-            call = call.copy_with(args=call.args[1:])
+        call = Call(
+            call_expr.idx,
+            call_expr.target,
+            call_expr.args[1:] if call_expr.args is not None else None,
+            bits=returnty.size,
+            arg_vvars=call_expr.arg_vvars,
+            **call_expr.tags,
+        )
         # The copy reuses call_expr.idx; the original stmt is being replaced, so updating the shared entry is fine.
         vm.set_prototype(call, prototype)
         dst_vvar = self.new_stack_vvar(arg0.operand.stack_offset, call.bits, {**arg0.operand.tags, "type": returnty})
@@ -158,7 +163,7 @@ class FunctionPrototypeInference(OptimizationPass, CFAMixin, SSAVariableMixin):
             and isinstance(stmt.dst, VirtualVariable)
             and stmt.dst.was_reg
         ):
-            new_stmt = stmt.copy_with(dst=copy_expr_with_tags(stmt.dst, type=returnty))
+            new_stmt = Assignment(stmt.idx, copy_expr_with_tags(stmt.dst, type=returnty), stmt.src, **stmt.tags)
             self.project.kb.type_hints.add_type_hint(new_stmt.dst, returnty, self._func.addr)
             return new_stmt
         return stmt

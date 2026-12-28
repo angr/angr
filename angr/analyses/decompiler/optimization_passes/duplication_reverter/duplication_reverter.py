@@ -30,7 +30,6 @@ from .similarity import longest_ail_graph_subseq
 from .utils import (
     copy_graph_and_nodes,
     correct_jump_targets,
-    deepcopy_ail_anyjump,
     find_block_in_successors_by_addr,
     replace_node_in_graph,
 )
@@ -380,7 +379,9 @@ class DuplicationReverter(StructuringOptimizationPass):
             new_node = new_nodes[node] if node in new_nodes else node.copy()
             new_node.idx = 0
             if new_node.statements and isinstance(new_node.statements[-1], Jump):
-                new_node.statements[-1] = new_node.statements[-1].copy_with(target_idx=0)
+                new_node.statements[-1] = Jump(
+                    new_node.statements[-1].idx, new_node.statements[-1].target, 0, **new_node.statements[-1].tags
+                )
 
             new_nodes[node] = new_node
 
@@ -414,10 +415,12 @@ class DuplicationReverter(StructuringOptimizationPass):
                 successor = next(iter(graph.successors(node)))
                 if isinstance(last_stmt, Jump):
                     if last_stmt.target.value != successor.addr:
-                        new_last_stmt = deepcopy_ail_anyjump(last_stmt, idx=last_stmt.idx).copy_with(
-                            target=Const(self.manager.next_atom(), successor.addr, self.project.arch.bits)
+                        new_last_stmt = Jump(
+                            last_stmt.idx,
+                            Const(self.manager.next_atom(), successor.addr, self.project.arch.bits),
+                            **last_stmt.tags,
                         )
-                        node.statements[-1] = last_stmt.copy_with(target_idx=successor.idx)
+                        node.statements[-1] = Jump(last_stmt.idx, last_stmt.target, successor.idx, **last_stmt.tags)
                         new_node = node.copy()
                         new_node.statements[-1] = new_last_stmt
                 # the last statement is not a jump, but this node should have one, so add it
@@ -817,9 +820,22 @@ class DuplicationReverter(StructuringOptimizationPass):
                 # correct the targets of the src
                 src_jump = src.statements[-1]
                 assert isinstance(src_jump, ConditionalJump)
-                target = src_jump.true_target if target_type == "true_target" else src_jump.false_target
-                assert isinstance(target, Const)
-                src.statements[-1] = src_jump.copy_with(**{target_type: const_with_value(target, nop_blk.addr)})
+                true_target, false_target = src_jump.true_target, src_jump.false_target
+                if target_type == "true_target":
+                    assert isinstance(true_target, Const)
+                    true_target = const_with_value(true_target, nop_blk.addr)
+                else:
+                    assert isinstance(false_target, Const)
+                    false_target = const_with_value(false_target, nop_blk.addr)
+                src.statements[-1] = ConditionalJump(
+                    src_jump.idx,
+                    src_jump.condition,
+                    true_target,
+                    false_target,
+                    true_target_idx=src_jump.true_target_idx,
+                    false_target_idx=src_jump.false_target_idx,
+                    **src_jump.tags,
+                )
 
         return True
 
