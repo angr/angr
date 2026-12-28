@@ -1259,6 +1259,11 @@ _HOISTABLE_OPS = {
     BinaryOpKind.And,
     BinaryOpKind.Or,
     BinaryOpKind.Xor,
+    BinaryOpKind.LogicalAnd,
+    BinaryOpKind.LogicalOr,
+    BinaryOpKind.LogicalXor,
+    BinaryOpKind.CasCmpEQ,
+    BinaryOpKind.CasCmpNE,
 }
 
 

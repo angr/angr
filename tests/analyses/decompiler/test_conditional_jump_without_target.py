@@ -70,6 +70,16 @@ class TestConditionalJumpWithoutTarget(unittest.TestCase):
 
         self.assertEqual(collect_vvars(cascade).occurrences, {1: 1})
 
+    def test_fallthrough_discards_pure_logical_comparison(self):
+        cmp_ne = BinaryOp(0, BinaryOpKind.CasCmpNE, [Expr.Register(1, 0, 64), Const(2, 0, 64)], bits=1)
+        cond = BinaryOp(3, BinaryOpKind.LogicalOr, [Expr.Register(4, 8, 1), cmp_ne], bits=1)
+        jump = Stmt.ConditionalJump(5, cond, Const(6, 0x2000, 64), None)
+        block = Block(0x1000, 4, statements=[jump])
+        seq = SequenceNode(block.addr, [block, Block(0x2000, 4)])
+
+        StructurerBase.remove_redundant_jumps(seq, Manager())
+        self.assertFalse(block.statements)
+
     def test_fallthrough_preserves_potentially_trapping_division(self):
         quotient = BinaryOp(0, BinaryOpKind.Div, [Const(1, 1, 64), Expr.Register(2, 0, 64)], bits=64)
         cond = BinaryOp(3, BinaryOpKind.CmpEQ, [quotient, Const(4, 0, 64)], bits=1)
