@@ -53,7 +53,7 @@ dependencies = [
     "typing-extensions",
     "z3-solver==5.5.0.0; sys_platform != 'emscripten'",
     # The latest release of z3-solver with an Emscripten wheel
-    "z3-solver==5.3.3.0; sys_platform == 'emscripten'",
+    "z3-solver==5.5.0.0; sys_platform == 'emscripten'",
     "colorama;platform_system=='Windows'",
 ]
 dynamic = ["version"]
