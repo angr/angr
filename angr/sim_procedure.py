@@ -6,9 +6,6 @@ import itertools
 import logging
 from typing import TYPE_CHECKING, Any
 
-from archinfo.arch_soot import SootAddressDescriptor
-from cle import SymbolType
-
 import angr
 from angr import claripy
 from angr import sim_options as o
@@ -23,6 +20,8 @@ from angr.calling_conventions import (
 )
 from angr.errors import SimProcedureError, SimShadowStackError
 from angr.state_plugins.sim_action import SimActionExit
+from archinfo.arch_soot import SootAddressDescriptor
+from cle import SymbolType
 
 from .sim_type import parse_signature, parse_type
 from .state_plugins.inspect import BP_AFTER, BP_BEFORE, NO_OVERRIDE
@@ -180,6 +179,7 @@ class SimProcedure:
         self.call_ret_expr = None
         self.inhibit_autoret = None
         self.arg_session: ArgSession | int | None = None
+        self._va_arg_base_session: ArgSession | None = None
 
     def __repr__(self):
         return "<SimProcedure {}{}{}{}{}>".format(*self._describe_me())
@@ -298,6 +298,7 @@ class SimProcedure:
                     sim_args = [
                         inst.cc.next_arg(inst.arg_session, ty).get_value(inst.state) for ty in inst.prototype.args
                     ]
+                    inst._va_arg_base_session = copy.deepcopy(inst.arg_session)
                     inst.arguments = sim_args
                 else:
                     inst.use_state_arguments = False
@@ -431,11 +432,18 @@ class SimProcedure:
         assert not isinstance(self.arg_session, int)
         assert self.cc is not None
 
-        if index is not None:
-            raise SimProcedureError("you think you're so fucking smart? you implement this logic then")
-
         if type(ty) is str:
             ty = parse_type(ty, arch=self.arch)
+
+        if index is not None:
+            base_session = copy.deepcopy(
+                self._va_arg_base_session if self._va_arg_base_session is not None else self.arg_session
+            )
+            slot_ty = SimTypeNum(self.arch.bits, signed=False)
+            for _ in range(index):
+                self.cc.next_arg(base_session, slot_ty)
+            return self.cc.next_arg(base_session, ty).get_value(self.state)
+
         return self.cc.next_arg(self.arg_session, ty).get_value(self.state)
 
     #
