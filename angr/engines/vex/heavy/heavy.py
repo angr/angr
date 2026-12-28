@@ -106,7 +106,9 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                 strict_block_end=strict_block_end,
             )
             if cand.size > 0 and not (
-                cand.jumpkind == "Ijk_NoDecode" and cand.next.tag == "Iex_Const" and cand.next.con.value == cand.addr
+                cand.jumpkind == "Ijk_NoDecode"
+                and isinstance(cand.next, pyvex.IRExpr.Const)
+                and cand.next.con.value == cand.addr
             ):
                 return cand
             return None
@@ -186,7 +188,7 @@ class HeavyVEXMixin(SuccessorsEngine, ClaripyDataMixin, SimStateStorageMixin, VE
                 if (
                     irsb.jumpkind == "Ijk_NoDecode"
                     and irsb.size == 0
-                    and irsb.next.tag == "Iex_Const"
+                    and isinstance(irsb.next, pyvex.IRExpr.Const)
                     and irsb.next.con.value == irsb.addr
                     and (num_inst is None or num_inst > 1)
                     and not self.state.project.is_hooked(irsb.addr)
