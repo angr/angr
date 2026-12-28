@@ -11,7 +11,7 @@ from angr.state_plugins import unicorn_engine
 
 @unittest.skipUnless(unicorn_engine.unicornlib.available, "unicorn is not available")
 class TestUnicornSymregMemread(unittest.TestCase):
-    """Regression tests for native Unicorn hook_mem_read / taint synchronization."""
+    """Regression tests for native Unicorn hook_mem_read and taint synchronization."""
 
     @staticmethod
     def _make_amd64_state(code: bytes):
@@ -205,7 +205,3 @@ class TestUnicornSymregMemread(unittest.TestCase):
         (out_a,) = succ_a.successors
         assert out_a.solver.eval_one(out_a.regs.r0) == 1
         assert (out_a.regs.r3 == sym_r3).is_true()
-
-
-if __name__ == "__main__":
-    unittest.main()
