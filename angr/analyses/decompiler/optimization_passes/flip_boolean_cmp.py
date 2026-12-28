@@ -8,7 +8,7 @@ from angr.ailment.expression import Op
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import ConditionNode
 from angr.analyses.decompiler.utils import (
-    sequence_to_statements,
+    sequence_to_blocks,
     structured_node_has_multi_predecessors,
     structured_node_is_simple_return,
     structured_node_is_simple_return_strict,
@@ -80,7 +80,12 @@ class FlipBooleanWalker(SequenceWalker):
             # 1. This if-stmt if found somewhere in the middle of the function
             # 2. This if-stmt is pretty large, but still ends in a return outside of the if-stmt
             if (successor is not self._last_node) or (
-                len(sequence_to_statements(cond_node.true_node)) >= self._flip_size
+                sum(
+                    not isinstance(stmt, ailment.Stmt.Jump)
+                    for block in sequence_to_blocks(cond_node.true_node)
+                    for stmt in block.statements
+                )
+                >= self._flip_size
             ):
                 cond_node.condition = ailment.expression.negate(cond_node.condition, self.manager)
                 seq_node.nodes[idx + 1] = cond_node.true_node

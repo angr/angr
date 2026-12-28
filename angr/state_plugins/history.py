@@ -162,7 +162,10 @@ class SimStateHistory(SimStatePlugin, SupportsMerge):
                 *[claripy.And(*history_constraints) for history_constraints in recent_constraints]
             )
         self.recent_events = [
-            e.recent_events for e in itertools.chain([self], others) if not isinstance(e, SimActionConstraint)
+            ev
+            for h in itertools.chain([self], others)
+            for ev in h.recent_events
+            if not isinstance(ev, SimActionConstraint)
         ]
         self.recent_events.append(SimActionConstraint(self.state, combined_constraint))
 
