@@ -86,6 +86,8 @@ class TestExpression(unittest.TestCase):
         assert combo.likes(ComboRegister(3, [reg0.copy(), reg1.copy()]))
         assert combo.matches(combo.copy())
         assert hash(combo) == hash(combo)
+        # the width defaults to the total of the registers, and a narrower one can be given
+        assert ComboRegister(5, [reg0, reg1], bits=64).bits == 64
 
         combo_vvar = VirtualVariable(4, 10, 128, VirtualVariableCategory.COMBO_REGISTER, oident=(16, 24))
         reg_param = VirtualVariable(

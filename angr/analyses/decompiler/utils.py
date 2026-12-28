@@ -66,7 +66,7 @@ def const_with_value(expr: ailment.Expr.Const, value: int) -> ailment.Expr.Const
     """
     Return a copy of ``expr`` carrying ``value``. AIL expressions are immutable.
     """
-    return expr.copy_with(value=value)
+    return ailment.Expr.Const(expr.idx, value, expr.bits, **expr.tags)
 
 
 def copy_expr_with_tags(expr: ailment.Expr.Expression, **tags) -> ailment.Expr.Expression:
@@ -94,7 +94,7 @@ def update_jump_target(stmt: ailment.Stmt.Jump, old_addr: int, new_addr: int) ->
     """
     target = stmt.target
     if isinstance(target, ailment.Expr.Const) and target.value == old_addr:
-        return stmt.copy_with(target=const_with_value(target, new_addr))
+        return ailment.Stmt.Jump(stmt.idx, const_with_value(target, new_addr), stmt.target_idx, **stmt.tags)
     return None
 
 
@@ -105,14 +105,26 @@ def update_conditional_jump_target(
     A copy of a ConditionalJump in which every branch that points to ``old_addr`` points to ``new_addr``, or None if
     no branch points to ``old_addr``.
     """
-    updates = {}
+    changed = False
     tt = stmt.true_target
     if isinstance(tt, ailment.Expr.Const) and tt.value == old_addr:
-        updates["true_target"] = const_with_value(tt, new_addr)
+        tt = const_with_value(tt, new_addr)
+        changed = True
     ft = stmt.false_target
     if isinstance(ft, ailment.Expr.Const) and ft.value == old_addr:
-        updates["false_target"] = const_with_value(ft, new_addr)
-    return stmt.copy_with(**updates) if updates else None
+        ft = const_with_value(ft, new_addr)
+        changed = True
+    if not changed:
+        return None
+    return ailment.Stmt.ConditionalJump(
+        stmt.idx,
+        stmt.condition,
+        tt,
+        ft,
+        true_target_idx=stmt.true_target_idx,
+        false_target_idx=stmt.false_target_idx,
+        **stmt.tags,
+    )
 
 
 def update_jump_target_idx(block: ailment.Block, addr: int, old_idx: int | None, new_idx: int) -> bool:
@@ -166,7 +178,15 @@ def set_conditional_jump_targets(
     tt = stmt.true_target
     ft = stmt.false_target
     assert isinstance(tt, ailment.Expr.Const) and isinstance(ft, ailment.Expr.Const)
-    return stmt.copy_with(true_target=const_with_value(tt, true_addr), false_target=const_with_value(ft, false_addr))
+    return ailment.Stmt.ConditionalJump(
+        stmt.idx,
+        stmt.condition,
+        const_with_value(tt, true_addr),
+        const_with_value(ft, false_addr),
+        true_target_idx=stmt.true_target_idx,
+        false_target_idx=stmt.false_target_idx,
+        **stmt.tags,
+    )
 
 
 def remove_last_statement(node):

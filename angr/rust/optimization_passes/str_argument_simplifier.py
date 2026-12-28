@@ -109,7 +109,7 @@ class StrArgumentSimplifier(OptimizationPass, SRDAMixin):
                     if arg1:
                         args.insert(0, arg1)
         if changed:
-            return call.copy_with(args=new_args)
+            return Call(call.idx, call.target, new_args, bits=call.bits, arg_vvars=call.arg_vvars, **call.tags)
         return call
 
     def _analyze(self, cache=None):

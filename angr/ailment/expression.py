@@ -159,8 +159,8 @@ else:
 
         _kind = EK.ComboRegister
 
-        def __new__(cls, idx, registers, **tags) -> _Expression:  # type: ignore[misc]
-            return _Expression._new_combo_register(idx, registers, **tags)
+        def __new__(cls, idx, registers, *, bits=None, **tags) -> _Expression:  # type: ignore[misc]
+            return _Expression._new_combo_register(idx, registers, bits=bits, **tags)
 
     class IRegister(metaclass=_AilMarkerMeta):
         """Marker for ``Expression`` instances whose variant is ``IRegister``: a register addressed through a VEX

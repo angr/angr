@@ -2657,23 +2657,25 @@ impl Expression {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (idx, registers, **kwargs))]
+    #[pyo3(signature = (idx, registers, *, bits=None, **kwargs))]
     fn _new_combo_register(
         idx: i64,
         registers: Vec<AilExpression>,
+        bits: Option<u32>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // Each element must be an AIL Register Expression.
-        let mut bits: u32 = 0;
+        // Each element must be an AIL Register Expression. ``bits`` defaults to their total width.
+        let mut total_bits: u32 = 0;
         for ail in &registers {
             if !matches!(ail.inner, ExprInner::Register { .. }) {
                 return Err(PyTypeError::new_err(
                     "ComboRegister elements must be Register expressions",
                 ));
             }
-            bits = bits.saturating_add(ail.bits);
+            total_bits = total_bits.saturating_add(ail.bits);
         }
+        let bits = bits.unwrap_or(total_bits);
         let regs = registers;
         Ok(Self::wrap(AilExpression::new(
             idx,

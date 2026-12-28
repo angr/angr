@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from angr import ailment
 from angr.ailment import AILBlockRewriter, AILBlockViewer, Block, Expression
-from angr.ailment.expression import ITE, Atom, Call, Load, VirtualVariable
+from angr.ailment.expression import ITE, Atom, Call, Load, MultiStatementExpression, VirtualVariable
 from angr.ailment.statement import Assignment, Return, Statement
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
@@ -20,9 +20,6 @@ from angr.analyses.decompiler.structurer_nodes import (
 )
 from angr.utils.ail import is_phi_assignment
 from angr.utils.ssa import VVarUsesCollector
-
-if TYPE_CHECKING:
-    from angr.ailment.expression import MultiStatementExpression
 
 
 class LocationBase:
@@ -659,7 +656,7 @@ class ExpressionReplacer(AILBlockRewriter):
             if not new_statements:
                 # it is no longer a multi-statement expression
                 return new_expr  # type: ignore
-            return expr.copy_with(expr=new_expr, stmts=new_statements)
+            return MultiStatementExpression(expr.idx, new_statements, new_expr, **expr.tags)
         return expr
 
     def _handle_Assignment(self, stmt_idx: int, stmt: Assignment, block: Block | None):

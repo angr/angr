@@ -109,30 +109,32 @@ class RedundantLabelRemover:
             # the graph it probed), so a retargeted jump is a new statement written into this block only
             first_stmt = first_nonlabel_nonphi_statement(block)
             if isinstance(first_stmt, ailment.Stmt.ConditionalJump):
-                new_first_stmt = None
-                if isinstance(first_stmt.true_target, ailment.Expr.Const):
-                    tpl = first_stmt.true_target.value, first_stmt.true_target_idx
+                true_target, false_target = first_stmt.true_target, first_stmt.false_target
+                changed = False
+                if isinstance(true_target, ailment.Expr.Const):
+                    tpl = true_target.value, first_stmt.true_target_idx
                     if tpl in self._new_jump_target:
-                        new_first_stmt = first_stmt.copy_with(
-                            true_target=ailment.Expr.Const(
-                                first_stmt.true_target.idx,
-                                self._new_jump_target[tpl][0],
-                                first_stmt.true_target.bits,
-                                **first_stmt.true_target.tags,
-                            )
+                        true_target = ailment.Expr.Const(
+                            true_target.idx, self._new_jump_target[tpl][0], true_target.bits, **true_target.tags
                         )
-                if isinstance(first_stmt.false_target, ailment.Expr.Const):
-                    tpl = first_stmt.false_target.value, first_stmt.false_target_idx
+                        changed = True
+                if isinstance(false_target, ailment.Expr.Const):
+                    tpl = false_target.value, first_stmt.false_target_idx
                     if tpl in self._new_jump_target:
-                        new_first_stmt = (new_first_stmt or first_stmt).copy_with(
-                            false_target=ailment.Expr.Const(
-                                first_stmt.false_target.idx,
-                                self._new_jump_target[tpl][0],
-                                first_stmt.false_target.bits,
-                                **first_stmt.false_target.tags,
-                            )
+                        false_target = ailment.Expr.Const(
+                            false_target.idx, self._new_jump_target[tpl][0], false_target.bits, **false_target.tags
                         )
-                if new_first_stmt is not None:
+                        changed = True
+                if changed:
+                    new_first_stmt = ailment.Stmt.ConditionalJump(
+                        first_stmt.idx,
+                        first_stmt.condition,
+                        true_target,
+                        false_target,
+                        true_target_idx=first_stmt.true_target_idx,
+                        false_target_idx=first_stmt.false_target_idx,
+                        **first_stmt.tags,
+                    )
                     stmts = list(block.statements)
                     stmts[next(i for i, stmt in enumerate(stmts) if stmt is first_stmt)] = new_first_stmt
                     block.statements = stmts
@@ -142,13 +144,15 @@ class RedundantLabelRemover:
                 if isinstance(last_stmt, ailment.Stmt.Jump) and isinstance(last_stmt.target, ailment.Expr.Const):
                     tpl = last_stmt.target.value, last_stmt.target_idx
                     if tpl in self._new_jump_target:
-                        new_last_stmt = last_stmt.copy_with(
-                            target=ailment.Expr.Const(
+                        new_last_stmt = ailment.Stmt.Jump(
+                            last_stmt.idx,
+                            ailment.Expr.Const(
                                 last_stmt.target.idx,
                                 self._new_jump_target[tpl][0],
                                 last_stmt.target.bits,
                                 **last_stmt.target.tags,
                             ),
-                            target_idx=self._new_jump_target[tpl][1],
+                            self._new_jump_target[tpl][1],
+                            **last_stmt.tags,
                         )
                         block.statements = [*block.statements[:-1], new_last_stmt]

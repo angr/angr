@@ -91,8 +91,11 @@ class TidyStackAddr(PeepholeOptimizationExprBase):
             if stackbaseoffset_const != 0:
                 if not stackbaseoffset_sign:
                     stackbaseoffset_const = -stackbaseoffset_const
-                stackbaseoffset_obj = stackbaseoffset_obj.copy_with(
-                    offset=stackbaseoffset_obj.offset + stackbaseoffset_const
+                stackbaseoffset_obj = StackBaseOffset(
+                    stackbaseoffset_obj.idx,
+                    stackbaseoffset_obj.bits,
+                    stackbaseoffset_obj.offset + stackbaseoffset_const,
+                    **stackbaseoffset_obj.tags,
                 )
             stackbaseoffset_objs.append((stackbaseoffset_sign, stackbaseoffset_obj))
 

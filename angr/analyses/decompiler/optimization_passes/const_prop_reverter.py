@@ -224,7 +224,10 @@ class ConstPropOptReverter(OptimizationPass):
 
             # Rebuild the containing statement's call expression explicitly so the new args land in the block.
             for call, call_args in new_args.items():
-                self._rewrite_call_in_block(blks[call], call.copy_with(args=call_args))
+                self._rewrite_call_in_block(
+                    blks[call],
+                    Call(call.idx, call.target, call_args, bits=call.bits, arg_vvars=call.arg_vvars, **call.tags),
+                )
 
     #
     # Handle Similar Returns

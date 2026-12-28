@@ -385,7 +385,7 @@ class Expression:
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
-    def _new_combo_register(idx: int, registers: Any, **tags: Any) -> Expression: ...
+    def _new_combo_register(idx: int, registers: Any, *, bits: int | None = ..., **tags: Any) -> Expression: ...
     @staticmethod
     def _new_phi(
         idx: int, bits: int, src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]], **tags: Any
@@ -838,7 +838,9 @@ class ComboRegister(Atom):
     @property
     def registers(self) -> list[Expression]:
         """ComboRegister.registers -- list of Register Expression instances."""
-    def __init__(self, idx: int | None, registers: list[Expression], **tags: Any) -> None: ...
+    def __init__(
+        self, idx: int | None, registers: list[Expression], *, bits: int | None = ..., **tags: Any
+    ) -> None: ...
     def copy_with(
         self,
         *,

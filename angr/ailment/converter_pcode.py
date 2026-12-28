@@ -517,7 +517,15 @@ class PCodeIRSBConverter(Converter):
         if self._statements:
             last_stmt = self._statements[-1]
             if isinstance(last_stmt, ConditionalJump) and last_stmt.false_target is None:
-                self._statements[-1] = last_stmt.copy_with(false_target=dest)
+                self._statements[-1] = ConditionalJump(
+                    last_stmt.idx,
+                    last_stmt.condition,
+                    last_stmt.true_target,
+                    dest,
+                    true_target_idx=last_stmt.true_target_idx,
+                    false_target_idx=last_stmt.false_target_idx,
+                    **last_stmt.tags,
+                )
                 return
 
         stmt = Jump(self._statement_idx, dest, ins_addr=self._manager.ins_addr)

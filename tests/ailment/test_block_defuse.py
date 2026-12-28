@@ -109,7 +109,7 @@ class TestBlockDefUse(unittest.TestCase):
         # statements are immutable: a change is a new statement written into one block
         first = b1.statements[0]
         assert isinstance(first, Assignment)
-        b1.statements[0] = first.copy_with(dst=vv(70, 11))
+        b1.statements[0] = Assignment(first.idx, vv(70, 11), first.src, **first.tags)
         assert block_defuse_is_cached(b0) is True
         assert block_defuse_is_cached(b1) is False
         assert 11 in get_vvar_deflocs([b1])

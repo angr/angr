@@ -2467,10 +2467,11 @@ class Clinic(Analysis, Serializable):
                 ):
                     # found a single successor - replace the last statement
                     assert isinstance(successors[0].addr, int)
-                    block.statements[-1] = last_stmt.copy_with(
-                        target=ailment.Expr.Const(
-                            self._ail_manager.next_atom(), successors[0].addr, last_stmt.target.bits
-                        )
+                    block.statements[-1] = ailment.Stmt.Jump(
+                        last_stmt.idx,
+                        ailment.Expr.Const(self._ail_manager.next_atom(), successors[0].addr, last_stmt.target.bits),
+                        last_stmt.target_idx,
+                        **last_stmt.tags,
                     )
 
         return ail_graph
@@ -2538,8 +2539,16 @@ class Clinic(Analysis, Serializable):
                 else:
                     call_block = ailment.Block(self.new_block_addr(), 1, statements=[call_stmt])
                     ail_graph.add_edge(block, call_block)
-                    last_stmt = last_stmt.copy_with(
-                        **{slot_name: ailment.Expr.Const(target.idx, call_block.addr, target.bits, **target.tags)}
+                    assert isinstance(last_stmt, ailment.Stmt.ConditionalJump)
+                    new_target = ailment.Expr.Const(target.idx, call_block.addr, target.bits, **target.tags)
+                    last_stmt = ailment.Stmt.ConditionalJump(
+                        last_stmt.idx,
+                        last_stmt.condition,
+                        new_target if slot_name == "true_target" else last_stmt.true_target,
+                        new_target if slot_name == "false_target" else last_stmt.false_target,
+                        true_target_idx=last_stmt.true_target_idx,
+                        false_target_idx=last_stmt.false_target_idx,
+                        **last_stmt.tags,
                     )
                     block.statements[-1] = last_stmt
 
@@ -2872,9 +2881,12 @@ class Clinic(Analysis, Serializable):
             self.variable_map.set_calling_convention(last_stmt.expr, cc)
             self.variable_map.set_prototype(last_stmt.expr, prototype)
             is_proto_guessed = True if func is None else not func.is_prototype_groundtruth_for(self.flavor)
-            block.statements[-1] = last_stmt.copy_with(
-                tags={**last_stmt.tags, "is_prototype_guessed": is_proto_guessed},
-                expr=copy_expr_with_tags(last_stmt.expr, is_prototype_guessed=is_proto_guessed),
+            block.statements[-1] = ailment.Stmt.SideEffectStatement(
+                last_stmt.idx,
+                copy_expr_with_tags(last_stmt.expr, is_prototype_guessed=is_proto_guessed),
+                ret_expr=last_stmt.ret_expr,
+                fp_ret_expr=last_stmt.fp_ret_expr,
+                **{**last_stmt.tags, "is_prototype_guessed": is_proto_guessed},
             )
 
         return ail_graph
@@ -3612,7 +3624,9 @@ class Clinic(Analysis, Serializable):
                 reg_name=self.project.arch.translate_register_name(fp_reg_offset, size=ret_bytes),
                 ins_addr=last_stmt.tags.get("ins_addr"),
             )
-            block.statements[-1] = last_stmt.copy_with(fp_ret_expr=fp_ret_expr, ret_expr=None)
+            block.statements[-1] = ailment.Stmt.SideEffectStatement(
+                last_stmt.idx, last_stmt.expr, ret_expr=None, fp_ret_expr=fp_ret_expr, **last_stmt.tags
+            )
 
     @staticmethod
     def _find_fp_ret_in_successors(
@@ -5138,15 +5152,19 @@ class Clinic(Analysis, Serializable):
                         )
                         old_cc = self.variable_map.calling_convention(old_call)
                         old_proto = self.variable_map.prototype(old_call)
-                        call_stmt = last_stmt.copy_with(
-                            expr=ailment.Expr.Call(
+                        call_stmt = ailment.Stmt.SideEffectStatement(
+                            last_stmt.idx,
+                            ailment.Expr.Call(
                                 old_call.idx,
                                 new_target,
                                 args=old_call.args,
                                 arg_vvars=old_call.arg_vvars,
                                 bits=old_call.bits,
                                 **old_call.tags,
-                            )
+                            ),
+                            ret_expr=last_stmt.ret_expr,
+                            fp_ret_expr=last_stmt.fp_ret_expr,
+                            **last_stmt.tags,
                         )
                         if old_cc is not None:
                             self.variable_map.set_calling_convention(call_stmt.expr, old_cc)
@@ -6229,7 +6247,12 @@ class Clinic(Analysis, Serializable):
             and isinstance(new_block.statements[-1].target, ailment.Expr.Const)
             and not patched_block.statements[-1].likes(new_block.statements[-1])
         ):
-            new_block.statements[-1] = new_block.statements[-1].copy_with(target=patched_block.statements[-1].target)
+            new_block.statements[-1] = ailment.Stmt.Jump(
+                new_block.statements[-1].idx,
+                patched_block.statements[-1].target,
+                new_block.statements[-1].target_idx,
+                **new_block.statements[-1].tags,
+            )
         if (
             isinstance(patched_block.statements[-1], ailment.Stmt.ConditionalJump)
             and isinstance(patched_block.statements[-1].true_target, ailment.Expr.Const)
@@ -6239,9 +6262,14 @@ class Clinic(Analysis, Serializable):
             and isinstance(new_block.statements[-1].false_target, ailment.Expr.Const)
             and not patched_block.statements[-1].likes(new_block.statements[-1])
         ):
-            new_block.statements[-1] = new_block.statements[-1].copy_with(
-                true_target=patched_block.statements[-1].true_target,
-                false_target=patched_block.statements[-1].false_target,
+            new_block.statements[-1] = ailment.Stmt.ConditionalJump(
+                new_block.statements[-1].idx,
+                new_block.statements[-1].condition,
+                patched_block.statements[-1].true_target,
+                patched_block.statements[-1].false_target,
+                true_target_idx=new_block.statements[-1].true_target_idx,
+                false_target_idx=new_block.statements[-1].false_target_idx,
+                **new_block.statements[-1].tags,
             )
 
         return True

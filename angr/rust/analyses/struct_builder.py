@@ -43,8 +43,8 @@ class StructBuilder(Analysis):
                 else:
                     value = bv[bv.size() - 1 : bv.size() - bits].concrete_value
                     leftover_value = bv[bv.size() - bits - 1 : 0].concrete_value
-                leftover = data.copy_with(bits=bv.size() - bits, value=leftover_value)
-                return data.copy_with(bits=bits, value=value), leftover
+                leftover = Const(data.idx, leftover_value, bv.size() - bits, **data.tags)
+                return Const(data.idx, value, bits, **data.tags), leftover
             if isinstance(data, Load) and isinstance(data.addr, UnaryOp) and data.addr.op == UnaryOpKind.Reference:
                 size = bits // self.project.arch.byte_width
                 leftover_size = (data.bits - bits) // self.project.arch.byte_width
@@ -103,8 +103,11 @@ class StructBuilder(Analysis):
                 return None
             if isinstance(ptr_expr, Const):
                 for i in range(len_expr.value_int):
-                    ele_expr = ptr_expr.copy_with(
-                        value=ptr_expr.value + ele_ty.size // 8 * i, tags={**ptr_expr.tags, "type": ele_ty}
+                    ele_expr = Const(
+                        ptr_expr.idx,
+                        ptr_expr.value + ele_ty.size // 8 * i,
+                        ptr_expr.bits,
+                        **{**ptr_expr.tags, "type": ele_ty},
                     )
                     elements.append(ele_expr)
             elif vvar := unwrap_stack_vvar_reference(ptr_expr):
