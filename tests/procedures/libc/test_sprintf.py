@@ -50,17 +50,26 @@ class TestSprintf(unittest.TestCase):
         sprintf.execute(state, arguments=[out, fmt_addr, claripy.BVV(value, 64)])
         return state.solver.eval(state.memory.load(out, 32), cast_to=bytes).split(b"\x00")[0]
 
-    def _snprintf(self, fmt, size, *values):
+    def _run_snprintf(self, fmt, size, *values, checked=False):
         p = angr.load_shellcode(b"\x90", arch="amd64")
         state = p.factory.blank_state()
         fmt_addr, out = 0x200000, 0x300000
         state.memory.store(fmt_addr, fmt + b"\x00")
         state.memory.store(out, b"\xff" * 16)
-        snprintf = angr.SIM_PROCEDURES["libc"]["snprintf"]()
-        result = snprintf.execute(
-            state,
-            arguments=[out, size, fmt_addr, *(claripy.BVV(value, 64) for value in values)],
-        )
+        if state.solver.symbolic(size):
+            state.add_constraints(claripy.Or(size == 0, size == 4))
+        if checked:
+            proc = angr.SIM_PROCEDURES["libc"]["__snprintf_chk"]()
+            # maxlen bounds the output; slen describes the destination's capacity.
+            args = [out, size, 0, 16, fmt_addr]
+        else:
+            proc = angr.SIM_PROCEDURES["libc"]["snprintf"]()
+            args = [out, size, fmt_addr]
+        result = proc.execute(state, arguments=[*args, *(claripy.BVV(value, 64) for value in values)])
+        return state, result, out
+
+    def _snprintf(self, fmt, size, *values, checked=False):
+        state, result, out = self._run_snprintf(fmt, size, *values, checked=checked)
         return (
             state.solver.eval(state.memory.load(out, 16), cast_to=bytes),
             state.solver.eval(result.ret_expr),
@@ -85,6 +94,50 @@ class TestSprintf(unittest.TestCase):
         out, ret = self._snprintf(b"%d", 4, 42)
         assert ret == 2
         assert out[:4] == b"42\x00\xff"
+
+    def test_snprintf_chk_bounds_and_varargs(self):
+        for size in (0, 1, 4, 7, 9):
+            with self.subTest(size=size):
+                out, ret = self._snprintf(b"%d-%d", size, 123, 45, checked=True)
+                expected = b"123-45"[: max(0, size - 1)] + (b"\x00" if size else b"")
+                assert ret == 6
+                assert out == expected.ljust(16, b"\xff")
+
+    def test_snprintf_chk_calling_convention(self):
+        p = angr.load_shellcode(b"\x90", arch="amd64")
+        state = p.factory.blank_state()
+        fmt, dst = 0x200000, 0x300000
+        state.memory.store(fmt, b"%d-%d\x00")
+        state.memory.store(dst, b"\xff" * 16)
+        # The second variadic argument is passed on the stack on AMD64.
+        state.regs.rdi, state.regs.rsi, state.regs.rdx = dst, 5, 0
+        state.regs.rcx, state.regs.r8, state.regs.r9 = 16, fmt, 123
+        state.memory.store(state.regs.rsp + 8, claripy.BVV(45, 64), endness=state.arch.memory_endness)
+        proc = angr.SIM_LIBRARIES["libc.so.6"][0].get("__snprintf_chk", p.arch)
+        succ = p.factory.procedure_engine.process(state, procedure=proc, ret_to=0x1000)
+        assert len(succ.flat_successors) == 1
+        result = succ.flat_successors[0]
+        assert result.solver.eval_one(result.regs.eax) == 6
+        assert result.solver.eval_one(result.memory.load(dst, 16), cast_to=bytes) == b"123-\x00" + b"\xff" * 11
+
+    def test_snprintf_empty_format(self):
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                out, ret = self._snprintf(b"", 4, checked=checked)
+                assert ret == 0
+                assert out == b"\x00" + b"\xff" * 15
+
+    def test_snprintf_symbolic_size_is_constrained(self):
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                size = claripy.BVS("size", 64)
+                state, result, out = self._run_snprintf(b"abcdef", size, checked=checked)
+                sizes = state.solver.eval_upto(size, 2)
+                assert len(sizes) == 1
+                assert sizes[0] in (0, 4)
+                expected = b"abc\x00" if sizes[0] else b""
+                assert state.solver.eval(result.ret_expr) == 6
+                assert state.solver.eval(state.memory.load(out, 16), cast_to=bytes) == expected.ljust(16, b"\xff")
 
     def test_sprintf_hex_octal(self):
         # f"{c_val:x}"[2:] used to drop the first two digits (0xff -> "")
