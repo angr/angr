@@ -440,6 +440,7 @@ class SimProcedure:
             base_session = copy.deepcopy(
                 self._va_arg_base_session if self._va_arg_base_session is not None else self.arg_session
             )
+            assert self.arch is not None
             slot_ty = SimTypeNum(self.arch.bits, signed=False)
             for _ in range(index):
                 self.cc.next_arg(base_session, slot_ty)
