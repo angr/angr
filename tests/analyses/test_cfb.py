@@ -208,6 +208,31 @@ class CFBlanketTests(TestCase):
         for a, o in added:
             assert cfb._blanket[a] is o
 
+    def test_floor_items_and_ceiling_items(self):
+        p = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), load_options={"auto_load_libs": False})
+        p.analyses.CFGFast(normalize=True)
+        cfb = p.analyses.CFB()
+        items = cfb.items()
+        assert len(items) > 64
+        assert [addr for addr, _ in items] == sorted(addr for addr, _ in items)
+
+        # an address between two neighboring keys
+        idx = next(i for i in range(32, len(items) - 1) if items[i + 1][0] - items[i][0] > 1)
+        addr = items[idx][0] + 1
+
+        assert list(cfb.floor_items()) == items
+        assert list(cfb.floor_items(addr)) == items[idx:]
+        assert list(cfb.floor_items(addr, reverse=True)) == items[idx:][::-1]
+        # there is no key at or below the address
+        assert list(cfb.floor_items(items[0][0] - 1)) == items
+
+        assert list(cfb.ceiling_items()) == items
+        assert list(cfb.ceiling_items(addr)) == items[: idx + 2]
+        assert list(cfb.ceiling_items(addr, include_first=False)) == items[: idx + 1]
+        assert list(cfb.ceiling_items(addr, reverse=True)) == items[: idx + 2][::-1]
+        # there is no key at or above the address
+        assert list(cfb.ceiling_items(items[-1][0] + 1)) == items
+
     def test_cfgfast_streaming_keeps_blanket_nonoverlapping(self):
         for arch, binary in (("x86_64", "fauxware"), ("armel", "fauxware")):
             p = angr.Project(os.path.join(test_location, arch, binary), load_options={"auto_load_libs": False})

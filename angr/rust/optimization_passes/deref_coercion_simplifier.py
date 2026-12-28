@@ -110,9 +110,7 @@ class DerefCoercionSimplifier(OptimizationPass, SRDAMixin, CFAMixin):
 
             new_args.extend(args)
             if changed:
-                new_call = call.copy()
-                new_call.args = new_args
-                return new_call
+                return call.copy_with(args=new_args)
         return call
 
     def _check(self):

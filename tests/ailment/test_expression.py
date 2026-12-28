@@ -255,12 +255,10 @@ class TestExpression(unittest.TestCase):
         assert StackBaseOffset(0, 32, -(2**32) - 8).offset == -8
         assert StackBaseOffset(0, 32, 2**33 + 8).offset == 8
 
-        # The offset setter normalizes as well.
+        # copy_with() normalizes as well.
         sbo = StackBaseOffset(0, 64, -16)
-        sbo.offset = 2**64 - 8
-        assert sbo.offset == -8
-        sbo.offset = -(2**64)
-        assert sbo.offset == 0
+        assert sbo.copy_with(offset=2**64 - 8).offset == -8
+        assert sbo.copy_with(offset=-(2**64)).offset == 0
 
         # Raw and normalized forms are the same expression.
         assert StackBaseOffset(0, 64, 2**64 - 8) == StackBaseOffset(0, 64, -8)
@@ -289,11 +287,10 @@ class TestExpression(unittest.TestCase):
         assert MAX_POINTSTO_BITS // 8 > MAX_ACCESS_SIZE
         assert UNDETERMINED_SIZE * 8 != MAX_POINTSTO_BITS
 
-    def test_load_bits_setter_updates_size(self):
+    def test_load_copy_with_bits_updates_size(self):
         # a Load's size is its bit width; everything that reports a size -- the getter, repr, __eq__, __hash__ and
-        # serialization -- must follow the bits setter.
-        load = Load(0, Const(1, 0x400000, 64), 4, "Iend_LE")
-        load.bits = 64
+        # serialization -- must follow copy_with(bits=...).
+        load = Load(0, Const(1, 0x400000, 64), 4, "Iend_LE").copy_with(bits=64)
 
         assert load.size == 8
         assert "size=8" in repr(load)

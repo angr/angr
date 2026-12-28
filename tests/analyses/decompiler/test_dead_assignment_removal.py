@@ -465,6 +465,23 @@ class TestDeadCycleThroughTemporary(unittest.TestCase):
         assert {1, 2, 3} <= _assigned_varids(stmts)
 
 
+class TestLiveCallDestination(unittest.TestCase):
+    def test_call_result_in_a_live_stack_variable_is_kept(self):
+        bin_path = os.path.join(test_location, "x86_64", "windows", "call_result_in_live_stack_variable.exe")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        proj._languages = ["rust"]
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions()
+        # the upgraded callee returns a struct through a hidden pointer, so the call defines a stack variable
+        options = [("upgrade_hidden_ptrarg_to_retval", True)]
+        proj.analyses.Decompiler(proj.kb.functions["copy_or_clear_record"], cfg=cfg.model, options=options)
+        dec = proj.analyses.Decompiler(proj.kb.functions["sum_record_fields"], cfg=cfg.model, options=options)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        # the call also defines the registers that it clobbers, and these definitions are dead
+        assert re.search(r"^\s*\w+ = copy_or_clear_record\(\w+\);$", dec.codegen.text, re.MULTILINE), dec.codegen.text
+
+
 class TestPackerFillerDecompilation(unittest.TestCase):
     def test_xchg_filler_decompiles_quickly(self):
         # issue #6968: 0x91 (xchg ecx, eax) filler decodes cleanly, so CFGFast happily builds one long chain of

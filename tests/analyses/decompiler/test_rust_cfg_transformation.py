@@ -107,6 +107,40 @@ class TestRustCFGTransformation(unittest.TestCase):
         assert doomed not in graph
         assert not _dangling_terminators(graph)
 
+    @staticmethod
+    def _graph_with_entry():
+        """orphan -> entry -> body: an optimization pass's entry block with one block left without predecessors in
+        front of it."""
+        m = Manager()
+        orphan = Block(0x80, 1, statements=[Jump(m.next_atom(), Const(m.next_atom(), 0x100, 64), ins_addr=0x80)])
+        entry = Block(0x100, 1, statements=[Jump(m.next_atom(), Const(m.next_atom(), 0x200, 64), ins_addr=0x100)])
+        body = Block(0x200, 1, statements=[])
+        graph = networkx.DiGraph()
+        graph.add_edge(orphan, entry)
+        graph.add_edge(entry, body)
+        transformer = CFGTransformationMixin(graph)
+        transformer.entry_node_addr = (entry.addr, entry.idx)
+        return orphan, entry, body, graph, transformer
+
+    def test_entry_block_is_not_removed(self):
+        # the decompiler finds the entry block by its address after the optimization passes
+        _, entry, _, graph, transformer = self._graph_with_entry()
+        edges = set(graph.edges)
+
+        assert not transformer.remove_block(entry)
+
+        assert set(graph.edges) == edges
+
+    def test_entry_block_is_not_removed_as_an_orphaned_successor(self):
+        orphan, entry, body, graph, transformer = self._graph_with_entry()
+
+        assert transformer.remove_block(orphan)
+
+        assert orphan not in graph
+        assert entry in graph
+        assert body in graph
+        assert graph.has_edge(entry, body)
+
 
 if __name__ == "__main__":
     unittest.main()

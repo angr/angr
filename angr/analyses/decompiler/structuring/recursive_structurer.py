@@ -13,6 +13,7 @@ from angr.analyses.decompiler.jumptable_entry_condition_rewriter import JumpTabl
 from angr.analyses.decompiler.redundant_label_remover import RedundantLabelRemover
 from angr.analyses.decompiler.region_overlay import RegionOverlay
 from angr.analyses.decompiler.structurer_nodes import BaseNode
+from angr.analyses.decompiler.utils import switch_jump_tables
 from angr.utils.graph import GraphUtils
 
 from .dream import DreamStructurer
@@ -58,6 +59,7 @@ class RecursiveStructurer(Analysis):
         self._analyze()
 
     def _analyze(self):
+        self._jump_tables = switch_jump_tables(self.kb.cfgs["CFGFast"].jump_tables, self._region.manager.graph)
         self._case_entry_to_switch_head: dict[int, int] = self._get_switch_case_entries()
         self.result_incomplete = False
         self.structuring_failures = []
@@ -112,7 +114,7 @@ class RecursiveStructurer(Analysis):
                         case_entry_to_switch_head=self._case_entry_to_switch_head,
                         func=self.function,
                         parent_region=parent_region,
-                        jump_tables=self.kb.cfgs["CFGFast"].jump_tables,
+                        jump_tables=self._jump_tables,
                         ail_manager=self.ail_manager,
                         **self.structurer_options,
                     )
@@ -185,8 +187,7 @@ class RecursiveStructurer(Analysis):
         entries = {}
         func_block_addrs = self.function.block_addrs_set
 
-        jump_tables = self.kb.cfgs["CFGFast"].jump_tables
-        for jump_table_head_addr, jumptable in jump_tables.items():
+        for jump_table_head_addr, jumptable in self._jump_tables.items():
             if jump_table_head_addr not in func_block_addrs:
                 continue
             assert jumptable.jumptable_entries is not None

@@ -3,6 +3,8 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
+from angr.utils.vex import block_branch_ins_addr
+
 from .plugin import KnowledgeBasePlugin
 
 if TYPE_CHECKING:
@@ -222,10 +224,12 @@ class Comments(KnowledgeBasePlugin, dict):
                 if caller.get_call_target(site) != addr:
                     continue
                 node = cfg.get_any_node(site) if cfg is not None else None
-                if node is not None and node.instruction_addrs:
-                    out.add(node.instruction_addrs[-1])
-                else:
-                    out.add(site)
+                call_insn_addr = (
+                    block_branch_ins_addr(node.instruction_addrs, node.addr, node.size, kb.project.arch)
+                    if node is not None
+                    else None
+                )
+                out.add(site if call_insn_addr is None else call_insn_addr)
         return out
 
 

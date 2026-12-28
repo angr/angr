@@ -43,7 +43,7 @@ class TestDecompilationNotes(unittest.TestCase):
 
         ccc_funcs = set(decompiled_funcs) | set(deobfuscators)
         for root in tuple(ccc_funcs):
-            ccc_funcs |= networkx.descendants(proj.kb.functions.callgraph, root)
+            ccc_funcs |= networkx.descendants(proj.kb.functions.callgraph.to_networkx(), root)
         proj.analyses.CompleteCallingConventions(prioritize_func_addrs=ccc_funcs, skip_other_funcs=True)
 
         type1_deobfuscator = proj.kb.functions[0x140001A90]

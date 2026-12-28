@@ -471,56 +471,33 @@ impl<'py> FromPyObject<'_, 'py> for Tags {
 /// `tags.items()`, `k in tags`, `iter(tags)`, `len(tags)`, `**tags`, and
 /// equality.
 ///
-/// When constructed with a ``parent`` back-reference (the owning AIL
-/// object), mutations on the view are written back to the parent's `.tags`
-/// attribute -- so ``expr.tags["foo"] = bar`` actually persists.
+/// The view an expression or statement hands out is read-only: AIL objects are immutable from
+/// Python, so ``expr.tags["foo"] = bar`` raises. A ``copy()`` of it is an ordinary writable mapping.
 #[pyclass(name = "Tags", module = "angr.rustylib.ailment", from_py_object)]
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct TagsView {
     inner: Tags,
-    /// Owning AIL object. When set, mutations call back through the parent's
-    /// `tags` setter so updates persist on the original instance.
-    parent: Option<Py<PyAny>>,
-    /// The view of an immutable owner (a statement): every mutator raises.
+    /// The view of an immutable owner (an expression or statement): every mutator raises.
     read_only: bool,
-}
-
-impl Clone for TagsView {
-    fn clone(&self) -> Self {
-        Python::attach(|py| Self {
-            inner: self.inner.clone(),
-            parent: self.parent.as_ref().map(|p| p.clone_ref(py)),
-            read_only: self.read_only,
-        })
-    }
 }
 
 impl TagsView {
     pub fn new(tags: Tags) -> Self {
         Self {
             inner: tags,
-            parent: None,
-            read_only: false,
-        }
-    }
-    pub fn with_parent(tags: Tags, parent: Py<PyAny>) -> Self {
-        Self {
-            inner: tags,
-            parent: Some(parent),
             read_only: false,
         }
     }
     pub fn read_only(tags: Tags) -> Self {
         Self {
             inner: tags,
-            parent: None,
             read_only: true,
         }
     }
     fn check_writable(&self) -> PyResult<()> {
         if self.read_only {
             return Err(PyTypeError::new_err(
-                "the tags of a Statement are read-only; use Statement.copy_with(tags=...)",
+                "the tags of an AIL expression or statement are read-only; use copy_with(tags=...)",
             ));
         }
         Ok(())
@@ -531,21 +508,6 @@ impl TagsView {
     pub fn inner(&self) -> &Tags {
         &self.inner
     }
-
-    /// Push the local Tags state back to the parent (if any).
-    fn flush_to_parent(&self, py: Python<'_>) -> PyResult<()> {
-        if let Some(parent) = &self.parent {
-            // Build a fresh TagsView holding the current state (without a
-            // back-reference to avoid infinite recursion).
-            let snapshot = TagsView {
-                inner: self.inner.clone(),
-                parent: None,
-                read_only: false,
-            };
-            parent.bind(py).setattr("tags", snapshot)?;
-        }
-        Ok(())
-    }
 }
 
 #[pymethods]
@@ -555,7 +517,6 @@ impl TagsView {
     fn new_py(mapping: Option<Tags>) -> PyResult<Self> {
         Ok(Self {
             inner: mapping.unwrap_or_default(),
-            parent: None,
             read_only: false,
         })
     }
@@ -592,19 +553,19 @@ impl TagsView {
         Ok(default)
     }
 
-    fn __setitem__(&mut self, py: Python<'_>, key: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+    fn __setitem__(&mut self, key: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
         self.check_writable()?;
         self.inner.set_from_py(key, &value)?;
-        self.flush_to_parent(py)
+        Ok(())
     }
 
-    fn __delitem__(&mut self, py: Python<'_>, key: &str) -> PyResult<()> {
+    fn __delitem__(&mut self, key: &str) -> PyResult<()> {
         self.check_writable()?;
         if !self.inner.has(key) {
             return Err(PyKeyError::new_err(key.to_string()));
         }
         self.inner.clear(key);
-        self.flush_to_parent(py)
+        Ok(())
     }
 
     fn keys(&self) -> Vec<String> {
@@ -644,15 +605,13 @@ impl TagsView {
     fn update(&mut self, py: Python<'_>, other: Tags) -> PyResult<()> {
         self.check_writable()?;
         self.inner.merge(py, other);
-        self.flush_to_parent(py)
+        Ok(())
     }
 
     fn copy(&self) -> Self {
-        // Copies detach from the parent -- mutating the copy must NOT
-        // ripple back to the original.
+        // A copy is a mapping of its own, and writable.
         Self {
             inner: self.inner.clone(),
-            parent: None,
             read_only: false,
         }
     }
@@ -668,7 +627,6 @@ impl TagsView {
         if self.inner.has(key) {
             let v = self.inner.get_py(py, key)?;
             self.inner.clear(key);
-            self.flush_to_parent(py)?;
             return Ok(v);
         }
         Ok(default)
@@ -685,7 +643,6 @@ impl TagsView {
             return Ok(v);
         }
         self.inner.set_from_py(key, &default)?;
-        self.flush_to_parent(py)?;
         Ok(default)
     }
 
@@ -712,7 +669,6 @@ impl TagsView {
         merged.merge(py, other);
         Self {
             inner: merged,
-            parent: None,
             read_only: false,
         }
     }
@@ -721,7 +677,6 @@ impl TagsView {
         other.merge(py, self.inner.clone());
         Self {
             inner: other,
-            parent: None,
             read_only: false,
         }
     }

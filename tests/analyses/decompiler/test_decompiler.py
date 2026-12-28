@@ -51,7 +51,7 @@ from angr.analyses.decompiler.structuring.phoenix import MultiStmtExprMode
 from angr.calling_conventions import default_cc
 from angr.codenode import FuncNode
 from angr.knowledge_base import KnowledgeBaseSnapshot
-from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
+from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType, MemoryDataSort
 from angr.knowledge_plugins.functions.function import Function, PrototypeSource
 from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
 from angr.sim_type import (
@@ -2527,7 +2527,8 @@ class TestDecompiler(unittest.TestCase):
         # a region-scoped CFG subtly changes the recovered return type of align_nstrftime, so the
         # whole-binary CFG must stay; CompleteCallingConventions is scoped to the call tree instead.
         cfg = proj.analyses.CFGFast(normalize=True)
-        funcs = networkx.descendants(proj.kb.functions.callgraph, 0x40ADE4) | {0x40ADE4}  # print_long_format
+        callgraph = proj.kb.functions.callgraph.to_networkx()
+        funcs = networkx.descendants(callgraph, 0x40ADE4) | {0x40ADE4}  # print_long_format
         proj.analyses.CompleteCallingConventions(cfg=cfg, prioritize_func_addrs=funcs, skip_other_funcs=True)
         return proj
 
@@ -6135,6 +6136,28 @@ class TestDecompiler(unittest.TestCase):
             assert f"case {i}:" in d.codegen.text
         assert "default:" in d.codegen.text
 
+    def test_decompiling_abnormal_switch_cases_sharing_heads(self, decompiler_options=None):
+        # Two heads both end with `cmp eax, 3` and branch to the same two dispatch blocks, so fixing the heads of one
+        # switch rewrites the predecessors of the other. The third switch has its own two heads.
+        bin_path = os.path.join(test_location, "i386", "switch_cases_sharing_heads")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        f = proj.kb.functions["switch_cases_sharing_heads"]
+        multi_head_dispatches = [
+            node for node in f.graph.nodes if node.addr in cfg.model.jump_tables and f.graph.in_degree[node] == 2
+        ]
+        assert len(multi_head_dispatches) == 3
+
+        d = proj.analyses[Decompiler].prep(fail_fast=True)(f, cfg=cfg.model, options=decompiler_options)
+        print_decompilation_result(d)
+        assert d.codegen is not None and d.codegen.text is not None
+        assert not d.structuring_failures
+        text = d.codegen.text
+        assert text.count("switch (") == 3
+        assert "switch (a1 & 3)" in text
+        for value in (10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33, 99):
+            assert f"return {value};" in text
+
     def test_decompiling_ite_function_arguments_missing_assignments(self, decompiler_options=None):
         # https://github.com/angr/angr/issues/5077
         bin_path = os.path.join(test_location, "x86_64", "test_cmovneq")
@@ -7779,6 +7802,48 @@ class TestDecompiler(unittest.TestCase):
         m = re.search(r"int (v\d+);\s*// \[bp\+0xb\]", text)
         assert m is not None
         assert f"*(char *)((void*)&{m.group(1)} + 3)" in text
+
+    def test_decompilation_does_not_add_code_to_memory_data(self, decompiler_options=None):
+        # _start passes the addresses of three functions to __libc_start_main, and main calls functions directly
+        bin_path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True, data_references=False)
+        old_addrs = set(cfg.model.memory_data)
+
+        for name in ("_start", "main"):
+            dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+                cfg.functions[name], cfg=cfg.model, options=decompiler_options
+            )
+            assert dec.codegen is not None and dec.codegen.text, f"Failed to decompile function {name}."
+            print_decompilation_result(dec)
+
+        added = {addr: (md.sort, md.content) for addr, md in cfg.model.memory_data.items() if addr not in old_addrs}
+        assert added == {
+            0x400915: (MemoryDataSort.String, b"Username: "),
+            0x400920: (MemoryDataSort.String, b"Password: "),
+        }
+
+    def test_decompilation_does_not_add_thumb_callee_as_string(self, decompiler_options=None):
+        # The bytes at the odd address of __wrap_atexit are 20 70 47 00, which look like the string " pG"
+        bin_path = os.path.join(test_location, "armel", "i2c_master_read-nucleol152re.elf")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        start_addr, atexit_addr = 0x80001E1, 0x800106B
+        cfg = proj.analyses[CFGFast].prep()(
+            normalize=True,
+            regions=[(0x80001E0, 0x8000228), (0x800106A, 0x800106E)],
+            function_starts=[start_addr, atexit_addr],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+            cfg.functions[start_addr], cfg=cfg.model, options=decompiler_options
+        )
+        assert dec.codegen is not None and dec.codegen.text, "Failed to decompile function _start."
+        print_decompilation_result(dec)
+        assert cfg.functions[atexit_addr].name in dec.codegen.text
+        assert atexit_addr not in cfg.model.memory_data
 
 
 if __name__ == "__main__":

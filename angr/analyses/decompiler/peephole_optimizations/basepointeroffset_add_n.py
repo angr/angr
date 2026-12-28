@@ -29,8 +29,6 @@ class BasePointerOffsetAddN(PeepholeOptimizationExprBase):
             if offset > max_int:
                 offset -= 1 << self.project.arch.bits
 
-            r = expr.operands[0].copy()
-            r.offset = offset
-            return r
+            return expr.operands[0].copy_with(offset=offset)
 
         return None

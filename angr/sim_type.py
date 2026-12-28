@@ -4522,7 +4522,9 @@ def _decl_to_type(
 
 def _parse_const(c, arch=None, extra_types=None):
     if type(c) is c_ast.Constant:
-        return int(c.value, base=0)
+        # base=0 rejects C's u and l suffixes and its octal form, a leading 0
+        value = c.value.rstrip("uUlL")
+        return int(value, 8 if value.startswith("0") and value.isdigit() else 0)
     if type(c) is c_ast.BinaryOp:
         if c.op == "+":
             return _parse_const(c.children()[0][1], arch, extra_types) + _parse_const(

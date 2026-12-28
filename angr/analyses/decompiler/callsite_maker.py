@@ -353,9 +353,7 @@ class CallSiteMaker:
         # simplification steps in the future, which may decide to remove statements that store arguments on the stack.
         if stack_arg_locs:
             assert self._stack_pointer_tracker is not None
-            sp_offset = self._stack_pointer_tracker.offset_before(
-                call_expr.tags["ins_addr"], self.project.arch.sp_offset
-            )
+            sp_offset = self._sp_offset_at_call(call_expr.tags)
             if sp_offset is None:
                 l.warning(
                     "Failed to calculate the stack pointer offset at pc %#x. You may find redundant Store statements.",
@@ -433,15 +431,13 @@ class CallSiteMaker:
                     and not isinstance(ret_expr, Expr.VirtualVariable)
                     and ret_expr.bits > ret_type_bits
                 ):
-                    ret_expr = ret_expr.copy()
-                    ret_expr.bits = ret_type_bits
+                    ret_expr = ret_expr.copy_with(bits=ret_type_bits)
                 if (
                     fp_ret_expr is not None
                     and not isinstance(fp_ret_expr, Expr.VirtualVariable)
                     and fp_ret_expr.bits > ret_type_bits
                 ):
-                    fp_ret_expr = fp_ret_expr.copy()
-                    fp_ret_expr.bits = ret_type_bits
+                    fp_ret_expr = fp_ret_expr.copy_with(bits=ret_type_bits)
 
         tags = call_expr.tags.copy()
         tags.pop("arg_vvars", None)
@@ -467,12 +463,12 @@ class CallSiteMaker:
                 hidden_result = None
         if isinstance(last_stmt, Stmt.Assignment):
             if not new_call.bits:
-                new_call.bits = last_stmt.src.bits
+                new_call = new_call.copy_with(bits=last_stmt.src.bits)
             new_stmt = Stmt.Assignment(last_stmt.idx, last_stmt.dst, new_call, **last_stmt.tags)
         elif stack_result is not None:
             # the callee leaves its result in the caller's frame (Go's ABI0): the call defines that slot
             sp_offset, size = stack_result
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = new_call.copy_with(bits=size * self.project.arch.byte_width)
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 Expr.StackBaseOffset(self._atom_idx(), self.project.arch.bits, sp_offset),
@@ -486,7 +482,7 @@ class CallSiteMaker:
             ptr_loc, size = hidden_result
             if ret_expr is not None:
                 new_stmts.append(Stmt.Assignment(self._atom_idx(), ret_expr, self._reg_expr(ptr_loc, tags), **tags))
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = new_call.copy_with(bits=size * self.project.arch.byte_width)
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 self._reg_expr(ptr_loc, tags),
@@ -498,9 +494,9 @@ class CallSiteMaker:
         else:
             if not new_call.bits:
                 if ret_expr is not None:
-                    new_call.bits = ret_expr.bits
+                    new_call = new_call.copy_with(bits=ret_expr.bits)
                 elif fp_ret_expr is not None:
-                    new_call.bits = fp_ret_expr.bits
+                    new_call = new_call.copy_with(bits=fp_ret_expr.bits)
             new_stmt = Stmt.SideEffectStatement(
                 call_expr.idx,
                 new_call,
@@ -557,7 +553,7 @@ class CallSiteMaker:
         locs = self._expand_arglocs([ret_loc]) if ret_loc is not None else []
         if not locs or not all(isinstance(loc, SimStackArg) for loc in locs):
             return None
-        sp_base = self._stack_pointer_tracker.offset_before(call_expr.tags["ins_addr"], self.project.arch.sp_offset)
+        sp_base = self._sp_offset_at_call(call_expr.tags)
         if sp_base is None:
             return None
         if sp_base >= (1 << (self.project.arch.bits - 1)):
@@ -648,6 +644,18 @@ class CallSiteMaker:
 
         return None
 
+    def _sp_offset_at_call(self, tags) -> int | None:
+        """
+        The stack pointer offset at a call. A tail call whose jump has a delay slot (MIPS `jr` with the epilogue's
+        `addiu $sp` in the slot) carries the delay-slot instruction in `sp_after_ins_addr`; the stack pointer after it is
+        the one the callee sees.
+        """
+        assert self._stack_pointer_tracker is not None
+        sp_after_ins_addr = tags.get("sp_after_ins_addr")
+        if sp_after_ins_addr is not None:
+            return self._stack_pointer_tracker.offset_after(sp_after_ins_addr, self.project.arch.sp_offset)
+        return self._stack_pointer_tracker.offset_before(tags["ins_addr"], self.project.arch.sp_offset)
+
     def _resolve_stack_argument(self, call_stmt: Expr.Call, arg_loc: SimStackArg, cc: SimCC | None) -> tuple[Any, Any]:
         assert self._stack_pointer_tracker is not None
 
@@ -662,7 +670,7 @@ class CallSiteMaker:
 
         call_addr = call_stmt.tags.get("ins_addr", None)
         assert call_addr is not None
-        sp_base = self._stack_pointer_tracker.offset_before(call_addr, self.project.arch.sp_offset)
+        sp_base = self._sp_offset_at_call(call_stmt.tags)
         if sp_base is not None:
             sp_offset = sp_base + offset
             if sp_offset >= (1 << (self.project.arch.bits - 1)):

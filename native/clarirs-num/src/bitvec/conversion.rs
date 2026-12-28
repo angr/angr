@@ -17,7 +17,7 @@ impl From<(u64, u32)> for BitVec {
 
         let mut words = SmallVec::new();
         words.push(truncated_value);
-        BitVec::new(words, length).expect("BitVec::new is infallible")
+        BitVec::new(words, length)
     }
 }
 
@@ -33,7 +33,7 @@ impl From<(BigUint, u32)> for BitVec {
 
         // A zero value yields an empty digit list, which `new` pads out.
         let digits: SmallVec<[u64; 1]> = truncated.iter_u64_digits().collect();
-        BitVec::new(digits, length).expect("BitVec::new is infallible")
+        BitVec::new(digits, length)
     }
 }
 
@@ -132,11 +132,11 @@ mod tests {
     #[test]
     fn test_to_biguint_word_order_and_padding() {
         let words = [0x0123_4567_89ab_cdef, 0, 0xfedc_ba98_7654_3210, 0x1f];
-        let value = BitVec::new(SmallVec::from_slice(&words), 197).unwrap();
+        let value = BitVec::new(SmallVec::from_slice(&words), 197);
         assert_eq!(value.to_biguint().to_u64_digits(), words);
 
         // High zero words are padding, but an interior zero keeps its place.
-        let padded = BitVec::new(SmallVec::from_slice(&words), 4096).unwrap();
+        let padded = BitVec::new(SmallVec::from_slice(&words), 4096);
         assert_eq!(padded.to_biguint(), value.to_biguint());
         assert_eq!(BitVec::from((u64::MAX, 4096)).to_biguint(), u64::MAX.into());
         assert_eq!(BitVec::zeros(4096).to_biguint(), BigUint::zero());

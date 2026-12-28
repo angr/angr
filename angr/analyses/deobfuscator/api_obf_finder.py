@@ -5,7 +5,7 @@ import logging
 import string
 from enum import IntEnum
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import networkx
 
@@ -31,6 +31,9 @@ from angr.sim_variable import SimMemoryVariable
 
 from .api_obf_type2_finder import APIObfuscationType2Finder
 from .hash_lookup_api_deobfuscator import HashLookupAPIDeobfuscator
+
+if TYPE_CHECKING:
+    from angr.knowledge_plugins.functions.callgraph import CallGraph
 
 _l = logging.getLogger(name=__name__)
 
@@ -305,7 +308,7 @@ class APIObfuscationFinder(Analysis):
         return assignments
 
     @staticmethod
-    def _build_caller_subtree(callgraph: networkx.DiGraph, func_addr: int, max_level: int) -> networkx.DiGraph:
+    def _build_caller_subtree(callgraph: CallGraph, func_addr: int, max_level: int) -> networkx.DiGraph:
         tree = networkx.DiGraph()
 
         if func_addr not in callgraph:

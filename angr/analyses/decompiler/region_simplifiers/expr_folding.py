@@ -659,10 +659,7 @@ class ExpressionReplacer(AILBlockRewriter):
             if not new_statements:
                 # it is no longer a multi-statement expression
                 return new_expr  # type: ignore
-            expr_ = expr.copy()
-            expr_.expr = new_expr
-            expr_.stmts = new_statements
-            return expr_
+            return expr.copy_with(expr=new_expr, stmts=new_statements)
         return expr
 
     def _handle_Assignment(self, stmt_idx: int, stmt: Assignment, block: Block | None):

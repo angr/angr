@@ -62,7 +62,7 @@ class TestStatementImmutable(unittest.TestCase):
         stmt = Assignment(1, Tmp(2, 0, 64), Const(3, 1, 64))
         with pytest.raises(TypeError):
             stmt.copy_with(bogus=1)
-        with pytest.raises(AttributeError):
+        with pytest.raises(TypeError):
             stmt.copy_with(condition=Const(4, 1, 1))
 
 

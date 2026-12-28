@@ -116,7 +116,7 @@ class TestFauxware(unittest.TestCase):
 
         pg.merge(stash="deadended", merge_key=lambda s: s.addr)
 
-        path = pg.deadended[[b"Welcome" in s for s in pg.mp_deadended.posix.dumps(1).mp_items].index(True)]
+        path = next(s for s in pg.deadended if b"Welcome" in s.posix.dumps(1))
         yes, no = path.history.merge_conditions
         inp = path.posix.stdin.content[2][0]  # content of second packet
         try:

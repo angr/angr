@@ -12,13 +12,14 @@ import networkx
 
 from angr import ailment
 from angr.analyses.analysis import AnalysesHub, Analysis
-from angr.analyses.cfg import CFGFast
+from angr.analyses.cfg import CFGBase
 from angr.analyses.typehoon.typehoon import Typehoon
 from angr.analyses.typehoon.typevars import TypeVariableManager
 from angr.enums import Flavors
 from angr.errors import AngrAIError, AngrDecompilationComplexityError
 from angr.go.optimization_passes import get_go_optimization_passes
 from angr.go.typehoon.typehoon import GoTypehoon
+from angr.knowledge_plugins.cfg.memory_data import MemoryDataSort
 from angr.knowledge_plugins.functions.function import Function
 from angr.knowledge_plugins.variables.data_symbols import data_symbol_table
 from angr.rust.optimization_passes import get_rust_optimization_passes
@@ -74,17 +75,40 @@ _PEEPHOLE_OPTIMIZATIONS_TYPE = (
 )
 
 
+class DataConstantViewer(ailment.AILBlockViewer):
+    """
+    An AIL block viewer that does not visit direct targets of calls and jumps.
+    """
+
+    def _handle_Jump(self, stmt_idx, stmt, block):
+        if not isinstance(stmt.target, ailment.Expr.Const):
+            self._handle_expr(0, stmt.target, stmt_idx, stmt, block)
+
+    def _handle_ConditionalJump(self, stmt_idx, stmt, block):
+        self._handle_expr(0, stmt.condition, stmt_idx, stmt, block)
+        for i, target in enumerate((stmt.true_target, stmt.false_target), start=1):
+            if target is not None and not isinstance(target, ailment.Expr.Const):
+                self._handle_expr(i, target, stmt_idx, stmt, block)
+
+    def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
+        if not isinstance(expr.target, (str, ailment.Expr.Const)):
+            self._handle_expr(-1, expr.target, stmt_idx, stmt, block)
+        for i, arg in enumerate(expr.args or ()):
+            self._handle_expr(i, arg, stmt_idx, stmt, block)
+
+
 class ConstantCollector(SequenceWalker):
     """
-    Collect the values of all integer constants in a structured sequence, including the constants inside expressions
-    and statements that structuring lifts out of blocks and onto the nodes themselves.
+    Collect the values of integer constants in a structured sequence, including the constants inside expressions and
+    statements that structuring lifts out of blocks and onto the nodes themselves. We do not collect direct targets of
+    calls and jumps because these targets are code.
     """
 
     # pylint:disable=unused-argument
 
     def __init__(self):
         self.const_values: set[int] = set()
-        self._block_viewer = ailment.AILBlockViewer()
+        self._block_viewer = DataConstantViewer()
         # updating the default handler table keeps the handlers that descend into subexpressions; passing
         # expr_handlers to the constructor would replace them, and no constant below the top level would be reached
         self._block_viewer.expr_handlers[ailment.Expr.Const] = self._handle_Const
@@ -175,7 +199,7 @@ class Decompiler(Analysis):
     def __init__(
         self,
         func: Function | str | int,
-        cfg: CFGFast | CFGModel | None = None,
+        cfg: CFGBase | CFGModel | None = None,
         options=None,
         preset: str | DecompilationPreset | None = None,
         optimization_passes=None,
@@ -218,7 +242,7 @@ class Decompiler(Analysis):
 
         if cfg is None:
             cfg = self.func._function_manager.kb.cfgs.get_most_accurate()
-        self._cfg = cfg.model if isinstance(cfg, CFGFast) else cfg
+        self._cfg = cfg.model if isinstance(cfg, CFGBase) else cfg
         self._options = self._parse_options(options) if options else []
         self.options_by_class: defaultdict[str, list[tuple[DecompilationOption, Any]]] = defaultdict(list)
         for o, v in self._options:
@@ -1075,6 +1099,7 @@ class Decompiler(Analysis):
                 stackvar_max_sizes=tv_max_sizes,
                 tv_manager=tv_manager,
             )
+            tp.update_generated_structs(self.func.addr)
             tp.update_variable_types(
                 self.func.addr,
                 {v: t for v, t in var_to_typevar.items() if isinstance(v, (SimRegisterVariable, SimStackVariable))},
@@ -1143,6 +1168,17 @@ class Decompiler(Analysis):
         self._cfg.tidy_data_references(
             memory_data_addrs=added_memory_data_addrs,
         )
+
+        # New memory data entries of unknown types in executable memory may be code, so we remove these entries
+        loader = self.project.loader
+        for data_addr in added_memory_data_addrs:
+            if self._cfg.memory_data[data_addr].sort != MemoryDataSort.Unknown:
+                continue
+            region = loader.find_section_containing(data_addr)
+            if region is None:
+                region = loader.find_segment_containing(data_addr)
+            if region is not None and region.is_executable:
+                del self._cfg.memory_data[data_addr]
 
     def transform_graph_from_ssa(self, ail_graph: networkx.DiGraph) -> networkx.DiGraph:
         """

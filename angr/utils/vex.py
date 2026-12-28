@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from pyvex import IRSB
 from pyvex.stmt import WrTmp
@@ -9,6 +9,10 @@ if TYPE_CHECKING:
     from typing import Any, Protocol
 
     import archinfo
+    from pyvex.stmt import Exit
+
+    from angr.engines.pcode.lifter import IRSB as PcodeIRSB
+    from angr.engines.pcode.lifter import ExitStatement
 
     class InsAddrSeq(Protocol):
         """
@@ -36,9 +40,9 @@ def block_branch_ins_addr(
 
     On architectures without delay slots, this is the last instruction of the block. On delay-slot
     architectures (MIPS), the block ends with the delay slot and the branch precedes it; depending
-    on the lifter, the branch and its delay slot are recorded either as two IMarks (libVEX forks
-    before Valgrind 3.27.1, pcode) or as a single IMark spanning both instructions (Valgrind
-    3.27.1+), in which case the last recorded instruction address is the branch itself.
+    on the lifter, the branch and its delay slot are recorded either as two IMarks (pyvex, pcode) or
+    as a single IMark spanning both instructions (upstream libVEX since Valgrind 3.27.1), in which
+    case the last recorded instruction address is the branch itself.
 
     :param ins_addrs:   Instruction addresses of the block (IMark start addresses).
     :param block_addr:  Address of the block.
@@ -62,10 +66,52 @@ def block_branch_ins_addr(
     return ins_addrs[-2]
 
 
+def exit_branch_ins_addr(
+    exit_ins_addr: int, ins_addrs: InsAddrSeq, block_addr: int, block_size: int | None, arch: archinfo.Arch
+) -> int:
+    """
+    Determine the address of the branch instruction that an exit statement belongs to.
+
+    On MIPS, the exit statement of a branch is in the delay slot, which is the last instruction of the block. The exit
+    statement of a branch-likely instruction is in the branch instruction, because the delay slot only runs when the
+    branch is taken. For example, the block at 0x43aefc in mips64/libc.so.6 ends with a `beql` at 0x43af00 and its
+    delay slot at 0x43af04, and the exit statement is at 0x43af00.
+
+    :param exit_ins_addr:   Address of the instruction with the exit statement.
+    :param ins_addrs:       Instruction addresses of the block.
+    :param block_addr:      Address of the block.
+    :param block_size:      Size of the block in bytes, or None when it is unknown.
+    :param arch:            The architecture.
+    :return:                The address of the branch instruction.
+    """
+    if arch.branch_delay_slot and ins_addrs and exit_ins_addr == ins_addrs[-1]:
+        branch_ins_addr = block_branch_ins_addr(ins_addrs, block_addr, block_size, arch)
+        if branch_ins_addr is not None:
+            return branch_ins_addr
+    return exit_ins_addr
+
+
+def block_ends_with_branch(irsb: IRSB | PcodeIRSB) -> bool:
+    """
+    Test if a block ends with a branch.
+
+    :param irsb:    The block.
+    :return:        True if the block ends with a jump, a call, a return, or a conditional branch. False if the block
+                    continues at the next instruction or ends with a trap or a system call.
+    """
+    return (
+        irsb.jumpkind in {"Ijk_Call", "Ijk_Ret"}
+        or (irsb.jumpkind == "Ijk_Boring" and irsb.default_exit_target != irsb.addr + irsb.size)
+        or any(
+            cast("Exit | ExitStatement", exit_stmt).jumpkind == "Ijk_Boring" for _, _, exit_stmt in irsb.exit_statements
+        )
+    )
+
+
 def block_is_single_instruction(ins_addrs: InsAddrSeq, block_addr: int, block_size: int, arch: archinfo.Arch) -> bool:
     """
     Determine whether a block holds at most one instruction, i.e. it is too short to carry a branch together with
-    its delay slot. Only libVEX (Valgrind 3.27.1+) merges a branch and its delay slot into one IMark; such an IMark
+    its delay slot. Only upstream libVEX (Valgrind 3.27.1+) merges a branch and its delay slot into one IMark; such an IMark
     spans two fixed-width instructions, so on libVEX architectures a lone IMark counts as a single instruction only
     if it is no longer than one instruction.
 

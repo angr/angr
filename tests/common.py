@@ -20,6 +20,8 @@ import angr
 import angr.sim_options as so
 from angr import Project, load_shellcode
 from angr.analyses import CongruencyCheck
+from angr.analyses.cfg.indirect_jump_resolvers.default_resolvers import default_indirect_jump_resolvers
+from angr.analyses.cfg.indirect_jump_resolvers.resolver import IndirectJumpResolver
 from angr.misc.testing import is_testing
 
 l = logging.getLogger("angr.tests.common")
@@ -51,6 +53,18 @@ def minimal_project(arch: str | archinfo.Arch = "AMD64", **kwargs) -> Project:
     binary. Nothing is backed into the state's memory unless ``cle_memory_backer`` is passed to ``SimState``.
     """
     return load_shellcode(b"\x90", arch, **kwargs)
+
+
+def python_indirect_jump_resolvers(proj: Project, *classes: type[IndirectJumpResolver]) -> list[IndirectJumpResolver]:
+    """
+    Create the default indirect jump resolvers of a project for `CFGFast(indirect_jump_resolvers=...)`. The resolvers
+    of the given classes run in Python.
+    """
+    resolvers = default_indirect_jump_resolvers(proj.loader.main_object, proj)
+    for resolver in resolvers:
+        if isinstance(resolver, classes):
+            resolver.use_rust = False
+    return resolvers
 
 
 def broken(func):
@@ -208,7 +222,7 @@ def complete_calling_conventions_for(proj: Project, func_addrs: Iterable[int], *
     :param func_addrs: Addresses of the functions being decompiled.
     :param kwargs:     Extra keyword arguments for CompleteCallingConventions.
     """
-    callgraph = proj.kb.functions.callgraph
+    callgraph = proj.kb.functions.callgraph.to_networkx()
     reachable = set(func_addrs)
     for addr in list(reachable):
         if addr in callgraph:
@@ -297,7 +311,7 @@ def load_project_with_scoped_cfg(
                 force_smart_scan=False,
             )
             callees: set[int] = set()
-            callgraph = tmp_kb.functions.callgraph
+            callgraph = tmp_kb.functions.callgraph.to_networkx()
             for root in roots:
                 if root in callgraph:
                     callees |= networkx.descendants(callgraph, root)

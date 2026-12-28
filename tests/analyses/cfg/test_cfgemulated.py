@@ -648,6 +648,29 @@ class TestCfgemulate(unittest.TestCase):
             func_out = func.graph.out_degree(func_node)
             assert func_out > 0
 
+    def test_pickled_and_copied_nodes_belong_to_the_new_model(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGEmulated(
+            context_sensitivity_level=1, keep_state=False, starts=[proj.entry], call_depth=1
+        )
+        model = cfg.model
+        entry = model.get_any_node(proj.entry)
+        assert entry is not None
+        successors = [(n.addr, n.size) for n in entry.successors]
+        assert successors
+
+        for new_model in (pickle.loads(pickle.dumps(model)), model.copy()):
+            node = new_model.get_any_node(proj.entry)
+            assert node is not None
+            assert node is not entry
+            assert node._cfg_model is new_model
+            assert [(n.addr, n.size) for n in node.successors] == successors
+            assert all(n._cfg_model is new_model for n in node.successors)
+
+        copied_entry = model.copy().get_any_node(proj.entry)
+        assert copied_entry is not None
+        assert copied_entry.block is not None and copied_entry.block.size == entry.size
+
 
 if __name__ == "__main__":
     unittest.main()
