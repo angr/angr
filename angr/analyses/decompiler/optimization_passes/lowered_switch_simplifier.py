@@ -8,13 +8,26 @@ import networkx
 
 from angr.ailment import AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, Load, VirtualVariable
-from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label
+from angr.ailment.statement import (
+    Assignment,
+    ConditionalJump,
+    IncompleteSwitchCaseHeadStatement,
+    Jump,
+    Label,
+    Return,
+    SideEffectStatement,
+)
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
 from angr.analyses.decompiler.structurer_nodes import (
     MultiNode,
     SequenceNode,
 )
-from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement, remove_last_statement
+from angr.analyses.decompiler.utils import (
+    first_nonlabel_nonphi_statement,
+    fix_copied_node_labels,
+    has_nonlabel_statements,
+    remove_last_statement,
+)
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.utils.graph import GraphUtils, immediate_dominators
 from angr.utils.ssa import get_vvar_uselocs
@@ -360,6 +373,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                             self._block_copies[case.original_node][-1].idx = (
                                 len(self._block_copies[case.original_node]) + 1000
                             )
+                            fix_copied_node_labels(self._block_copies[case.original_node][-1])
                         case_node_copy = self._block_copies[case.original_node][-1]
 
                         case_addrs.append(
@@ -433,8 +447,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                         graph_copy.add_edge(src, dst)
 
         # find shared case nodes and make copies of them
-        # note that this only solves cases where *one* node is shared between switch-cases. a more general solution
-        # requires jump threading reverter.
         nodes_by_addr_and_idx = {(nn.addr, nn.idx): nn for nn in graph_copy}
         for shared_node, heads in node_to_heads.items():
             if len(heads) > 1:
@@ -447,13 +459,23 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                 if any(pred not in heads and pred is not succ_node for pred in graph_copy.predecessors(succ_node)):
                     # still shared with code outside the switches (e.g., a loop head): copies cannot make it private
                     continue
-                # each head gets a copy of the node!
+                # Copying just a label leaves the actual case body shared. One switch can then jump into the
+                # other switch's case, which is illegal in Go. Keep a private terminal statement with its entry.
                 node_successors = list(graph_copy.successors(succ_node))
+                copy_source = succ_node
+                if len(node_successors) == 1 and not has_nonlabel_statements(succ_node):
+                    tail = node_successors[0]
+                    if self._is_private_case_exit(graph_copy, tail):
+                        copy_source = succ_node.copy(statements=[*succ_node.statements, tail.statements[-1]])
+                        graph_copy.remove_node(tail)
+                        node_successors.clear()
+
                 next_id = succ_node.idx + 1
                 graph_copy.remove_node(succ_node)
                 for head in heads:
-                    node_copy = succ_node.deep_copy(self.manager)
+                    node_copy = copy_source.deep_copy(self.manager)
                     node_copy.idx = next_id
+                    fix_copied_node_labels(node_copy)
                     next_id += 1
 
                     # update the block ID in case_addrs
@@ -479,6 +501,18 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
             self.out_graph = None
             return False
         return True
+
+    @staticmethod
+    def _is_private_case_exit(graph: networkx.DiGraph, block: Block) -> bool:
+        if graph.in_degree(block) != 1 or graph.out_degree(block) != 0 or not block.statements:
+            return False
+        if any(not isinstance(stmt, Label) for stmt in block.statements[:-1]):
+            return False
+        # Duplicating a definition would require fresh virtual variables.
+        last = block.statements[-1]
+        return isinstance(last, Return) or (
+            isinstance(last, SideEffectStatement) and last.ret_expr is None and last.fp_ret_expr is None
+        )
 
     def _find_cascading_switch_variable_comparisons(self):
         sorted_nodes = GraphUtils.quasi_topological_sort_nodes(self._graph)
