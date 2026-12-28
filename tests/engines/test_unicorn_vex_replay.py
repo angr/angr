@@ -1,8 +1,10 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
+import pickle
 import unittest
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pyvex
@@ -62,7 +64,7 @@ class TestUnicornVexReplay(unittest.TestCase):
         # ARM Thumb blocks pass odd addresses (addr | 1) and require lookback slack for Thumb decoding.
         code = b"\x05\x30\x70\x47"  # adds r0, #5; bx lr
         proj = angr.load_shellcode(code, arch="ARMEL", load_address=0x10000, selfmodifying_code=True)
-        engine = UberEngine(proj)
+        engine: Any = UberEngine(proj)
         state = proj.factory.blank_state(
             addr=0x10001,
             add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
@@ -83,7 +85,7 @@ class TestUnicornVexReplay(unittest.TestCase):
             b"\xc3"  # 0x1000b: ret (1 byte)
         )
         proj = angr.load_shellcode(code, arch="AMD64", load_address=0x10000)
-        engine = UberEngine(proj)
+        engine: Any = UberEngine(proj)
         state = proj.factory.blank_state(
             addr=0x10000,
             add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
@@ -129,7 +131,7 @@ class TestUnicornVexReplay(unittest.TestCase):
         #    and must preserve user mem_write breakpoints on successor states.
         code = b"\x48\x83\xc0\x01\xc3"  # add rax, 1; ret
         proj = angr.load_shellcode(code, arch="AMD64", load_address=0x10000)
-        engine = UberEngine(proj)
+        engine: Any = UberEngine(proj)
         state = proj.factory.blank_state(
             addr=0x10000,
             add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
@@ -185,7 +187,7 @@ class TestUnicornVexReplay(unittest.TestCase):
 
         # Empty stmts + has_symbolic_exit=True must not raise UnboundLocalError and must keep jmp_bp on successors
         jmp_proj = angr.load_shellcode(b"\xeb\x00\x90", arch="AMD64", load_address=0x10000)
-        jmp_engine = UberEngine(jmp_proj)
+        jmp_engine: Any = UberEngine(jmp_proj)
         jmp_state = jmp_proj.factory.blank_state(
             addr=0x10000,
             add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
@@ -212,7 +214,7 @@ class TestUnicornVexReplay(unittest.TestCase):
     def test_load_live_block_bytes_fallbacks_and_cr0_cache_isolation(self):
         code = b"\x48\x83\xc0\x01\xc3"  # add rax, 1; ret
         proj = angr.load_shellcode(code, arch="AMD64", load_address=0x10000)
-        engine = UberEngine(proj)
+        engine: Any = UberEngine(proj)
 
         # Fallback to project.loader.memory when engine.state is None
         engine.state = None  # type: ignore[assignment]
@@ -228,7 +230,7 @@ class TestUnicornVexReplay(unittest.TestCase):
 
         engine._active_uc_plugin = SimpleNamespace(
             _uc_state=object(),
-            uc=SimpleNamespace(mem_read=lambda a, s: (_ for _ in ()).throw(unicorn.UcError(1))),
+            uc=SimpleNamespace(mem_read=lambda a, s: (_ for _ in ()).throw(unicorn.UcError(1))),  # pyright: ignore[reportPrivateImportUsage]
         )
         self.assertEqual(engine._load_live_block_bytes(0x10000, len(code)), code)
         engine._active_uc_plugin = None
@@ -259,7 +261,7 @@ class TestUnicornVexReplay(unittest.TestCase):
         # 0x10000: test eax, eax (85 c0); je 0x10006 (74 02); nop (90); nop (90)
         code = b"\x85\xc0\x74\x02\x90\x90"
         proj = angr.load_shellcode(code, arch="X86", load_address=0x10000)
-        engine = UberEngine(proj)
+        engine: Any = UberEngine(proj)
         state = proj.factory.blank_state(
             addr=0x10000,
             add_options={o.ZERO_FILL_UNCONSTRAINED_MEMORY, o.ZERO_FILL_UNCONSTRAINED_REGISTERS},
@@ -307,7 +309,7 @@ class TestUnicornVexReplay(unittest.TestCase):
 
         # 2) Single newly-added successor path, SimValueError recovery, and CGC receive/random syscall replay
         jmp_proj = angr.load_shellcode(b"\xeb\x00\x90", arch="X86", load_address=0x20000)
-        jmp_engine = UberEngine(jmp_proj)
+        jmp_engine: Any = UberEngine(jmp_proj)
         cgc_state = jmp_proj.factory.blank_state(
             addr=0x20000,
             add_options={
@@ -326,7 +328,7 @@ class TestUnicornVexReplay(unittest.TestCase):
             def run(self, *_args):
                 return claripy.BVV(0x77, 32)
 
-        jmp_proj.simos = SimpleNamespace(
+        fake_simos = SimpleNamespace(
             syscall_from_number=lambda num, abi=None: DummySyscall(),
             syscall_cc=lambda st: None,
         )
@@ -339,12 +341,45 @@ class TestUnicornVexReplay(unittest.TestCase):
         jmp_engine.state = cgc_state
         jmp_engine.successors = SimSuccessors(0x20000, cgc_state)
         with (
+            patch.object(jmp_proj, "simos", fake_simos),
             patch.object(cgc_state.unicorn, "get_details_of_blocks_with_symbolic_vex_stmts", return_value=cgc_blocks),
             patch.object(cgc_state.unicorn, "get_recent_bbl_addrs", return_value=[0x20000]),
             patch.object(cgc_state.unicorn, "get_stop_details", return_value=SimpleNamespace(block_addr=0x20000)),
         ):
             jmp_engine._execute_symbolic_instrs({"random": [(0x11223344, 4)]})
+            cgc_state.options.discard(o.UNICORN_HANDLE_CGC_RANDOM_SYSCALL)
+            jmp_engine._execute_symbolic_instrs({})
         self.assertEqual(jmp_engine.state.solver.eval(jmp_engine.state.regs.eax), 0x77)
+
+        # Unmatched multi-successor trace raises Exception, and engine pickle round-trip resets _active_uc_plugin
+        restored_eng: Any = pickle.loads(pickle.dumps(engine))
+        self.assertIsNone(restored_eng._active_uc_plugin)
+        state.regs.eax = claripy.BVS("sym_eax_unmatched", 32)
+        engine.state = state
+        engine.successors = SimSuccessors(0x10000, state)
+        with (
+            patch.object(
+                state.unicorn,
+                "get_details_of_blocks_with_symbolic_vex_stmts",
+                return_value=[blocks[0]],
+            ),
+            patch.object(state.unicorn, "get_recent_bbl_addrs", return_value=[0x10000]),
+            patch.object(state.unicorn, "get_stop_details", return_value=SimpleNamespace(block_addr=0xDEAD9999)),
+            self.assertRaisesRegex(Exception, "Multiple valid successor states"),
+        ):
+            engine._execute_symbolic_instrs({})
+
+        # Leading symbolic byte falls back to loader.memory, and 0-size NoDecode checks is_hooked
+        state.memory.store(0x10000, claripy.BVS("sym_head", 8))
+        self.assertEqual(engine._load_live_block_bytes(0x10000, 2), code[:2])
+        bad_proj = angr.load_shellcode(b"\x06", arch="AMD64", load_address=0x50000)
+        bad_eng: Any = UberEngine(bad_proj)
+        bad_eng.state = bad_proj.factory.blank_state(addr=0x50000)
+        with self.assertRaises(SimIRSBNoDecodeError):
+            bad_eng._get_vex_block_details(0x50000, 1)
+        bad_proj.hook(0x50000, lambda _s: None, length=1)
+        with self.assertRaises(angr.errors.SimIRSBError):
+            bad_eng._get_vex_block_details(0x50000, 1)
 
         # Also exercise SimValueError catch inside _execute_symbolic_instrs
         with (
