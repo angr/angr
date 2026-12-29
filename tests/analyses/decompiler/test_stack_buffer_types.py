@@ -46,5 +46,29 @@ class TestStackBufferTypes(unittest.TestCase):
         assert f"cgc_receive_delim(0, &{m.group(1)}[4], 128, 10)" in text, text
 
 
+class TestWholeStackObjectTypes(unittest.TestCase):
+    """
+    A stack variable whose address is taken is the entire pointee of that pointer. The solver's own guess for a pointee
+    it knows nothing about does not narrow the variable to a char.
+    """
+
+    def _decompile(self, bin_path: str, func_addr: int) -> str:
+        proj, cfg = load_project_with_scoped_cfg(bin_path, func_addr, window=0x200, expand_call_tree=False)
+        dec = proj.analyses.Decompiler(proj.kb.functions[func_addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        return dec.codegen.text
+
+    def test_variable_whose_address_is_saved_keeps_its_width(self):
+        # runtime.morestack.abi0 saves &v1 in g.sched and copies v1, an 8-byte return address, to m.morebuf. the
+        # pointer is only ever the address of v1, so it says nothing about v1's type
+        bin_path = os.path.join(test_location, "x86_64", "go", "go1.22.5", "basics")
+        text = self._decompile(bin_path, 0x464B40)
+        m = re.search(r"^\s+(.+?) (\w+);  // \[bp\+0x8\]$", text, re.MULTILINE)
+        assert m is not None, text
+        assert m.group(1) in ("unsigned long", "unsigned long long", "long", "long long"), text
+        assert f"->field_10 = {m.group(2)};" in text, text
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -975,6 +975,11 @@ class SimpleSolver:
 
         self._solution_cache = {}
         self._mirrored_node_groups_cache: dict[Sketch, list[list[tuple[SketchNode, _ParentChain]]]] = {}
+        # each struct laid out only from whole-object accesses, by id(): its fields are the 1-byte stand-in for a
+        # pointee of unknown type, so it is a guess of this solver, not a type the program gives the pointee. Keyed by
+        # identity, not Struct.idx, which the translator also hands out to named structs from its own counter; holding
+        # the struct keeps its id from being reused.
+        self._unknown_pointee_structs: dict[int, Struct] = {}
         self.solve()
         for func_tv in list(self._constraints):
             self._convert_arrays(self._constraints[func_tv])
@@ -3323,6 +3328,7 @@ class SimpleSolver:
 
             sorted_offsets: list[int] = sorted(node_by_offset)
             whole_nodes: set[SketchNodeBase] | None = None
+            stand_in_offsets: set[int] = set()
             for i in range(len(sorted_offsets)):  # pylint:disable=consider-using-enumerate
                 offset = sorted_offsets[i]
 
@@ -3355,6 +3361,9 @@ class SimpleSolver:
                         elem_size = 1
                     elem_type = int_type(elem_size * 8)
                     sol = elem_type if array_size == elem_size else Array(elem_type, array_size // elem_size)
+                    if not any(offset_to_base[off] == offset for off in off_has_non_max_pointsto_bits):
+                        # only whole-object accesses: the field is the stand-in for an unknown pointee
+                        stand_in_offsets.add(offset)
                 fields[offset] = sol
 
             if len(fields) >= 2:
@@ -3410,6 +3419,8 @@ class SimpleSolver:
             else:
                 # back-patch
                 struct_type.fields = fields
+                if fields.keys() <= stand_in_offsets:
+                    self._unknown_pointee_structs[id(struct_type)] = struct_type
                 for node in nodes:
                     solution[node.typevar] = result
 
@@ -3516,7 +3527,10 @@ class SimpleSolver:
         return None
 
     def _pointee_bound(self, nodes: Collection[SketchNodeBase]) -> TypeConstant | None:
-        """The type the pointer nodes' own bounds (p <: ptr(T), ptr(T) <: p) say the pointee has."""
+        """
+        The type the pointer nodes' own bounds (p <: ptr(T), ptr(T) <: p) say the pointee has. A struct this solver laid
+        out from whole-object accesses alone, which an earlier round's solution puts in those bounds, says nothing.
+        """
         bound: TypeConstant | None = None
         for node in nodes:
             if not isinstance(node, SketchNode):
@@ -3526,6 +3540,7 @@ class SimpleSolver:
                     isinstance(tc, Pointer)
                     and tc.basetype is not None
                     and not isinstance(tc.basetype, (TopType, BottomType))
+                    and self._unknown_pointee_structs.get(id(tc.basetype)) is not tc.basetype
                 ):
                     bound = tc.basetype if bound is None else op(bound, tc.basetype)
         return bound if bound is not None and not isinstance(bound, (TopType, BottomType)) else None
