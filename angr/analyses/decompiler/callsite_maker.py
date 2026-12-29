@@ -295,7 +295,7 @@ class CallSiteMaker:
         # Remove the old call statement
         new_stmts = self.block.statements[:-1]
 
-        # remove the statement that stores the return address
+        # remove the statements that push the return address
         if self.project.arch.call_pushes_ret:
             # check if the last statement is storing the return address onto the top of the stack
             for stmt_idx_r, the_stmt in enumerate(reversed(new_stmts)):
@@ -317,6 +317,7 @@ class CallSiteMaker:
                     if varid is not None:
                         self.removed_vvar_ids.add(varid)
                     new_stmts = new_stmts[:stmt_idx] + new_stmts[stmt_idx + 1 :]
+                    self._remove_return_addr_sp_decrement(new_stmts, stmt_idx, the_stmt.tags.get("ins_addr"))
                     break
         else:
             # if there is an lr register...
@@ -663,6 +664,31 @@ class CallSiteMaker:
                 return None, vvar
 
         return None
+
+    def _remove_return_addr_sp_decrement(self, stmts: list[Stmt.Statement], end: int, ins_addr: int | None) -> None:
+        """
+        Remove the stack pointer decrement that made room for the return address. The callee pops the return address,
+        so the call leaves the stack pointer where it was.
+        """
+        if ins_addr is None:
+            return
+        arch = self.project.arch
+        for idx in range(end - 1, -1, -1):
+            stmt = stmts[idx]
+            if stmt.tags.get("ins_addr") != ins_addr:
+                return
+            if isinstance(stmt, Stmt.Assignment) and isinstance(stmt.dst, Expr.Register):
+                if stmt.dst.reg_offset != arch.sp_offset:
+                    continue
+                src = stmt.src
+                if (
+                    isinstance(src, Expr.BinaryOp)
+                    and src.op == Expr.BinaryOpKind.Sub
+                    and isinstance(src.operands[1], Expr.Const)
+                    and src.operands[1].value == arch.bytes
+                ):
+                    del stmts[idx]
+                return
 
     def _sp_offset_at_call(self, tags) -> int | None:
         """
