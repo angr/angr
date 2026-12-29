@@ -12,14 +12,17 @@ from angr.ailment.block import Block
 from angr.ailment.expression import BinaryOp, Const, UnaryOp, VirtualVariable, VirtualVariableCategory
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment
-from angr.analyses.decompiler.block_simplifier import PeepholeOptimizationBundle
+from angr.analyses.decompiler.block_simplifier import (
+    PeepholeOptimizationBundle,
+    _PeepholeExprsWalker,
+    peephole_optimize_exprs,
+)
 from angr.analyses.decompiler.peephole_optimizations import (
     EXPR_OPTS,
     ARMCmpF,
     RewriteMipsGpLoads,
 )
 from angr.analyses.decompiler.peephole_optimizations.base import PeepholeOptimizationExprBase
-from angr.analyses.decompiler.utils import _PeepholeExprsWalker, peephole_optimize_exprs
 
 
 class _RecordingOptimizer(PeepholeOptimizationExprBase):
