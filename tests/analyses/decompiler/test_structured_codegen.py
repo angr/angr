@@ -168,6 +168,17 @@ class TestFPOperandRendering(unittest.TestCase):
         assert isinstance(operand.type, SimTypeFloat)
         assert isinstance(reg.type, SimTypeLongLong)
 
+    def test_narrowing_a_wider_register_that_holds_a_double(self):
+        # xmm0 after a call that returns a double: its low 64 bits are the double, and fewer bits are part of the
+        # double's bit pattern. A C cast of the double would convert its value instead.
+        cg = self.codegen
+        double = Expr.Convert(1, 64, 64, True, Expr.Const(0, 3, 64), Expr.Convert.TYPE_INT, Expr.Convert.TYPE_FP)
+        whole = cg._handle(Expr.Convert(2, 128, 64, False, double))
+        assert whole.c_repr() == "(double)3"
+        assert isinstance(whole.type, SimTypeDouble)
+        low = cg._handle(Expr.Convert(3, 128, 32, False, double))
+        assert low.c_repr() == "(unsigned int)__double_as_longlong((double)3)"
+
 
 class TestGotoRendering(unittest.TestCase):
     @classmethod

@@ -1648,6 +1648,13 @@ class TestX87Math(unittest.TestCase):
         # the int -> double -> int round trip of the exponent is exact
         assert re.search(r"ldexp\(\w+, \w+\)", self._text("x87_ldexp"))
 
+    def test_call_result_passed_to_printf(self):
+        # main prints x87_sqrt's double with %f. It reaches printf as the low 64 bits of xmm0, and an integer cast of
+        # the call would convert the value.
+        text = self._text("main")
+        assert re.search(r"printf\(\"%f [^;]*\bx87_sqrt\(", text), text
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*x87_sqrt\(", text) is None, text
+
 
 class TestRoundToInt:
     """VEX `Round(rm, x)` renders as rint() for the current rounding mode and as the fixed-mode libm function for
@@ -2352,7 +2359,9 @@ class TestReturnValueStagedInRax:
         assert proto is not None and isinstance(proto.returnty, SimTypeDouble), proto
         text = self._decompile("use_double")
         assert re.search(r"v\d+ = .*make_double\(a0, a1\)", text), text
-        assert "make_double(a0, a1);\n" not in text, text
+        # the call's double is the value: a bare call statement would drop it, and an integer cast would convert it
+        assert re.search(r"^\s*make_double\(a0, a1\);$", text, re.MULTILINE) is None, text
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*make_double\(", text) is None, text
 
     def test_int_written_after_xmm0_stays_int(self):
         proto = self.cfg.functions["int_after_xmm"].prototype

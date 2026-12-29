@@ -4285,12 +4285,13 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 and operand.from_bits >= operand.to_bits
             )
         ):
-            # Taking the low bits of xmm0 after a float call can appear as an integer cast of the call.
-            # Reinterpreting the cast would read the already truncated value.
+            # A float argument can sit in a register variable typed as a wider integer. The low bits the cast keeps
+            # are the argument the header declares.
             inner = self._as_declared(cexpr.expr)
-            inner_ty = unpack_typeref(inner.type)
-            if isinstance(inner_ty, SimTypeFloat):
-                return inner if inner_ty.size == bits else cexpr
+            if inner is not cexpr.expr:
+                inner_ty = unpack_typeref(inner.type)
+                if isinstance(inner_ty, SimTypeFloat) and inner_ty.size == bits:
+                    return inner
 
         if isinstance(cexpr, CUnaryOp) and cexpr.op == "Dereference":
             ptr = cexpr.operand
@@ -6038,7 +6039,17 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 return CTypeCast(None, fp_dst_type.with_arch(self.project.arch), child, tags=expr.tags, codegen=self)
 
         if expr.from_type == Expr.ConvertType.TYPE_INT:
-            child = self._fp_operand_bits(child, expr.from_bits)
+            child_ty = unpack_typeref(child.type)
+            fp_bits = child_ty.size if isinstance(child_ty, SimTypeFloat) else None
+            if fp_bits is not None and expr.to_bits <= fp_bits < expr.from_bits:
+                # The low bits of a wider register that holds a narrower FP value (xmm0 after a call that returns a
+                # double) are that value's own bits. Keeping all of them leaves the value itself; a C cast would
+                # convert it to an integer instead.
+                if expr.to_bits == fp_bits:
+                    return child
+                child = self._fp_operand_bits(child, fp_bits)
+            else:
+                child = self._fp_operand_bits(child, expr.from_bits)
 
         # Use a mask to represent non-standard size conversions
         if (
