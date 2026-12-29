@@ -4,12 +4,14 @@ from __future__ import annotations
 __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builtin
 
 import os
+import re
 import unittest
 
 import archinfo
 
 import angr
 from angr import ailment
+from angr.analyses import Decompiler
 from angr.analyses.decompiler.block_simplifier import BlockSimplifier
 from angr.analyses.decompiler.callsite_maker import CallSiteMaker
 from angr.calling_conventions import SimArrayArg, SimCCCdecl, SimStructArg
@@ -91,6 +93,23 @@ class TestCallsiteMaker(unittest.TestCase):
         # one location per scalar member: the int, then one per array element
         assert expanded == [struct_loc.locs["tag"], *array_loc.locs]
         assert [loc.size for loc in expanded] == [4, 1, 1, 1, 1]
+
+    def test_call_leaves_the_stack_pointer_where_it_was(self):
+        # alloca_slot calls use() and get() after `sub rsp, r12`, where the stack pointer tracker loses rsp. A call
+        # lifts to `rsp = rsp - 8` plus a store of the return address, and the callee's `ret` pops that address
+        # again, so the call does not move rsp. CallSiteMaker removed the store and kept the decrement, and with rsp
+        # untracked the decrement survived: every call moved rsp down another eight bytes in the output.
+        proj = angr.Project(os.path.join(test_location, "decompiler_fp", "alloca_slot_amd64.o"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions["alloca_slot"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+
+        # the alloca itself, `sub rsp, r12` in the loop, still moves rsp
+        assert re.search(r"\brsp = rsp - \(", text), text
+        # no instruction after it moves rsp by a constant, so no call may either
+        assert not re.search(r"\brsp = rsp - \d+;", text), text
 
 
 if __name__ == "__main__":
