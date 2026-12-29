@@ -89,27 +89,18 @@ class BaseNode:
         return self._hash
 
     @staticmethod
-    def test_empty_node(node):
-        if type(node) is ailment.Block:
-            # is it empty?
-            return bool(not node.statements)
-        if type(node) is CodeNode:
+    def test_empty_node(node) -> bool:
+        """
+        Test if a node holds no statements: an empty block, or a CodeNode, a MultiNode or a SequenceNode with nothing
+        but such nodes inside. Any other node counts as not empty.
+        """
+        if isinstance(node, ailment.Block):
+            return not node.statements
+        if isinstance(node, CodeNode):
             return BaseNode.test_empty_node(node.node)
-        # unsupported node type. probably not empty?
+        if isinstance(node, (MultiNode, SequenceNode)):
+            return all(BaseNode.test_empty_node(n) for n in node.nodes)
         return False
-
-    @staticmethod
-    def test_empty_condition_node(cond_node):
-        for node in [cond_node.true_node, cond_node.false_node]:
-            if node is None:
-                continue
-            if type(node) is CodeNode and BaseNode.test_empty_node(node.node):
-                continue
-            if BaseNode.test_empty_node(node):
-                continue
-            return False
-
-        return True
 
     def dbg_repr(self, indent=0):
         return " " * indent + f"## dbg_repr not implemented for {type(self).__name__}"
