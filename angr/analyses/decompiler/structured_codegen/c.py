@@ -109,6 +109,8 @@ from .base import (
     UnaryOpNode,
     VariableFieldNode,
     VariableNode,
+    low_half_product,
+    product_fits_operand_width,
     register_display_name,
     variable_display_name,
     vector_convert_name,
@@ -2564,7 +2566,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
         self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
-        # signedness of an integer ordering compare, division, or remainder; None when unknown
+        # signedness of an integer ordering compare, division, remainder, or widening multiply; None when unknown
         self.signed = signed
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
@@ -2780,7 +2782,55 @@ class CBinaryOp(CExpression, BinaryOpNode):
         yield from self._c_repr_chunks(" * ")
 
     def _c_repr_chunks_mull(self):
-        yield from self._c_repr_chunks(" * ")
+        # A widening multiply yields a product twice as wide as its operands, but C multiplies at the operands' common
+        # type and drops the high half. Only a widening multiply whose product may not fit at that width has a
+        # signedness (see _handle_Expr_BinaryOp). Cast one of its operands to the product's type at render time, as >>
+        # does, so that collapsing widening casts cannot remove it: the left one, unless only the left one is a
+        # literal. A literal's C type follows from its value, not from the type recovered for it, so it takes the
+        # other operand's type in working out how wide C multiplies.
+        wide = unpack_typeref(self.type)
+        lhs_ty, rhs_ty = self.lhs.type, self.rhs.type
+        if isinstance(self.lhs, CConstant) and not isinstance(self.rhs, CConstant):
+            lhs_ty = rhs_ty
+        elif isinstance(self.rhs, CConstant) and not isinstance(self.lhs, CConstant):
+            rhs_ty = lhs_ty
+        narrow = (
+            unpack_typeref(self.compute_common_type("Mul", lhs_ty, rhs_ty))
+            if lhs_ty is not None and rhs_ty is not None
+            else None
+        )
+        if not (
+            self.signed is not None
+            and isinstance(wide, _INT_TYPES)
+            and isinstance(narrow, _INT_TYPES)
+            and wide.size is not None
+            and narrow.size is not None
+            and narrow.size < wide.size
+        ):
+            yield from self._c_repr_chunks(" * ")
+            return
+        cast_rhs = isinstance(self.lhs, CConstant) and not isinstance(self.rhs, CConstant)
+        yield from self._c_repr_chunks_mull_operand(self.lhs, None if cast_rhs else wide, False)
+        yield " * ", self
+        yield from self._c_repr_chunks_mull_operand(self.rhs, wide if cast_rhs else None, True)
+
+    def _c_repr_chunks_mull_operand(self, operand, cast, is_rhs: bool):
+        if cast is not None:
+            paren = CClosingObject("(")
+            yield "(", paren
+            yield f"{cast.c_repr(name=None)}", cast
+            yield ")", paren
+            needs_parens = prefix_unary_operand_needs_parens(operand, "Cast")
+        else:
+            # the rhs is computed at the operands' width, so a same-precedence rhs keeps its parentheses
+            needs_parens = isinstance(operand, CBinaryOp) and self.op_precedence > operand.op_precedence - is_rhs
+        if needs_parens:
+            paren = CClosingObject("(")
+            yield "(", paren
+            yield from self._try_c_repr_chunks(operand)
+            yield ")", paren
+        else:
+            yield from self._try_c_repr_chunks(operand)
 
     def _c_repr_chunks_div(self):
         yield from self._c_repr_chunks(" / ")
@@ -5861,14 +5911,16 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
             rhs = self._fp_operand_bits(rhs, expr.operands[1].bits)
 
+        # a widening multiply whose product may not fit at the operands' width is printed at the product's width
+        widen = expr.op == BinaryOpKind.Mull and expr.vector_count is None and not product_fits_operand_width(expr)
         op_signed = None
-        if expr.op in _SIGNED_INT_OPS:
+        if expr.op in _SIGNED_INT_OPS or widen:
             op_signed = expr.signed
             bits = expr.operands[0].bits
             lhs = self._signed_operand(lhs, bits, op_signed)
             rhs = self._signed_operand(rhs, bits, op_signed)
 
-        return CBinaryOp(
+        binop = CBinaryOp(
             expr.op,
             lhs,
             rhs,
@@ -5879,6 +5931,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             collapsed=expr.depth > self.binop_depth_cutoff
             and expr.op not in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr},
         )
+        if widen:
+            # the operands' common type is the C multiply's width; the product is twice as wide
+            binop.set_type(self.default_simtype_from_bits(expr.bits, signed=expr.signed))
+        return binop
 
     def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
@@ -5918,7 +5974,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             child = self._handle(expr.operand)
             return CVectorConvert(expr, child, tags=expr.tags, codegen=self)
 
-        child = self._handle(expr.operand)
+        child = self._handle(low_half_product(expr) or expr.operand)
         if expr.from_type == Expr.ConvertType.TYPE_FP:
             child = self._fp_view_of_int_lvalue(child, expr.operand.bits)
         if (

@@ -1048,6 +1048,8 @@ def _ser_cbinop(node, pb, ctx):
     pb.cbinop.lhs_id = ctx.serialize(node.lhs)
     pb.cbinop.rhs_id = ctx.serialize(node.rhs)
     pb.cbinop.common_type_ref = ctx.intern_type(node.common_type)
+    if node.signed is not None:
+        pb.cbinop.signed = node.signed
 
 
 def _parse_cbinop(pb, ctx):
@@ -1056,6 +1058,8 @@ def _parse_cbinop(pb, ctx):
     obj.lhs = ctx.resolve(pb.cbinop.lhs_id)
     obj.rhs = ctx.resolve(pb.cbinop.rhs_id)
     obj.common_type = ctx.resolve_type(pb.cbinop.common_type_ref)
+    # a widening multiply reads it when rendering, to cast an operand to the product's type
+    obj.signed = pb.cbinop.signed if pb.cbinop.HasField("signed") else None
     obj._cstyle_null_cmp = False  # rebuilt from codegen flags after set_codegen; safe default
     return obj
 

@@ -18,14 +18,19 @@ from angr.ailment.expression import (
     Const,
     DirtyExpression,
     Insert,
+    Register,
     VirtualVariable,
     VirtualVariableCategory,
 )
 from angr.ailment.statement import CAS, DirtyStatement, IncompleteSwitchCaseHeadStatement, Jump, Store, WeakAssignment
 from angr.analyses import Decompiler
 from angr.analyses.decompiler.structured_codegen.rust import (
+    RustBinaryOp,
+    RustConstant,
     RustExpression,
     RustStructuredCodeGenerator,
+    RustTypeCast,
+    RustVariable,
     variable_display_name,
 )
 from angr.analyses.decompiler.structurer_nodes import (
@@ -33,8 +38,8 @@ from angr.analyses.decompiler.structurer_nodes import (
     SequenceNode,
 )
 from angr.rust.sim_type import RustSimTypeInt, RustSimTypeStrRef
-from angr.sim_type import SimTypeBottom
-from angr.sim_variable import SimStackVariable
+from angr.sim_type import SimType, SimTypeBottom, SimTypeDouble
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -327,6 +332,63 @@ class TestRustStoreWidth(unittest.TestCase):
         with mock.patch.object(self.codegen, "_handle", handle):
             store = RustStructuredCodeGenerator._handle_Stmt_Store(self.codegen, stmt)
         assert store.lhs.type.size == 64
+
+
+class TestRustWideningMultiply(unittest.TestCase):
+    """
+    A widening multiply (Mull) yields a product twice as wide as its operands, while Rust multiplies at the operands'
+    type, so the Rust backend casts its narrower operands to the product's type.
+    """
+
+    codegen: RustStructuredCodeGenerator
+
+    @classmethod
+    def setUpClass(cls):
+        # any binary will do: we only need a constructed Rust code generator to render nodes with
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, show_progressbar=False)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions["main"], cfg=cfg.model, flavor="rust")
+        assert isinstance(dec.codegen, RustStructuredCodeGenerator)
+        cls.codegen = dec.codegen
+
+    def _variable(self, name: str, ty: SimType) -> RustVariable:
+        ty = ty.with_arch(self.codegen.project.arch)
+        assert ty.size is not None
+        return RustVariable(SimRegisterVariable(16, ty.size // 8, name=name), variable_type=ty, codegen=self.codegen)
+
+    def _literal(self, value: int, bits: int = 32) -> RustConstant:
+        ty = RustSimTypeInt(bits, False).with_arch(self.codegen.project.arch)
+        return RustConstant(value, ty, codegen=self.codegen)
+
+    def _widened(self, lhs, rhs, bits: int, signed: bool) -> RustBinaryOp:
+        # what _handle_Expr_BinaryOp builds for a widening multiply whose product may not fit at the operands' width
+        mull = RustBinaryOp("Mull", lhs, rhs, signed=signed, codegen=self.codegen)
+        mull.set_type(self.codegen.default_simtype_from_size(bits // 8, signed=signed))
+        return mull
+
+    def test_a_product_that_may_overflow_is_computed_at_the_product_width(self):
+        x = self._variable("x", RustSimTypeInt(64, False))
+        assert _render(self._widened(x, self._literal(10, 64), 128, False)) == "x as u128 * 10"
+
+    def test_a_signed_multiply_sign_extends_an_unsigned_operand(self):
+        # `as` extends by the source's signedness, so the operand is first read as signed at its own width
+        y = self._variable("y", RustSimTypeInt(32, False))
+        assert _render(self._widened(y, self._literal(40), 64, True)) == "y as i32 as i64 * 40"
+
+    def test_a_narrowing_cast_is_merged_only_into_an_integer_reinterpretation(self):
+        u32 = RustSimTypeInt(32, False)
+        x = self._variable("x", RustSimTypeInt(64, False))
+        cast = RustTypeCast(None, u32, x, codegen=self.codegen)
+        assert _render(self._widened(cast, self._literal(40), 64, True)) == "x as i32 as i64 * 40"
+        # float-to-integer casts saturate: `-1.0 as u32 as i32` is 0, while `-1.0 as i32` is -1
+        f = self._variable("f", SimTypeDouble())
+        cast = RustTypeCast(None, u32, f, codegen=self.codegen)
+        assert _render(self._widened(cast, self._literal(40), 64, True)) == "f as u32 as i32 as i64 * 40"
+
+    def test_a_bare_register_is_printed_as_is(self):
+        # RustRegister.type is a placeholder, so the width a cast would start from is unknown
+        mull = BinaryOp(0, BinaryOpKind.Mull, [Register(0, 16, 64), Const(0, 10, 64)], False)
+        assert _render(self.codegen._handle(mull)) == "rax * 10"
 
 
 if __name__ == "__main__":
