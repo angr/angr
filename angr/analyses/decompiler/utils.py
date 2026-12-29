@@ -22,12 +22,10 @@ from angr.sim_type import SimStruct, SimType, SimTypeArray, SimUnion, TypeRef
 from angr.utils.ail import is_phi_assignment
 
 from .seq_to_blocks import SequenceToBlocks
-from .sequence_walker import SequenceWalker
 from .structurer_nodes import (
     BaseNode,
     CascadingConditionNode,
     CodeNode,
-    ConditionalBreakNode,
     ConditionNode,
     IncompleteSwitchCaseNode,
     LoopNode,
@@ -776,17 +774,6 @@ def switch_jump_tables(jump_tables: Mapping[int, IndirectJump], nodes: Iterable)
     return {addr: jump_table for addr, jump_table in jump_tables.items() if addr not in replaced}
 
 
-def get_ast_subexprs(claripy_ast):
-    queue = [claripy_ast]
-    while queue:
-        ast = queue.pop(0)
-        if ast.op == "And":
-            queue += ast.args[1:]
-            yield ast.args[0]
-        else:
-            yield ast
-
-
 def insert_node(parent, insert_location: str, node, node_idx: int, label=None):
     if insert_location not in {"before", "after"}:
         raise ValueError('"insert_location" must be either "before" or "after"')
@@ -1024,15 +1011,6 @@ def last_node(node: BaseNode | Block) -> BaseNode | ailment.Block | None:
     return node
 
 
-def first_nonlabel_nonphi_node(seq: SequenceNode) -> BaseNode | ailment.Block | None:
-    for node in seq.nodes:
-        inner_node = node.node if isinstance(node, CodeNode) else node
-        if isinstance(inner_node, ailment.Block) and not has_nonlabel_nonphi_statements(inner_node):
-            continue
-        return node
-    return None
-
-
 def remove_labels(graph: networkx.DiGraph):
     new_graph = networkx.DiGraph()
     nodes_map = {}
@@ -1198,58 +1176,6 @@ def is_statement_terminating(stmt: ailment.statement.Statement, functions) -> bo
         except KeyError:
             pass
     return False
-
-
-class VVarCollector(AILBlockViewer):
-    """
-    Collect the virtual variables of blocks, statements and expressions.
-    """
-
-    def __init__(self):
-        super().__init__()
-        self.vvars: dict[int, ailment.Expr.VirtualVariable] = {}
-        self.occurrences: dict[int, int] = {}
-
-    def _handle_VirtualVariable(self, expr_idx, expr: ailment.Expr.VirtualVariable, stmt_idx, stmt, block):
-        self.vvars.setdefault(expr.varid, expr)
-        self.occurrences[expr.varid] = self.occurrences.get(expr.varid, 0) + 1
-
-
-class _NodeVVarWalker(SequenceWalker):
-    """
-    Feed every block, statement and expression under a structured node to a VVarCollector.
-    """
-
-    def __init__(self, collector: VVarCollector):
-        super().__init__(update_seqnode_in_place=False, force_forward_scan=True)
-        self._collector = collector
-
-    def _handle(self, node, **kwargs):
-        if isinstance(node, Block):
-            self._collector.walk(node)
-        elif isinstance(node, ailment.Expr.Expression):
-            self._collector.walk_expression(node)
-        elif isinstance(node, ailment.statement.Statement):
-            self._collector.walk_statement(node)
-        else:
-            super()._handle(node, **kwargs)
-
-    def _handle_CascadingCondition(self, node: CascadingConditionNode, **kwargs):
-        for cond, _ in node.condition_and_nodes:
-            self._handle(cond)
-        return super()._handle_CascadingCondition(node, **kwargs)
-
-    def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
-        self._handle(node.condition)
-
-
-def collect_vvars(node: BaseNode | Block) -> VVarCollector:
-    """
-    Collect the virtual variables under a structured node.
-    """
-    collector = VVarCollector()
-    _NodeVVarWalker(collector).walk(node)
-    return collector
 
 
 _HOISTABLE_OPS = {
@@ -1497,27 +1423,6 @@ def call_exprs_in_graph(
     # the above has an interface which includes nullable addresses because block can be none
     # but we always specify block here so we can ignore the Nones
     return cast(list[tuple[tuple[Address, int], ailment.expression.Call]], counter.call_exprs)
-
-
-def find_block_by_addr(graph: networkx.DiGraph, addr, insn_addr=False) -> ailment.Block:
-    for block in graph.nodes():
-        if insn_addr:
-            for stmt in block.statements:
-                if "ins_addr" in stmt.tags and stmt.tags["ins_addr"] == addr:
-                    return block
-        else:
-            if block.addr == addr:
-                return block
-
-    raise ValueError("The block is not in the graph!")
-
-
-def find_block_by_addr_and_idx(graph: networkx.DiGraph, addr: int, idx: int | None) -> ailment.Block:
-    for block in graph.nodes():
-        if block.addr == addr and block.idx == idx:
-            return block
-
-    raise ValueError("The block is not in the graph!")
 
 
 def sequence_to_blocks(seq: BaseNode) -> list[ailment.Block]:
