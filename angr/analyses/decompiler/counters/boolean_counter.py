@@ -3,10 +3,11 @@ from __future__ import annotations
 import typing
 
 from angr.ailment import AILBlockViewer, BinaryOpKind
+from angr.ailment.expression import BinaryOp
 
 if typing.TYPE_CHECKING:
     from angr.ailment.block import Block
-    from angr.ailment.expression import BinaryOp
+    from angr.ailment.expression import Expression
     from angr.ailment.statement import Statement
 
 
@@ -20,9 +21,7 @@ class BooleanCounter(AILBlockViewer):
         super().__init__()
         self.boolean_cnt = 0
 
-    def _handle_BinaryOp(self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None):
-        if expr.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr}:
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement, block: Block | None):
+        if isinstance(expr, BinaryOp) and expr.op in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr}:
             self.boolean_cnt += 1
-
-        self._handle_expr(0, expr.operands[0], stmt_idx, stmt, block)
-        self._handle_expr(1, expr.operands[1], stmt_idx, stmt, block)
+        return expr

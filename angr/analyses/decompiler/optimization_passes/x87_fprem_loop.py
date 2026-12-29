@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from angr.ailment import AILBlockViewer, BinaryOpKind, Block
+from angr.ailment.block_walker import _ExprHandled
 from angr.ailment.expression import BinaryOp, Const, Expression, Insert, Phi, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label
 from angr.analyses.decompiler.block_walkers import HasCallExprWalker, HasCallNotification
@@ -43,10 +44,10 @@ class _VVarRefs(AILBlockViewer):
     def _is_fprem(self, operands) -> bool:
         return len(operands) == 2 and all(a.likes(b) for a, b in zip(operands, self.prem_operands, strict=True))
 
-    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if _PREM_SOURCES.get(expr.op) == self.source and self._is_fprem(expr.operands):
-            return None
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+    def _enter_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+        if isinstance(expr, BinaryOp) and _PREM_SOURCES.get(expr.op) == self.source and self._is_fprem(expr.operands):
+            return _ExprHandled(None)
+        return expr
 
     def _handle_DirtyExpression(self, expr_idx, expr, stmt_idx, stmt, block):
         if expr.callee == self.source and self._is_fprem(expr.operands):

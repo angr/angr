@@ -23,6 +23,7 @@ from angr.ailment import AILBlockRewriter, Assignment, BinaryOpKind, Block, Stat
 from angr.ailment.block_walker import AILBlockViewer
 from angr.ailment.expression import (
     Array,
+    BinaryOp,
     Call,
     Expression,
     FunctionLikeMacro,
@@ -457,9 +458,10 @@ class _BinOpCounter(AILBlockViewer):
         super().__init__()
         self.count = 0
 
-    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        self.count += 1
-        super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+    def _enter_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+        if isinstance(expr, BinaryOp):
+            self.count += 1
+        return expr
 
 
 class Clinic(Analysis, Serializable):

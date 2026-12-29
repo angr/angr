@@ -221,10 +221,10 @@ class _VectorExprCollector(AILBlockViewer):
         super().__init__()
         self.exprs: list[BinaryOp | UnaryOp] = []
 
-    def _handle_BinaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
-        if expr.bits == VECTOR_BITS:
+    def _enter_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+        if isinstance(expr, BinaryOp) and expr.bits == VECTOR_BITS:
             self.exprs.append(expr)
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
         if expr.bits == VECTOR_BITS and expr.op == UnaryOpKind.Not:

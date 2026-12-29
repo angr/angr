@@ -310,14 +310,14 @@ class _FPOpOriginFinder(AILBlockViewer):
         self.origins = origins
         self.found: set[tuple[int | None, int | None]] = set()
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> None:
+    ) -> Expression:
         if isinstance(expr, BinaryOp) and expr.op in FLOAT_OPS:
             origin = (expr.tags.get("ins_addr"), expr.tags.get("vex_stmt_idx"))
             if origin in self.origins:
                 self.found.add(origin)
-        super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
 
 class AILSimplifier(Analysis):

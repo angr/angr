@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import networkx
 
 from angr.ailment import AILBlockViewer, BinaryOpKind, Block
+from angr.ailment.block_walker import _ExprHandled
 from angr.ailment.expression import BinaryOp, Const, Expression, Load, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
@@ -117,20 +118,18 @@ class StableVarExprHasher(AILBlockViewer):
         self.walk_expression(expr)
         self.hash = hash(tuple(self._hash_lst))
 
-    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt, block: Block | None):
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt, block: Block | None):
         expr_var = self._variable_map.variable(expr)
         if expr_var is not None:
             self._hash_lst.append(expr_var)
-        else:
-            super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+            return _ExprHandled(None)
+        if isinstance(expr, BinaryOp):
+            self._hash_lst.append(expr.op)
+        return expr
 
     def _handle_Load(self, expr_idx: int, expr: Load, stmt_idx: int, stmt, block: Block | None):
         self._hash_lst.append("Load")
         super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
-
-    def _handle_BinaryOp(self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt, block: Block | None):
-        self._hash_lst.append(expr.op)
-        super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt, block: Block | None):
         self._hash_lst.append(expr.op)

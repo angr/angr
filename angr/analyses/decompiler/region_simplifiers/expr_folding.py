@@ -7,6 +7,7 @@ from typing import Any
 
 from angr import ailment
 from angr.ailment import AILBlockRewriter, AILBlockViewer, Block, Expression
+from angr.ailment.block_walker import _ExprHandled
 from angr.ailment.expression import ITE, Atom, Call, Load, MultiStatementExpression, VirtualVariable
 from angr.ailment.statement import Assignment, Return, Statement
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -195,12 +196,12 @@ class MultiStatementExpressionAssignmentFinder(AILBlockRewriter):
         super().__init__()
         self._stmt_handler = stmt_handler
 
-    def _handle_MultiStatementExpression(
-        self, expr_idx, expr: MultiStatementExpression, stmt_idx: int, stmt: Statement, block: Block | None
-    ):
+    def _handle_MultiStatementExpression_stmts(
+        self, expr: MultiStatementExpression, block: Block | None
+    ) -> tuple[list[Statement], bool]:
         for idx, stmt_ in enumerate(expr.stmts):
             self._stmt_handler(idx, stmt_, block)
-        return super()._handle_MultiStatementExpression(expr_idx, expr, stmt_idx, stmt, block)
+        return super()._handle_MultiStatementExpression_stmts(expr, block)
 
 
 class ExpressionUseFinder(AILBlockRewriter):
@@ -234,9 +235,9 @@ class ExpressionUseFinder(AILBlockRewriter):
         self.uses: defaultdict[int, set[tuple[Expression, ExpressionLocation | None]]] = defaultdict(set)
         self.has_load = False
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> Any:
+    ) -> Expression | _ExprHandled:
         if isinstance(expr, ailment.Expr.VirtualVariable) and expr.was_reg:
             if not (isinstance(stmt, ailment.Stmt.Assignment) and stmt.dst.idx == expr.idx):
                 if block is not None:
@@ -254,8 +255,8 @@ class ExpressionUseFinder(AILBlockRewriter):
                     )
                 else:
                     self.uses[expr.varid].add((expr, None))
-            return expr
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+            return _ExprHandled(expr)
+        return expr
 
     def _handle_Load(self, expr_idx: int, expr: ailment.Expr.Load, stmt_idx: int, stmt: Statement, block: Block | None):
         self.has_load = True
@@ -620,9 +621,9 @@ class ExpressionReplacer(AILBlockRewriter):
         self._uses = uses
         self._variable_map = variable_map
 
-    def _handle_MultiStatementExpression(  # type: ignore
-        self, expr_idx, expr: MultiStatementExpression, stmt_idx: int, stmt: Statement, block: Block | None
-    ) -> Expression | None:
+    def _handle_MultiStatementExpression_stmts(
+        self, expr: MultiStatementExpression, block: Block | None
+    ) -> tuple[list[Statement], bool]:
         changed = False
         new_statements = []
         for idx, stmt_ in enumerate(expr.stmts):
@@ -645,18 +646,26 @@ class ExpressionReplacer(AILBlockRewriter):
                 new_statements.append(new_stmt)
             else:
                 new_statements.append(stmt_)
+        return new_statements, changed
 
-        inner_in = expr.expr
-        new_expr = self._handle_expr(0, inner_in, stmt_idx, stmt, block)
-        if new_expr is not None and new_expr != inner_in:
+    def _rebuild_MultiStatementExpression(
+        self,
+        expr: MultiStatementExpression,
+        new_statements: list[Statement],
+        stmts_changed: bool,
+        expr_in: Expression,
+        new_expr: Expression,
+    ) -> Expression:
+        changed = stmts_changed
+        if new_expr is not None and new_expr != expr_in:
             changed = True
         else:
-            new_expr = inner_in
+            new_expr = expr_in
 
         if changed:
             if not new_statements:
                 # it is no longer a multi-statement expression
-                return new_expr  # type: ignore
+                return new_expr
             return MultiStatementExpression(expr.idx, new_statements, new_expr, **expr.tags)
         return expr
 
@@ -691,16 +700,16 @@ class ExpressionReplacer(AILBlockRewriter):
             return Assignment(stmt.idx, dst, src, **stmt.tags)
         return stmt
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> Expression:
+    ) -> Expression | _ExprHandled:
         if isinstance(expr, ailment.Expr.VirtualVariable) and expr.was_reg and expr.varid in self._uses:
             replace_with, _ = self._assignments[expr.varid]
             if isinstance(replace_with, ailment.Stmt.SideEffectStatement):
                 # the value of a call definition is its call expression; a statement cannot fill an expression slot
-                return replace_with.expr
-            return replace_with
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+                return _ExprHandled(replace_with.expr)
+            return _ExprHandled(replace_with)
+        return expr
 
 
 class ExpressionFolder(SequenceWalker):

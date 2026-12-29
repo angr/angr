@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 import networkx
 
 from angr.ailment.block import Block
-from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
+from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer, _ExprHandled
 from angr.ailment.expression import (
     ITE,
     BinaryOp,
@@ -551,16 +551,26 @@ class _StatusWordRewriter(AILBlockRewriter):
 
         return resolve
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> Expression:
+    ) -> Expression | _ExprHandled:
         if (r := self._try(expr, stmt_idx, block)) is not None:
-            return r
-        new_expr = super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
-        if new_expr is not expr and (r := self._try(new_expr, stmt_idx, block)) is not None:
+            return _ExprHandled(r)
+        return expr
+
+    def _leave_expr(
+        self,
+        expr_idx: int,
+        expr: Expression,
+        result: Expression,
+        stmt_idx: int,
+        stmt: Statement | None,
+        block: Block | None,
+    ) -> Expression:
+        if result is not expr and (r := self._try(result, stmt_idx, block)) is not None:
             # the rewritten operands may fold together, e.g., a < b || isunordered(a, b)
             return r
-        return new_expr
+        return result
 
 
 class X87StatusWordSimplifier(OptimizationPass):
