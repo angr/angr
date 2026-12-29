@@ -12,14 +12,14 @@ use indexmap::{IndexMap, IndexSet};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyAssertionError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple};
+use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ailment::vex_ffi::{self, JumpKind};
 use crate::ailment::vex_lift::{LiftOptions, LiftTarget};
 use crate::function_graph::{EdgeKind, EndpointKind, FunctionGraph, NodeKind, SiteKind};
 
-use engine::{Engine, Fact, KIND_REG, KIND_STACKVAL, OffRepr, State, Value};
+use engine::{Engine, Fact, KIND_REG, KIND_STACKVAL, State, Value};
 use vex::{ConstVal, ExactOp, Expr, ExprId, OpPrefix, Stmt, VexBlock};
 
 /// The size limit of a lifted block in angr.
@@ -214,42 +214,9 @@ pub struct FactCollectorCore {
 }
 
 /// (call site, callee address, values)
-type PyCallsite<'py> = (u64, u64, Vec<Bound<'py, PyAny>>);
+type PyCallsite<'a> = (u64, u64, &'a [Fact]);
 /// (popped bytes, (address, size) of the ret instructions that we cannot analyze)
 type RetPops = (Vec<i128>, Vec<(u64, u32)>);
-
-fn fact_to_py<'py>(py: Python<'py>, fact: &Fact) -> PyResult<Bound<'py, PyAny>> {
-    match fact {
-        None => Ok(py.None().into_bound(py)),
-        Some(v) => {
-            let off = match v.repr {
-                OffRepr::Int => v.off.into_pyobject(py)?.into_any(),
-                OffRepr::Float => f64::from_bits(v.off as u64).into_pyobject(py)?.into_any(),
-                OffRepr::Unsigned => (v.off as u128).into_pyobject(py)?.into_any(),
-                OffRepr::ByteMask => {
-                    let bytes: Vec<u8> = (0..64)
-                        .map(|i| if (v.off >> i) & 1 == 1 { 0xFF } else { 0 })
-                        .collect();
-                    py.get_type::<PyInt>()
-                        .call_method1("from_bytes", (PyBytes::new(py, &bytes), "little"))?
-                }
-            };
-            Ok(PyTuple::new(
-                py,
-                [
-                    v.kind.into_pyobject(py)?.into_any(),
-                    v.sub.into_pyobject(py)?.into_any(),
-                    off,
-                ],
-            )?
-            .into_any())
-        }
-    }
-}
-
-fn facts_to_py<'py>(py: Python<'py>, facts: &[Fact]) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    facts.iter().map(|f| fact_to_py(py, f)).collect()
-}
 
 /// Collect an expression and its sub-expressions. We replace each tmp with its definition.
 fn walk_expr(
@@ -1382,19 +1349,19 @@ impl FactCollectorCore {
 
     /// A list of (call site, callee address, argument values).
     #[getter]
-    fn callsites<'py>(&self, py: Python<'py>) -> PyResult<Vec<PyCallsite<'py>>> {
+    fn callsites(&self) -> Vec<PyCallsite<'_>> {
         self.callsites
             .iter()
-            .map(|(ins, (callee, vals))| Ok((*ins, *callee, facts_to_py(py, vals)?)))
+            .map(|(ins, (callee, vals))| (*ins, *callee, vals.as_slice()))
             .collect()
     }
 
     /// A list of (call site, callee address, values on the outgoing stack).
     #[getter]
-    fn pushed_arg_callsites<'py>(&self, py: Python<'py>) -> PyResult<Vec<PyCallsite<'py>>> {
+    fn pushed_arg_callsites(&self) -> Vec<PyCallsite<'_>> {
         self.pushed_arg_callsites
             .iter()
-            .map(|(ins, (callee, vals))| Ok((*ins, *callee, facts_to_py(py, vals)?)))
+            .map(|(ins, (callee, vals))| (*ins, *callee, vals.as_slice()))
             .collect()
     }
 
@@ -1406,8 +1373,8 @@ impl FactCollectorCore {
 
     /// The value of the return register at each return site.
     #[getter]
-    fn ret_values<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        facts_to_py(py, &self.ret_values)
+    fn ret_values(&self) -> &[Fact] {
+        &self.ret_values
     }
 
     /// Returns a dict of pointer arguments -> dereference kinds, and a dict of pointer arguments -> the widest
@@ -1430,11 +1397,11 @@ impl FactCollectorCore {
         }
         let py_derefs = PyDict::new(py);
         for (k, v) in derefs {
-            py_derefs.set_item(fact_to_py(py, &Some(k))?, v)?;
+            py_derefs.set_item(k, v)?;
         }
         let py_sizes = PyDict::new(py);
         for (k, v) in sizes {
-            py_sizes.set_item(fact_to_py(py, &Some(k))?, v)?;
+            py_sizes.set_item(k, v)?;
         }
         Ok((py_derefs, py_sizes))
     }

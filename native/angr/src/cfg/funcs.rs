@@ -292,7 +292,7 @@ impl FunctionsBuilder {
     fn info_dict<'py>(py: Python<'py>, info: &InfoCopy) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in info {
-            d.set_item(&**k, v.to_py(py)?)?;
+            d.set_item(&**k, v)?;
         }
         Ok(d)
     }
