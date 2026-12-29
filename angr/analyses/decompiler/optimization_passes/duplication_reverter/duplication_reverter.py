@@ -370,7 +370,7 @@ class DuplicationReverter(StructuringOptimizationPass):
                         tags = dict(stmt.tags)
                         tags.setdefault("orig_ins_addr", tags["ins_addr"])
                         tags["ins_addr"] = new_addr + i + 1
-                        new_node.statements[i] = stmt.copy_with(tags=tags)
+                        new_node.statements[i] = stmt.with_tags(tags)
 
                 new_nodes[duplicate_node] = new_node
 

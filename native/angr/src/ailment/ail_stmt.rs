@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::PyBytes;
 
 use crate::ailment::ail_expr::{AilExpression, CFGTarget, Expression};
 use crate::ailment::block::Block;
@@ -1591,101 +1591,13 @@ impl Statement {
         Ok((true, Py::new(py, Statement::wrap(rebuilt))?.into_any()))
     }
 
-    /// ``copy_with(**fields)`` -- a copy with the given fields replaced: ``idx``, ``tags`` (all of
-    /// them) or any constructor field of the variant. Statements are immutable, so this is how a
-    /// changed statement is made.
-    #[pyo3(signature = (**fields))]
-    fn copy_with(&self, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    /// ``with_tags(tags)`` -- a copy that carries ``tags`` in place of its own. Statements are immutable, tags
+    /// included, so this is how a statement gets different tags.
+    fn with_tags(&self, tags: Tags) -> Self {
         let mut new = self.clone();
-        let Some(fields) = fields else {
-            return Ok(new);
-        };
-        let AilStatement {
-            idx, tags, inner, ..
-        } = &mut new.stmt;
-        for (key, value) in fields.iter() {
-            let name: String = key.extract()?;
-            let expr = || value.extract::<AilExpression>().map(Arc::new);
-            let opt_expr = || PyResult::Ok(value.extract::<Option<AilExpression>>()?.map(Arc::new));
-            match (&mut *inner, name.as_str()) {
-                (_, "idx") => *idx = value.extract()?,
-                (_, "tags") => *tags = value.extract()?,
-                (
-                    StmtInner::Assignment { dst, .. } | StmtInner::WeakAssignment { dst, .. },
-                    "dst",
-                ) => *dst = expr()?,
-                (
-                    StmtInner::Assignment { src, .. } | StmtInner::WeakAssignment { src, .. },
-                    "src",
-                ) => *src = expr()?,
-                (StmtInner::Label { name: n }, "name") => *n = value.extract()?,
-                (StmtInner::Store { addr, .. } | StmtInner::CAS { addr, .. }, "addr") => {
-                    *addr = expr()?;
-                }
-                (StmtInner::Store { data, .. }, "data") => *data = expr()?,
-                (StmtInner::Store { size, .. }, "size") => *size = value.extract()?,
-                (StmtInner::Store { endness, .. } | StmtInner::CAS { endness, .. }, "endness") => {
-                    *endness = value.extract()?;
-                }
-                (StmtInner::Store { guard, .. }, "guard") => *guard = opt_expr()?,
-                (StmtInner::Jump { target, .. }, "target") => *target = value.extract()?,
-                (StmtInner::Jump { target_idx, .. }, "target_idx") => {
-                    *target_idx = value.extract()?;
-                }
-                (StmtInner::ConditionalJump { condition, .. }, "condition") => {
-                    *condition = expr()?;
-                }
-                (StmtInner::ConditionalJump { true_target, .. }, "true_target") => {
-                    *true_target = value.extract()?;
-                }
-                (StmtInner::ConditionalJump { false_target, .. }, "false_target") => {
-                    *false_target = value.extract()?;
-                }
-                (
-                    StmtInner::ConditionalJump {
-                        true_target_idx, ..
-                    },
-                    "true_target_idx",
-                ) => *true_target_idx = value.extract()?,
-                (
-                    StmtInner::ConditionalJump {
-                        false_target_idx, ..
-                    },
-                    "false_target_idx",
-                ) => *false_target_idx = value.extract()?,
-                (StmtInner::SideEffectStatement { expr: e, .. }, "expr") => *e = expr()?,
-                (StmtInner::SideEffectStatement { ret_expr, .. }, "ret_expr") => {
-                    *ret_expr = opt_expr()?;
-                }
-                (StmtInner::SideEffectStatement { fp_ret_expr, .. }, "fp_ret_expr") => {
-                    *fp_ret_expr = opt_expr()?;
-                }
-                (StmtInner::Return { ret_exprs }, "ret_exprs") => *ret_exprs = value.extract()?,
-                (StmtInner::CAS { data_lo, .. }, "data_lo") => *data_lo = expr()?,
-                (StmtInner::CAS { data_hi, .. }, "data_hi") => *data_hi = opt_expr()?,
-                (StmtInner::CAS { expd_lo, .. }, "expd_lo") => *expd_lo = expr()?,
-                (StmtInner::CAS { expd_hi, .. }, "expd_hi") => *expd_hi = opt_expr()?,
-                (StmtInner::CAS { old_lo, .. }, "old_lo") => *old_lo = expr()?,
-                (StmtInner::CAS { old_hi, .. }, "old_hi") => *old_hi = opt_expr()?,
-                (StmtInner::DirtyStatement { dirty }, "dirty") => *dirty = expr()?,
-                (
-                    StmtInner::IncompleteSwitchCaseHeadStatement {
-                        switch_variable, ..
-                    },
-                    "switch_variable",
-                ) => *switch_variable = expr()?,
-                (StmtInner::IncompleteSwitchCaseHeadStatement { cases, .. }, "case_addrs") => {
-                    *cases = value.extract()?;
-                }
-                _ => {
-                    return Err(PyTypeError::new_err(format!(
-                        "copy_with() got an unexpected field '{name}' for this Statement"
-                    )));
-                }
-            }
-        }
+        new.stmt.tags = tags;
         new.stmt.cached_hash.take();
-        Ok(new)
+        new
     }
 
     /// ``copy()`` -- shallow clone (same idx).
