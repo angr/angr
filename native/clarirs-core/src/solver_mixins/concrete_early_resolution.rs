@@ -95,19 +95,19 @@ impl<'c, S: Solver<'c>> Solver<'c> for ConcreteEarlyResolutionMixin<'c, S> {
     }
 
     fn is_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
-        // If the expression is concrete, we can determine the result without the solver
-        // Assumes the expression is already simplified
-        if expr.concrete() {
-            return Ok(matches!(expr.op(), AstOp::BoolV(true)));
+        if expr.concrete()
+            && let AstOp::BoolV(value) = expr.simplify()?.op()
+        {
+            return Ok(*value);
         }
         self.inner.is_true(expr)
     }
 
     fn is_false(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
-        // If the expression is concrete, we can determine the result without the solver
-        // Assumes the expression is already simplified
-        if expr.concrete() {
-            return Ok(matches!(expr.op(), AstOp::BoolV(false)));
+        if expr.concrete()
+            && let AstOp::BoolV(value) = expr.simplify()?.op()
+        {
+            return Ok(!*value);
         }
         self.inner.is_false(expr)
     }
