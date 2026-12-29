@@ -73,7 +73,8 @@ impl BitVec {
             .clone()
             .try_fold(0u32, |n, part| n.checked_add(part.length))
             .ok_or(BitVecError::ConversionError)?;
-        let mut words = SmallVec::from_elem(0, length.div_ceil(64) as usize);
+        let mut words = SmallVec::new();
+        words.resize(length.div_ceil(64) as usize, 0);
         let mut offset = 0u32;
         // Words are stored least significant first. A part that starts mid-word
         // shares its first word with the previous part.

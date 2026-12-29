@@ -40,12 +40,12 @@ pub enum BitVecError {
 /// the bitvector.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct BitVec {
-    words: SmallVec<[u64; 1]>,
+    words: SmallVec<u64, 1>,
     length: u32,
 }
 
 impl BitVec {
-    pub fn new(mut words: SmallVec<[u64; 1]>, length: u32) -> Self {
+    pub fn new(mut words: SmallVec<u64, 1>, length: u32) -> Self {
         // Canonicalize to exactly `expected_words` words: pad with zeros if too
         // few, drop any extras if too many. Keeping this the single point of
         // canonicalization means every constructor and operator that routes
@@ -173,7 +173,7 @@ impl BitVec {
         // 3. Pack the reversed bytes into 64-bit words.
         // (The first 8 bytes become the first word, the next 8 bytes the second word, and so on.)
         let num_words = self.words.len();
-        let mut new_words = SmallVec::<[u64; 1]>::with_capacity(num_words);
+        let mut new_words = SmallVec::<u64, 1>::with_capacity(num_words);
 
         // Initialize with zeros.
         new_words.resize(num_words, 0);
