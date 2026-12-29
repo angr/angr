@@ -75,7 +75,7 @@ def copy_expr_with_tags(expr: ailment.Expr.Expression, **tags) -> ailment.Expr.E
 
     AIL expressions are immutable, tags included: this is how an expression gets a tag.
     """
-    return expr.copy_with(tags={**expr.tags, **tags})
+    return expr.with_tags({**expr.tags, **tags})
 
 
 def replace_statement(block: ailment.Block, old_stmt: ailment.Stmt.Statement, new_stmt: ailment.Stmt.Statement) -> None:
