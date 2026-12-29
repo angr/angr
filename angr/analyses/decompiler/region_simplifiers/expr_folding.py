@@ -504,7 +504,11 @@ class InterferenceChecker(SequenceWalker):
                 and not isinstance(stmt.src.target, str)
             ):
                 the_call = stmt.src
-            elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and not isinstance(stmt.expr.target, str):
+            elif (
+                isinstance(stmt, ailment.Stmt.SideEffectStatement)
+                and isinstance(stmt.expr, ailment.Expr.Call)
+                and not isinstance(stmt.expr.target, str)
+            ):
                 the_call = stmt.expr
             if the_call is not None:
                 assert isinstance(the_call.target, ailment.Expr.Expression)

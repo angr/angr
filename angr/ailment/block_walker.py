@@ -901,14 +901,14 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
                 changed = True
 
         if changed:
-            # ``FunctionLikeMacro`` is included because it is a Call-shaped expression that may legitimately replace a
-            # Call inside a SideEffectStatement (e.g. format_macro_simplifier rewrites ``stmt.expr`` from a Call to
-            # ``format!(...)``). Before the ailment Rust flatten, FunctionLikeMacro inherited from Call via the pyclass
-            # hierarchy and matched ``isinstance(_, Call)`` automatically; after the flatten the union must be explicit.
-            side_effect_expr: Call = new_expr if isinstance(new_expr, (Call, FunctionLikeMacro)) else expr_in
+            # Only calls and macros can carry return destinations.
+            if new_expr is None or (
+                isinstance(expr_in, (Call, FunctionLikeMacro)) and not isinstance(new_expr, (Call, FunctionLikeMacro))
+            ):
+                new_expr = expr_in
             return SideEffectStatement(
                 stmt.idx,
-                side_effect_expr,
+                new_expr,
                 ret_expr=new_ret_expr,
                 fp_ret_expr=stmt.fp_ret_expr,
                 **stmt.tags,

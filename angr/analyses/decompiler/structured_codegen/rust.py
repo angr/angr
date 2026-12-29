@@ -3919,6 +3919,12 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
                 return RustAssignment(ret_expr, macro, tags=stmt.tags, codegen=self)
             return macro
 
+        if not isinstance(stmt.expr, Expr.Call):
+            expr = self._handle(stmt.expr)
+            if is_expr:
+                return expr
+            return RustIfElse([(expr, None)], tags=stmt.tags, codegen=self)
+
         try:
             # Try to handle it as a normal function call
             target = self._handle(stmt.expr.target) if not isinstance(stmt.expr.target, str) else stmt.expr.target
