@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 use pyo3::{PyTraverseError, PyVisit};
 use rustc_hash::FxHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +44,7 @@ use crate::cfg::scan::{
 use crate::function_graph::NodeKind;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
-use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
+use crate::recovery_functions::{InfoValue, NodeSpec, RecoveryFunctions};
 use crate::segmentlist::SegmentList;
 use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{
@@ -1628,11 +1628,11 @@ impl BlockScanner {
                 == Some(b"\x8b\x1c\x24\xc3".as_slice())
         {
             // __x86.get_pc_thunk.bx: mov ebx, dword ptr [esp]; ret
-            let ebx = pyo3::types::PyString::new(py, "ebx");
-            self.store
-                .bind(py)
-                .shared_mut()?
-                .info_set(func, "get_pc", ebx.as_any())?;
+            self.store.bind(py).shared_mut()?.info_set(
+                func,
+                "get_pc",
+                InfoValue::Str("ebx".to_owned()),
+            )?;
         }
         match self.conf.arch {
             ArchKind::Amd64 | ArchKind::X86 => {
@@ -1696,11 +1696,11 @@ impl BlockScanner {
                         })?
                     }
                 };
-                let v = PyBool::new(py, bp_as_gpr).to_owned();
-                self.store
-                    .bind(py)
-                    .shared_mut()?
-                    .info_set(func, "bp_as_gpr", v.as_any())?;
+                self.store.bind(py).shared_mut()?.info_set(
+                    func,
+                    "bp_as_gpr",
+                    InfoValue::Bool(bp_as_gpr),
+                )?;
                 Ok(())
             }
             ArchKind::Mips => {
@@ -1728,10 +1728,11 @@ impl BlockScanner {
                     };
                     if let Some(v) = gp {
                         let v = v.into_pyobject(py)?;
-                        self.store
-                            .bind(py)
-                            .shared_mut()?
-                            .info_set(func, "gp", v.as_any())?;
+                        self.store.bind(py).shared_mut()?.info_set(
+                            func,
+                            "gp",
+                            v.as_any().extract()?,
+                        )?;
                     }
                     return Ok(());
                 }
