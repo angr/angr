@@ -12,7 +12,7 @@ from angr.ailment import Block
 from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Phi, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, NoOp, Return
 from angr.analyses.s_reaching_definitions.s_rda_model import SRDAModel, populate_model
-from angr.code_location import AILCodeLocation
+from angr.code_location import AILCodeLocation, ExternalCodeLocation
 from angr.rustylib.ailment import UsesDefs
 
 
@@ -194,6 +194,15 @@ class TestSRDAModelViews(unittest.TestCase):
         assert model.phivarid_to_varids_with_unknown[6] == {None, 3}
         assert model.phivarid_to_varids[6] == {3}
         assert model.all_vvar_uses[2][-1] == (None, AILCodeLocation(0x1010, 0, 3))
+
+    def test_external_block_definitions(self):
+        model = self._model(self._blocks())
+        extern = AILCodeLocation.make_extern(7)
+        assert {d.codeloc for d in model.get_all_definitions(extern)} == {
+            AILCodeLocation.make_extern(varid) for varid in (7, 8, 9)
+        }
+        converted = AILCodeLocation.from_codeloc(ExternalCodeLocation())
+        assert model.get_all_definitions(converted) == set()
 
     def test_a_block_model_does_not_define_the_undefined_vvars(self):
         blocks = self._blocks()
