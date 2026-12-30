@@ -3116,10 +3116,10 @@ class PhoenixStructurer(StructurerBase):
                     all_case_nodes.append(node_default)
                 case_node: SequenceNode = next(nn for nn in all_case_nodes if nn.addr == out_src.addr)
                 try:
-                    case_node_last_stmt = self.cond_proc.get_last_statement(case_node)
+                    case_node_last_stmts = self.cond_proc.get_last_statements(case_node)
                 except EmptyBlockNotice:
-                    case_node_last_stmt = None
-                if not isinstance(case_node_last_stmt, Jump):
+                    case_node_last_stmts = [None]
+                if not all(isinstance(stmt, (Jump, Return)) for stmt in case_node_last_stmts):
                     jump_stmt = Jump(
                         self.ail_manager.next_atom(),
                         Const(self.ail_manager.next_atom(), head.addr, self.project.arch.bits),
