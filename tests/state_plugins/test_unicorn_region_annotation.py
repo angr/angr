@@ -9,14 +9,8 @@ from angr import sim_options as o
 from angr.state_plugins import unicorn_engine
 
 
-class _BlockingCustomAnnotation(claripy.Annotation):
-    @property
-    def eliminatable(self) -> bool:
-        return False
-
-    @property
-    def relocatable(self) -> bool:
-        return False
+class _BlockingCustomAnnotation(claripy.SimplificationAvoidanceAnnotation):
+    pass
 
 
 class TestUnicornRegionAnnotation(unittest.TestCase):
