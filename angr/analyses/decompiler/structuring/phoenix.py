@@ -1290,8 +1290,21 @@ class PhoenixStructurer(StructurerBase):
                         self._replace_node_in_edge_list(continue_edges, src, new_src)
 
                 else:
-                    self.virtualized_edges.add((src, dst))
-                    self._region.detach_edge(src, dst)
+                    # a jump in src that names dst becomes a goto once the edge is gone, so src keeps it as it is; only
+                    # a src that falls through to dst gets a goto, or nothing would be left of the exit
+                    new_src = self._virtualize_edge(src, dst, keep_jump_to_dst=True)
+                    if new_src is None:
+                        # the jump could not be rewritten (src is a sub-region that leaves from several blocks); the
+                        # edge must still go, or the loop keeps a second successor
+                        self.virtualized_edges.add((src, dst))
+                        self._region.detach_edge(src, dst)
+                    elif new_src is not src:
+                        if src is loop_head:
+                            loop_head = new_src
+                        if src is continue_node:
+                            continue_node = new_src
+                        self._replace_node_in_edge_list(outgoing_edges, src, new_src)
+                        self._replace_node_in_edge_list(continue_edges, src, new_src)
                     if dst in fullgraph and fullgraph.in_degree[dst] == 0 and dst.addr != self._region.head.addr:
                         # the region head keeps its entry from outside the region, which the view does not show
                         if dst in reattach_dangling_dsts:
@@ -4112,7 +4125,7 @@ class PhoenixStructurer(StructurerBase):
             while self._edge_virtualization_hints:
                 src, dst = self._edge_virtualization_hints.pop(0)
                 if graph_raw.filtered().has_edge(src, dst):
-                    if not self._virtualize_edge(src, dst):
+                    if self._virtualize_edge(src, dst) is None:
                         return self._on_virtualize_edge_failure(src, dst)
                     l.debug("last_resort: Removed edge %r -> %r (type 3)", src, dst)
                     return True
@@ -4231,14 +4244,14 @@ class PhoenixStructurer(StructurerBase):
 
         if all_edges_wo_dominance:
             src, dst = _pick_edge(all_edges_wo_dominance)
-            if not self._virtualize_edge(src, dst):
+            if self._virtualize_edge(src, dst) is None:
                 return self._on_virtualize_edge_failure(src, dst)
             l.debug("last_resort: Removed edge %r -> %r (type 1)", src, dst)
             return True
 
         if secondary_edges:
             src, dst = _pick_edge(secondary_edges)
-            if not self._virtualize_edge(src, dst):
+            if self._virtualize_edge(src, dst) is None:
                 return self._on_virtualize_edge_failure(src, dst)
             l.debug("last_resort: Removed edge %r -> %r (type 2)", src, dst)
             return True
@@ -4267,7 +4280,7 @@ class PhoenixStructurer(StructurerBase):
                 preferred = [edge for edge in cycle_edges if edge not in switch_head_edges]
                 cycle_edges = sorted(preferred or cycle_edges, key=lambda edge: (edge[0].addr, edge[1].addr))
                 src, dst = cycle_edges[0]
-                if not self._virtualize_edge(src, dst):
+                if self._virtualize_edge(src, dst) is None:
                     return self._on_virtualize_edge_failure(src, dst)
                 l.debug("last_resort: Removed cycle edge %r -> %r in an acyclic region (type 4)", src, dst)
                 return True
@@ -4297,16 +4310,20 @@ class PhoenixStructurer(StructurerBase):
         target_addr: int | None = None,
         raw_edge: tuple[Any, Any] | None = None,
         detach: bool = True,
-    ) -> bool:
+        keep_jump_to_dst: bool = False,
+    ) -> Any | None:
         """
         Virtualize the edge src -> dst: rewrite the jump into a goto and remove the edge from the region.
-        Returns True when the edge is actually gone from the with-successors view afterwards; a False return
-        means removal failed (a bug in graph bookkeeping) and the caller must not treat it as progress, or
+        Returns the node that stands for src once the edge is gone from the with-successors view (src itself or its
+        replacement). None means the edge is still there, and the caller must not treat it as progress, or
         refinement would pick the same edge again forever.
 
         :param target_addr: Where the jump goes when that is not the start of dst (dst absorbed the target).
         :param raw_edge:    Remove only this complete-graph edge instead of every edge between src and dst.
         :param detach:      Rewrite the jump but keep the edge (it also carries a normal entry into dst).
+        :param keep_jump_to_dst: Leave src as it is when any jump in it names dst, also one nested in a condition or
+                            a case of a switch-case head: that jump becomes a goto once the edge is gone. Only a src
+                            that falls through to dst gets a new goto.
         """
         if target_addr is None:
             target_addr = dst.addr
@@ -4317,11 +4334,11 @@ class PhoenixStructurer(StructurerBase):
         if src not in self._region.manager.graph:
             blocks = sorted({u for u, _ in self._region.underlying_edge_pairs(src, dst)}, key=lambda n: n.addr)
             if len(blocks) != 1:
-                return False
+                return None
             block = blocks[0]
             owner = self._region.manager.owner_of(block)
             if owner is None:
-                return False
+                return None
 
         # if the last statement of src is a conditional jump, we rewrite it into a Condition(Jump) and a direct jump
         try:
@@ -4329,7 +4346,10 @@ class PhoenixStructurer(StructurerBase):
         except EmptyBlockNotice:
             last_stmt = None
         new_src = None
-        if isinstance(last_stmt, ConditionalJump):
+        if keep_jump_to_dst and self._has_jump_to(block, target_addr):
+            # a jump already goes to dst
+            pass
+        elif isinstance(last_stmt, ConditionalJump):
             if isinstance(last_stmt.true_target, Const) and last_stmt.true_target.value == target_addr:
                 goto0_condition = self.cond_proc.claripy_ast_from_ail_condition(
                     last_stmt.condition, must_bool=True, ins_addr=last_stmt.tags["ins_addr"]
@@ -4421,7 +4441,29 @@ class PhoenixStructurer(StructurerBase):
                 # block is an underlying node of the overlay, never an overlay itself
                 self._graph_helper.replace_node(cast("Block | BaseNode", block), new_src)
         final_src = src if owner is not None else (new_src if new_src is not None else block)
-        return not self._region.view_with_successors().has_edge(final_src, dst)
+        return None if self._region.view_with_successors().has_edge(final_src, dst) else final_src
+
+    @staticmethod
+    def _has_jump_to(node, addr: int | None) -> bool:
+        """
+        Whether a jump, a conditional jump or a switch-case head anywhere in node names addr as a target.
+        """
+        found = False
+
+        def _handle_Block(block: Block, **kwargs):  # pylint:disable=unused-argument
+            nonlocal found
+            for stmt in block.statements:
+                if addr in extract_jump_targets(stmt) or (
+                    isinstance(stmt, IncompleteSwitchCaseHeadStatement)
+                    and any(case_target_addr == addr for _, _, case_target_addr, _, _ in stmt.case_addrs)
+                ):
+                    found = True
+                    return
+
+        SequenceWalker(handlers={Block: _handle_Block}, update_seqnode_in_place=False, force_forward_scan=True).walk(
+            node
+        )
+        return found
 
     def _all_paths_transfer_control(self, node) -> bool:
         """Whether every exit path of node ends with a return, an unconditional jump, a break, or a continue."""
