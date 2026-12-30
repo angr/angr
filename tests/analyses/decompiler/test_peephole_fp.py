@@ -38,10 +38,10 @@ from angr.ailment.expression import (
 )
 from angr.ailment.manager import Manager
 from angr.ailment.statement import Assignment, ConditionalJump, Store
-from angr.analyses.decompiler.block_simplifier import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.ccall_rewriters import CCALL_REWRITERS, X86CCallRewriter
 from angr.analyses.decompiler.optimization_passes.fp_negation import FpNegation, _expr_subexprs, _stmt_subexprs
 from angr.analyses.decompiler.optimization_passes.x87_status_word_simplifier import simplify_status_word_test
+from angr.analyses.decompiler.peephole_drivers import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert
 from angr.analyses.decompiler.peephole_optimizations.bitwise_inserts import SimplifyBitwiseInserts
 from angr.analyses.decompiler.peephole_optimizations.coalesce_adjacent_shrs import CoalesceAdjacentShiftRights
