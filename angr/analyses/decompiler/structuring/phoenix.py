@@ -4631,6 +4631,16 @@ class PhoenixStructurer(StructurerBase):
         non_case_succs = [succ for succ in succs if succ.addr not in jumptable_entries]
         region.add_node(incscnode.head)
         region.remove_node(incscnode, absorbed_into=incscnode.head)
+        if incscnode.cases and non_case_succs:
+            # `remove_node()` moves every out-edge of the unpacked node to the head, which includes the edge to the
+            # successor of the switch-case. Only the case nodes go to this successor, so we remove this edge manually.
+            #
+            # We cannot pass `absorb_out_edges=False` to `remove_node()` instead. The code below only adds the edges to
+            # the visible successors of the unpacked node, so the hidden edges and the marked edges would be lost.
+            # An example is strnunvisx (0x40da10) in tests/x86_64/decbench/libbsd_O2_stripped.so. `case -1` leaves the
+            # loop, and cyclic refinement marks the edge to `case -1` as an outgoing edge of the loop. Without this
+            # edge, we can structure neither the switch-case nor the loop.
+            region.detach_edge(incscnode.head, non_case_succs[0])
         for pred in preds:
             region.add_edge(pred, incscnode.head)
         for succ in succs:

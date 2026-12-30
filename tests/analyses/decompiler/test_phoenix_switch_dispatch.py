@@ -8,15 +8,19 @@ import os
 import re
 import unittest
 
+import angr
 from tests.common import bin_location, load_project_with_scoped_cfg
 
 test_location = os.path.join(bin_location, "tests")
 
 
-def _decompile(binary: str, func_addr: int, window: int) -> str:
-    proj, cfg = load_project_with_scoped_cfg(
-        os.path.join(test_location, binary), func_addr, window=window, expand_call_tree=False
-    )
+def _decompile(binary: str, func_addr: int, window: int | None) -> str:
+    path = os.path.join(test_location, binary)
+    if window is None:
+        proj = angr.Project(path)
+        cfg = proj.analyses.CFGFast(normalize=True)
+    else:
+        proj, cfg = load_project_with_scoped_cfg(path, func_addr, window=window, expand_call_tree=False)
     dec = proj.analyses.Decompiler(cfg.functions[func_addr], cfg=cfg, fail_fast=True)
     assert not dec.structuring_failures
     assert dec.codegen is not None and dec.codegen.text is not None
@@ -29,6 +33,11 @@ class TestPhoenixSwitchDispatch(unittest.TestCase):
         binary = os.path.join("armel", "decbench_cleanflight_DALRCF405_O0_stripped.elf")
         text = _decompile(binary, 0x800E5A1, 0x400)
         assert re.search(r"a1\(a0, 37\);\s*\w+ \+= 1;\s*continue;\s*\}\s*\}\s*continue;\s*default:", text)
+
+    def test_unpacked_switch_head_keeps_the_marked_edge_to_a_case(self):
+        # `case -1` of strnunvisx leaves the loop, and the edge to `case -1` is marked before the switch is unpacked
+        text = _decompile(os.path.join("x86_64", "decbench", "libbsd_O2_stripped.so"), 0x40DA10, None)
+        assert set(re.findall(r"case (-?\d+):", text)) == {"-1", "0", "1", "2", "3"}
 
 
 if __name__ == "__main__":
