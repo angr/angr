@@ -291,6 +291,7 @@ class RegionOverlay[T: RegionBound]:
 
     __slots__ = (
         "_cache_succs",
+        "_detached_into_counts",
         "_detached_succ_counts",
         "_extra_full_edges",
         "_hash",
@@ -328,6 +329,9 @@ class RegionOverlay[T: RegionBound]:
         # successor entry node -> number of member edges to it that were virtualized into gotos (detach_edge);
         # finalize() does not reconnect a successor whose every member edge was virtualized
         self._detached_succ_counts: dict[T, int] = {}
+        # entry of a successor region -> number of member edges virtualized into gotos that jump into that region
+        # somewhere other than its entry (see finalize())
+        self._detached_into_counts: dict[T, int] = {}
         # edges (pairs of complete-graph nodes) hidden from this overlay's views only
         self._hidden: set[tuple[Tx[T], Tx[T]]] = set()
         # view-level edge pairs hidden from the with-successors view only
@@ -816,17 +820,22 @@ class RegionOverlay[T: RegionBound]:
 
         self._mgr._record(inverse)
 
-    def complete_graph_entry_count(self, node: Tx[T]) -> int:
+    def complete_graph_entry_count(self, node: Tx[T], excluding: Iterable[Tx[T]] = ()) -> int:
         """
         The number of edges entering a node in the complete graph, counted over every region. For a region object,
-        the entries of its head from outside the region (its own back edges do not count).
+        the entries of its head from outside the region (its own back edges do not count). Entries from the nodes in
+        ``excluding``, or from under the region objects in it, are not counted.
         """
+        excluded: set[T] = set()
+        for src in excluding:
+            excluded |= self._underlying(src)
         if isinstance(node, RegionOverlay):
             entry = self._resolve_entry(node)
             if entry is None or entry not in self._mgr.graph:
                 return 0
-            return sum(1 for pred in self._mgr.graph.predecessors(entry) if pred not in node._under)
-        return self._mgr.graph.in_degree[node]
+            excluded |= node._under
+            node = entry
+        return sum(1 for pred in self._mgr.graph.predecessors(node) if pred not in excluded)
 
     def external_entry_count(self, node: Tx[T]) -> int:
         """
@@ -839,6 +848,22 @@ class RegionOverlay[T: RegionBound]:
         under_node = self._underlying(node)
         return sum(
             1 for pred in self._mgr.graph.predecessors(entry) if pred not in self._under and pred not in under_node
+        )
+
+    def _entered_within_parent(self, node: Tx[T]) -> bool:
+        """
+        Whether a successor of this region is a member of the enclosing region whose entry another node of the
+        enclosing region (not under this region and not under the successor) has an edge to: the enclosing region
+        still reaches it without any edge from this region.
+        """
+        parent = self.parent
+        entry = self._resolve_entry(node)
+        if parent is None or entry is None or entry not in self._mgr.graph or entry not in parent._under:
+            return False
+        under_node = self._underlying(node)
+        return any(
+            pred in parent._under and pred not in self._under and pred not in under_node
+            for pred in self._mgr.graph.predecessors(entry)
         )
 
     def add_node(self, node) -> None:
@@ -969,8 +994,18 @@ class RegionOverlay[T: RegionBound]:
     def _detach_underlying(self, u: T, v: T) -> None:
         self._mgr.graph_remove_edge(u, v)
         if v not in self._under:
-            self._detached_succ_counts[v] = self._detached_succ_counts.get(v, 0) + 1
-            self._mgr._record(lambda: self._detached_succ_counts.__setitem__(v, self._detached_succ_counts[v] - 1))
+            rep = self._representative_outside(v)
+            entry = self._resolve_entry(rep) if rep is not None else None
+            if entry is None or entry is v:
+                self._detached_succ_counts[v] = self._detached_succ_counts.get(v, 0) + 1
+                self._mgr._record(lambda: self._detached_succ_counts.__setitem__(v, self._detached_succ_counts[v] - 1))
+            else:
+                # v is a block inside a successor region other than its entry, such as a block in a loop body that a
+                # goto jumps into: count the edge under the region's entry, which is what finalize() looks up
+                self._detached_into_counts[entry] = self._detached_into_counts.get(entry, 0) + 1
+                self._mgr._record(
+                    lambda: self._detached_into_counts.__setitem__(entry, self._detached_into_counts[entry] - 1)
+                )
 
     def detach_raw_edge(self, u: T, v: T) -> None:
         """
@@ -1224,6 +1259,14 @@ class RegionOverlay[T: RegionBound]:
         the loop node is sequenced with A as usual and err stays reachable through its gotos. Cyclic refinement never
         virtualizes an exit that is its target's only entry in the complete graph: the region bails and dissolves into
         its parent, where the target is a member and the acyclic schemas structure it with the loop.
+
+        A goto may also jump into the body of a successor region rather than to its entry: abnormal entries into a
+        loop are virtualized that way. When every member edge to such a successor became a goto, the successor is left
+        unconnected only if another member of the enclosing region still enters it. Reconnecting it then would give
+        the region a path to the successor's entry that the code does not have, and last-resort refinement in the
+        enclosing region could make that path a goto. Otherwise this region is the enclosing region's only way to the
+        successor, or the successor lies outside the enclosing region, which then needs the edge to keep it as its own
+        successor; it is reconnected, and the gotos jump into it.
         """
         parent = self.parent
         assert parent is not None, "cannot finalize the root overlay"
@@ -1253,8 +1296,14 @@ class RegionOverlay[T: RegionBound]:
                 if s_entry is None or s_entry is result_node or s_entry is parent_loop_head:
                     continue
                 member_edges = succ_snapshot[s] if isinstance(succ_snapshot, dict) else 1
-                if self._detached_succ_counts.get(s_entry, 0) >= member_edges:
+                detached = self._detached_succ_counts.get(s_entry, 0)
+                if detached >= member_edges:
                     # every member edge to this successor became a goto: a pure goto target, not reconnected
+                    continue
+                detached_into = self._detached_into_counts.get(s_entry, 0)
+                if detached + detached_into >= member_edges and self._entered_within_parent(s):
+                    # every member edge became a goto, some of them into the successor's body, and the enclosing
+                    # region reaches the successor from elsewhere (see docstring)
                     continue
                 if s_entry in graph and not graph.has_edge(result_node, s_entry):
                     self._mgr.graph_add_edge(result_node, s_entry)
