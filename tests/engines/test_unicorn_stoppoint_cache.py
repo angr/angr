@@ -6,6 +6,7 @@ import unittest
 import angr
 from angr import claripy
 from angr import sim_options as o
+from angr.engines.unicorn import SimEngineUnicorn
 from angr.state_plugins import unicorn_engine
 
 
@@ -28,7 +29,9 @@ class TestUnicornStoppointCache(unittest.TestCase):
         self.assertEqual(succ1.sort, "Unicorn")
         stopped = succ1.flat_successors[0]
         self.assertEqual(stopped.addr, 0x400004)
-        self.assertNotIn(0x400004, proj.factory.default_engine._stop_block_addrs_cache)
+        engine = proj.factory.default_engine
+        assert isinstance(engine, SimEngineUnicorn)
+        self.assertNotIn(0x400004, engine._stop_block_addrs_cache)
 
         succ2 = proj.factory.successors(stopped, extra_stop_points={0x400007})
         self.assertEqual(succ2.sort, "Unicorn")
