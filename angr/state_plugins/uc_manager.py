@@ -20,24 +20,21 @@ class SimUCManager(SimStatePlugin):
         if man:
             self._region_base = man._region_base
             self._pos = man._pos
+            self._region_size = man._region_size
+            self._max_alloc_depth = man._max_alloc_depth
             self._alloc_depth_map = man._alloc_depth_map.copy()
+            self._uc_alloc_depth = man._uc_alloc_depth.copy()
 
         else:
             self._region_base = None  # It will be set later when self.state is set
             self._pos = 0
+            # The size of each region, in bytes
+            self._region_size = 0x1000
+            # The maximum allocation depth
+            self._max_alloc_depth = 20
 
             self._alloc_depth_map = {}
-
-        #
-        # Some constants
-        #
-
-        # The size of each region, in bytes
-        self._region_size = 0x1000
-        # The maximum allocation depth
-        self._max_alloc_depth = 20
-
-        self._uc_alloc_depth = {}
+            self._uc_alloc_depth = {}
 
     def assign(self, dst_addr_ast):
         """
