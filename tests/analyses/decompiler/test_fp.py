@@ -1656,6 +1656,31 @@ class TestX87Math(unittest.TestCase):
         assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*x87_sqrt\(", text) is None, text
 
 
+class TestX87LongDoubleInWideSlot(unittest.TestCase):
+    """numfmt's double_to_human keeps x87 long doubles in 16-byte stack slots that variable recovery types as
+    uint128_t. An FP operation on one, or a call that takes a long double, reads the slot's low 80 bits as a long
+    double; a C cast of (uint80_t)slot would convert the integer's value instead."""
+
+    text = ""
+
+    @classmethod
+    def setUpClass(cls):
+        name = "numfmt.o"
+        _BIN_PATHS[name] = os.path.join(bin_location, "tests", "x86_64", "decompiler", "numfmt.o")
+        cls.text = _Env(name).get_text("double_to_human.constprop.0")
+
+    def test_operands_read_the_slot_bits(self):
+        assert re.search(r"\(long double\)\(uint80_t\)", self.text) is None, self.text
+        assert re.search(r"= \*\(long double \*\)&v\d+ \* v\d+;", self.text), self.text
+        assert re.search(r"if \(\*\(long double \*\)&v\d+ != 0\.0\)", self.text), self.text
+
+    def test_long_double_arguments_read_the_slot_bits(self):
+        # absld, powerld and simple_round take a long double on the stack, which the code copies from the slot
+        assert re.search(r"(?:absld|powerld|simple_round)\([^;]*\(uint80_t", self.text) is None, self.text
+        assert re.search(r"absld\(\*\(long double \*\)&v\d+\);", self.text), self.text
+        assert re.search(r"simple_round\(a4, \*\(long double \*\)&v\d+\);", self.text), self.text
+
+
 class TestRoundToInt:
     """VEX `Round(rm, x)` renders as rint() for the current rounding mode and as the fixed-mode libm function for
     a constant one (roundsd/roundss immediates)."""

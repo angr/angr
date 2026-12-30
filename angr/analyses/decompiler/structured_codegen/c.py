@@ -3031,6 +3031,8 @@ class CReinterpret(CExpression):
     """
     A bit-pattern view of an expression as another type of the same width: ``*(T *)&x`` for a memory-backed
     lvalue, ``__double_as_longlong(x)`` (the CUDA intrinsic names) for register variables and other values.
+    ``(uintN_t)x``, the low N bits of a wider integer object, is viewed as ``*(T *)&x`` when no helper exists for
+    the width (an x87 long double in a 128-bit slot): on a little-endian target those bits are the first bytes of x.
     """
 
     __slots__ = (
@@ -3075,9 +3077,10 @@ class CReinterpret(CExpression):
                 return
         paren = CClosingObject("(")
         name = self.INTRINSICS.get(self._type_key(self.src_type) + self._type_key(self.dst_type))
-        if is_addressable_lvalue(self.expr) or (
+        target = self.expr if name is not None else self._low_bits_object(self.expr)
+        if is_addressable_lvalue(target) or (
             # no helper for this width (e.g. long double): a named variable still has an address in C
-            name is None and isinstance(self.expr, (CVariable, CVariableField))
+            name is None and isinstance(target, (CVariable, CVariableField))
         ):
             ptr_type = SimTypePointer(self.dst_type).with_arch(self.codegen.project.arch)
             yield "*", self
@@ -3085,7 +3088,7 @@ class CReinterpret(CExpression):
             yield f"{ptr_type.c_repr(name=None)}", ptr_type
             yield ")", paren
             yield "&", self
-            yield from CExpression._try_c_repr_chunks(self.expr)
+            yield from CExpression._try_c_repr_chunks(target)
             return
 
         if name is None:
@@ -3098,6 +3101,23 @@ class CReinterpret(CExpression):
         yield "(", paren
         yield from CExpression._try_c_repr_chunks(self.expr)
         yield ")", paren
+
+    def _low_bits_object(self, expr: CExpression) -> CExpression:
+        """
+        The integer object whose low bits ``expr`` keeps, when ``expr`` is a narrowing integer cast of a named object
+        to exactly this view's width and the target is little-endian; ``expr`` itself otherwise. A C cast of the cast
+        would convert the integer's value, while the object's first bytes are the bits themselves.
+        """
+        if not isinstance(expr, CTypeCast) or self.codegen.project.arch.memory_endness != Endness.LE:
+            return expr
+        kept = int_width_and_signedness(expr.dst_type)
+        whole = int_width_and_signedness(expr.expr.type)
+        if kept is None or whole is None or kept[0] != self.dst_type.size or whole[0] <= kept[0]:
+            return expr
+        inner = expr.expr
+        if is_addressable_lvalue(inner) or isinstance(inner, (CVariable, CVariableField)):
+            return inner
+        return expr
 
 
 def _float32_repr(v: float) -> str:
@@ -4323,15 +4343,46 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         return cexpr
 
     def _fp_stack_view(self, value: CExpression, operand: Expr.Expression, expected: SimType | None) -> CExpression:
-        """An FP parameter or return value can be read back from an integer-typed spill slot."""
-        if (
-            isinstance(value, CVariable)
-            and isinstance(value.variable, SimStackVariable)
-            and isinstance(expected, SimTypeFloat)
-            and expected.size == operand.bits
-        ):
+        """
+        An FP parameter or return value can be read back from an integer-typed spill slot: the whole slot, or the low
+        bits of a wider one (an x87 long double kept in a 16-byte slot), which print as a narrowing cast of the slot or
+        a load of its first bytes.
+        """
+        if not isinstance(expected, SimTypeFloat) or expected.size != operand.bits:
+            return value
+        if isinstance(value, CVariable) and isinstance(value.variable, SimStackVariable):
             return self._fp_view_of_int_lvalue(value, operand.bits)
-        return value
+        slot = self._stack_slot_part_of(value)
+        if slot is None:
+            return value
+        slot_ty = unpack_typeref(slot.type)
+        if isinstance(value, CUnaryOp) and isinstance(slot_ty, SimTypeFloat) and slot_ty.size == operand.bits:
+            # *(int *)&slot reads a slot that already holds this FP type
+            return slot
+        return self._fp_operand_view(value, operand)
+
+    @staticmethod
+    def _stack_slot_part_of(value: CExpression) -> CVariable | None:
+        """The stack variable ``slot`` when ``value`` is ``(T)slot``, a narrowing integer cast, or ``*(T *)&slot``."""
+        if isinstance(value, CTypeCast):
+            inner = value.expr
+            if not (isinstance(inner, CVariable) and isinstance(inner.variable, SimStackVariable)):
+                return None
+            kept = int_width_and_signedness(value.dst_type)
+            whole = int_width_and_signedness(inner.type)
+            return inner if kept is not None and whole is not None and kept[0] < whole[0] else None
+        if isinstance(value, CUnaryOp) and value.op == "Dereference":
+            ptr = value.operand
+            while isinstance(ptr, CTypeCast):
+                ptr = ptr.expr
+            if (
+                isinstance(ptr, CUnaryOp)
+                and ptr.op == "Reference"
+                and isinstance(ptr.operand, CVariable)
+                and isinstance(ptr.operand.variable, SimStackVariable)
+            ):
+                return ptr.operand
+        return None
 
     def _assign_converted(self, cdst: CExpression, csrc: CExpression, cast_other: bool = True, **kwargs) -> CAssignment:
         """
