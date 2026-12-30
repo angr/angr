@@ -481,7 +481,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             ExprKind::CCall { callee, args, bits } => {
                 let mut ops = Vec::with_capacity(args.len());
                 for a in &args {
-                    ops.push(self.convert_expr(a)?);
+                    ops.push(Arc::new(self.convert_expr(a)?));
                 }
                 let idx = self.next_atom();
                 // The VEXCCallExpression factory's depth is the max over the
@@ -1486,7 +1486,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 } else {
                     "x87_fprem1_c3210"
                 };
-                let operands = vec![self.convert_expr(a)?, self.convert_expr(b)?];
+                let operands = vec![
+                    Arc::new(self.convert_expr(a)?),
+                    Arc::new(self.convert_expr(b)?),
+                ];
                 let idx = self.next_atom();
                 Ok(Some(AilExpression::new(
                     idx,
@@ -1584,7 +1587,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 Ok(new_dirty_expr_with_operands(
                     idx,
                     format!("unsupported_{op_label}"),
-                    operands,
+                    operands.into_iter().map(Arc::new).collect(),
                     bits,
                     self.tags(),
                 ))
@@ -1965,7 +1968,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     if matches!(self.reader.expr_kind(self.py, a)?, ExprKind::GsPtr) {
                         continue;
                     }
-                    ops.push(self.convert_expr(a)?);
+                    ops.push(Arc::new(self.convert_expr(a)?));
                 }
                 let g = match guard {
                     Some(e) => Some(self.convert_expr(&e)?),
@@ -2030,13 +2033,18 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     None => (
                         "__load_exclusive",
                         "Ifx_Read",
-                        vec![a.clone()],
+                        vec![Arc::new(a.clone())],
                         result_bits / 8,
                     ),
                     Some(d) => {
                         let dt = self.convert_expr(&d)?;
                         let size = dt.bits / 8;
-                        ("__store_exclusive", "Ifx_Write", vec![a.clone(), dt], size)
+                        (
+                            "__store_exclusive",
+                            "Ifx_Write",
+                            vec![Arc::new(a.clone()), Arc::new(dt)],
+                            size,
+                        )
                     }
                 };
                 let didx = self.next_atom();
@@ -2464,7 +2472,7 @@ fn new_dirty_expr(idx: i64, callee: String, bits: u32, tags: Tags) -> AilExpress
 fn new_dirty_expr_with_operands(
     idx: i64,
     callee: String,
-    operands: Vec<AilExpression>,
+    operands: Vec<Arc<AilExpression>>,
     bits: u32,
     tags: Tags,
 ) -> AilExpression {

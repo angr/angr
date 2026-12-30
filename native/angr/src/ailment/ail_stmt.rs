@@ -122,7 +122,7 @@ pub enum StmtInner {
         fp_ret_expr: Option<Arc<AilExpression>>,
     },
     Return {
-        ret_exprs: Vec<AilExpression>,
+        ret_exprs: Vec<Arc<AilExpression>>,
     },
     CAS {
         addr: Arc<AilExpression>,
@@ -319,8 +319,8 @@ impl AilStatement {
                 Some(c) => Ok(Some(Arc::new(c.deep_copy_ail(manager)?))),
             }
         };
-        let recurse_vec = |v: &Vec<AilExpression>| -> PyResult<Vec<AilExpression>> {
-            v.iter().map(|x| x.deep_copy_ail(manager)).collect()
+        let recurse_vec = |v: &Vec<Arc<AilExpression>>| -> PyResult<Vec<Arc<AilExpression>>> {
+            v.iter().map(|x| recurse(x)).collect()
         };
         // Deep copy a CFGTarget: recursively deep-copy the inner
         // expression for ``Expr``, clone the string for ``Symbol``.
@@ -445,13 +445,13 @@ impl AilStatement {
                 }
             }
         };
-        let walk_vec = |v: &Vec<AilExpression>| -> (bool, Vec<AilExpression>) {
+        let walk_vec = |v: &Vec<Arc<AilExpression>>| -> (bool, Vec<Arc<AilExpression>>) {
             let mut changed = false;
             let mut out = Vec::with_capacity(v.len());
             for x in v {
                 let (c, r) = x.replace_ail(old_expr, new_expr);
                 changed |= c;
-                out.push(r);
+                out.push(Arc::new(r));
             }
             (changed, out)
         };
@@ -1085,7 +1085,11 @@ impl Statement {
             idx,
             tags,
             StmtInner::Return {
-                ret_exprs: ret_exprs.unwrap_or_default(),
+                ret_exprs: ret_exprs
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect(),
             },
         )))
     }
@@ -1387,9 +1391,9 @@ impl Statement {
 
     /// Return.ret_exprs
     #[getter]
-    fn ret_exprs(&self) -> PyResult<&[AilExpression]> {
+    fn ret_exprs(&self) -> PyResult<Vec<&AilExpression>> {
         match &self.stmt.inner {
-            StmtInner::Return { ret_exprs } => Ok(ret_exprs),
+            StmtInner::Return { ret_exprs } => Ok(ret_exprs.iter().map(|e| &**e).collect()),
             _ => Err(PyAttributeError::new_err(
                 "no 'ret_exprs' on this Statement",
             )),
@@ -1707,7 +1711,7 @@ impl Statement {
             StmtInner::Return { ret_exprs } => {
                 let parts = ret_exprs
                     .iter()
-                    .map(|e| Expression::wrap(e.clone()).__str__(py))
+                    .map(|e| Expression::wrap((**e).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("Return ({})", parts.join(", ")))
             }

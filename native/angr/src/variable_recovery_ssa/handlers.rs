@@ -1,5 +1,7 @@
 //! The statement and expression handlers of the native engine.
 
+use std::sync::Arc;
+
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 use pyo3::exceptions::PyKeyError;
@@ -460,7 +462,7 @@ impl<'py> Engine<'py> {
         Ok(())
     }
 
-    fn eval_args(&mut self, args: &Option<Vec<AilExpression>>) -> PyResult<Vec<R>> {
+    fn eval_args(&mut self, args: &Option<Vec<Arc<AilExpression>>>) -> PyResult<Vec<R>> {
         let mut out = Vec::new();
         if let Some(args) = args {
             for arg in args {
@@ -557,7 +559,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        arg_atoms: &[AilExpression],
+        arg_atoms: &[Arc<AilExpression>],
     ) -> PyResult<()> {
         let Some(prototype) = &info.prototype else {
             return Ok(());
@@ -658,7 +660,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        call_args: &Option<Vec<AilExpression>>,
+        call_args: &Option<Vec<Arc<AilExpression>>>,
     ) -> PyResult<()> {
         let (Some(func_name), Some(call_args)) = (&info.func_name, call_args) else {
             return Ok(());
@@ -667,7 +669,7 @@ impl<'py> Engine<'py> {
         if !name.contains("scanf") && !name.contains("printf") {
             return Ok(());
         }
-        let consts: Vec<Option<u64>> = call_args.iter().map(const_u64).collect();
+        let consts: Vec<Option<u64>> = call_args.iter().map(|a| const_u64(a)).collect();
         let found = self.sup.call_method1(
             intern!(self.py, "format_types"),
             (func_name, &info.prototype, consts),
@@ -862,7 +864,7 @@ impl<'py> Engine<'py> {
         Ok(R::typed(self.top(ret_bits)?, Some(ret_ty)))
     }
 
-    fn stmt_return(&mut self, ret_exprs: &[AilExpression]) -> PyResult<()> {
+    fn stmt_return(&mut self, ret_exprs: &[Arc<AilExpression>]) -> PyResult<()> {
         if ret_exprs.is_empty() {
             return Ok(());
         }

@@ -201,7 +201,7 @@ fn stmt_has_call(stmt: &AilStatement) -> bool {
                 || true_target.as_ref().is_some_and(target)
                 || false_target.as_ref().is_some_and(target)
         }
-        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(expr_has_call),
+        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(|e| expr_has_call(e)),
         StmtInner::DirtyStatement { dirty } => expr_has_call(dirty),
         StmtInner::IncompleteSwitchCaseHeadStatement {
             switch_variable, ..
@@ -218,7 +218,8 @@ fn expr_has_call(e: &AilExpression) -> bool {
                 CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()) => {}
                 _ => return true,
             }
-            args.as_ref().is_some_and(|a| a.iter().any(expr_has_call))
+            args.as_ref()
+                .is_some_and(|a| a.iter().any(|e| expr_has_call(e)))
         }
         ExprInner::FunctionLikeMacro { .. } => true,
         ExprInner::Const { .. }
@@ -230,7 +231,7 @@ fn expr_has_call(e: &AilExpression) -> bool {
         | ExprInner::StackBaseOffset { .. }
         | ExprInner::Macro { .. }
         | ExprInner::Let { .. } => false,
-        ExprInner::ComboRegister { registers } => registers.iter().any(expr_has_call),
+        ExprInner::ComboRegister { registers } => registers.iter().any(|e| expr_has_call(e)),
         ExprInner::Phi { src_and_vvars } => src_and_vvars
             .iter()
             .any(|entry| entry.vvar.as_ref().is_some_and(|v| expr_has_call(v))),
@@ -242,10 +243,10 @@ fn expr_has_call(e: &AilExpression) -> bool {
         }
         ExprInner::Load { addr, .. } => expr_has_call(addr),
         ExprInner::DirtyExpression(d) => {
-            d.operands.iter().any(expr_has_call)
+            d.operands.iter().any(|e| expr_has_call(e))
                 || d.guard.as_ref().is_some_and(|g| expr_has_call(g))
         }
-        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(expr_has_call),
+        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(|e| expr_has_call(e)),
         ExprInner::MultiStatementExpression { stmts, expr } => {
             stmts.iter().any(stmt_has_call) || expr_has_call(expr)
         }
@@ -1191,7 +1192,7 @@ fn is_argless_call(stmt: &AilStatement) -> bool {
     let callee: Option<&AilExpression> = match &stmt.inner {
         StmtInner::SideEffectStatement { expr, .. } => Some(expr),
         StmtInner::Assignment { src, .. } => Some(src),
-        StmtInner::Return { ret_exprs } => ret_exprs.first(),
+        StmtInner::Return { ret_exprs } => ret_exprs.first().map(|e| &**e),
         _ => None,
     };
     matches!(
