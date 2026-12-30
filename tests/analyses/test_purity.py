@@ -85,6 +85,31 @@ class TestAILPurityAnalysis(unittest.TestCase):
         assert engine._handle_expr_Call(call) == frozenset((AILPurityDataSource(constant_value=0),))
         assert engine.result == AILPurityResultType()
 
+    def test_value_of_a_call_to_a_void_callee_is_unknown(self):
+        # fauxware's main ends with `if (!v2) rejected(); return accepted();`. Neither callee returns anything, so
+        # their summaries have no return value to give back, and main returns the value of accepted().
+        p = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        p.analyses.CFGFast(normalize=True)
+        memo = {}
+        result = p.analyses[AILPurityAnalysis].prep()(p.analyses.Clinic(p.kb.functions["main"]), memo).result
+
+        for name in ("accepted", "rejected"):
+            callee = memo[p.kb.functions[name]]
+            assert callee is not None and 0 not in callee.ret_vals, f"{name} returns a value; this test tests nothing"
+        assert result.ret_vals == {0: frozenset()}
+
+    def test_stack_variable_defined_before_the_function_is_unknown(self):
+        # _start passes argc to __libc_start_main from the stack slot the kernel filled before _start ran, so no
+        # statement in the function defines it.
+        p = angr.Project(os.path.join(test_location, "x86_64", "test_purity"), auto_load_libs=False)
+        p.analyses.CFGFast(normalize=True)
+        result = p.analyses[AILPurityAnalysis].prep()(p.analyses.Clinic(p.kb.functions["_start"])).result
+
+        libc_start_main = p.kb.functions["__libc_start_main"]
+        args = {key[4]: value for key, value in result.call_args.items() if key[3] == libc_start_main}
+        assert args[0] == frozenset((AILPurityDataSource(constant_value=p.kb.functions["main"].addr),))
+        assert args[1] == frozenset()
+
 
 if __name__ == "__main__":
     unittest.main()
