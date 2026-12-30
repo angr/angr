@@ -153,11 +153,12 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
     https://github.com/mahaloz/sailr-eval/issues/14#issue-2232616411
 
     Note, this optimization does not occur in MSVC, which uses a different optimization strategy for switch cases.
-    As a hack for now, we only run this deoptimization on Linux binaries.
+    angr cannot tell which compiler built a Windows binary, so on Windows this pass only runs on Go binaries: the Go
+    compiler lowers switch statements the same way on every operating system.
     """
 
-    # TODO: this needs to be updated to support Windows, but detect and disable on MSVC
-    PLATFORMS = ["linux"]
+    # TODO: also run on Windows binaries built by GCC or Clang, once angr can tell them apart from MSVC builds
+    PLATFORMS = ["linux", "windows"]
     PROBE_STRUCTURE_ONLY = False
     NAME = "Convert lowered switch-cases (if-else) to switch-cases"
     DESCRIPTION = (
@@ -224,6 +225,8 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
 
     def _check(self):
         # TODO: More filtering
+        if self.project.simos.name == "Win32" and not self.project.is_go_binary:
+            return False, None
         return True, None
 
     def _analyze(self, cache=None):
