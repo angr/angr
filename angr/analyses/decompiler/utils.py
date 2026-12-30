@@ -957,16 +957,6 @@ def to_ail_supergraph(transition_graph: networkx.DiGraph, allow_fake=False) -> n
     return transition_graph
 
 
-def is_empty_node(node) -> bool:
-    if isinstance(node, ailment.Block):
-        return not node.statements
-    if isinstance(node, MultiNode):
-        return all(is_empty_node(n) for n in node.nodes)
-    if isinstance(node, SequenceNode):
-        return all(is_empty_node(n) for n in node.nodes)
-    return False
-
-
 def is_empty_or_label_only_node(node) -> bool:
     if isinstance(node, ailment.Block):
         return all(isinstance(stmt, ailment.Stmt.Label) for stmt in node.statements)
