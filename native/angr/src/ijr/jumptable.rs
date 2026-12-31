@@ -537,6 +537,8 @@ struct Job<'a> {
     thunks: Rc<FxHashSet<u64>>,
     /// Accept a table address with a single value when the paths are the jump block alone.
     single_ok: bool,
+    /// The predecessors of the jump block may check the index against a smaller bound than the jump block does.
+    preds_may_check: bool,
     /// The value of `indirect_jump_target_limit`. We decline a table with more entries.
     target_limit: u64,
 }
@@ -1125,6 +1127,30 @@ impl Job<'_> {
         SiEval::new(&self.ar, ranges, self.snap(), self.target_limit as u128).eval(e, 0)
     }
 
+    /// Run `try_paths`. If the paths do not set a table base, we try again with the constant that reaches the paths.
+    fn try_paths_with_bases(&mut self, cx: &mut ResolveCx, paths: &[Vec<PNode>]) -> PyResult<Try> {
+        let out = self.try_paths(cx, paths, false)?;
+        let base_missing = matches!(
+            out,
+            Try::Unbounded {
+                base_leaf: true,
+                ..
+            } | Try::Fail {
+                why: "mixed_shapes",
+                ..
+            }
+        );
+        if base_missing && !self.base_regs.is_empty() {
+            // The paths do not set the register of a table base, because the function may set the register once
+            // for several jumps. We take the constant that reaches the paths on every way.
+            let pinned = self.try_paths(cx, paths, true)?;
+            if matches!(pinned, Try::Resolved(_)) {
+                return Ok(pinned);
+            }
+        }
+        Ok(out)
+    }
+
     fn try_paths(
         &mut self,
         cx: &mut ResolveCx,
@@ -1552,6 +1578,31 @@ impl JumpTableResolver {
         )
     }
 
+    /// Bound the table with the paths through the predecessors of the jump block. Returns None if the table does not
+    /// have less than `n` entries on these paths.
+    ///
+    /// A bit mask in the jump block also bounds the index, but the predecessor may check the index against a smaller
+    /// bound. For example, `and al, 0xf; cmp al, 0xc; ja default` goes before `and eax, 0xf` and the table load.
+    fn bounded_by_preds(
+        cx: &mut ResolveCx,
+        job: &mut Job<'_>,
+        entries: &[PNode],
+        cap: usize,
+        n: u64,
+    ) -> PyResult<Option<Answer>> {
+        let (paths, _) = Self::paths_at_depth(job.py, cx, entries, 2, cap)?;
+        Ok(match job.try_paths_with_bases(cx, &paths)? {
+            Try::Resolved(mut a) if a.n < n => {
+                if tracing() {
+                    trace(format!("predecessors -> resolved {:#x}/{}", a.table, a.n));
+                }
+                a.depth = 2;
+                Some(a)
+            }
+            _ => None,
+        })
+    }
+
     /// `bounded` within `max_depth` blocks and `cap` paths; path sets in `tried` were tried already.
     fn bounded_within(
         &mut self,
@@ -1577,25 +1628,7 @@ impl JumpTableResolver {
             if tracing() {
                 trace(format!("depth {depth}: {} paths", paths.len()));
             }
-            let mut out = job.try_paths(cx, &paths, false)?;
-            let base_missing = matches!(
-                out,
-                Try::Unbounded {
-                    base_leaf: true,
-                    ..
-                } | Try::Fail {
-                    why: "mixed_shapes",
-                    ..
-                }
-            );
-            if base_missing && !job.base_regs.is_empty() {
-                // The paths do not set the register of a table base, because the function may set the register once
-                // for several jumps. We take the constant that reaches the paths on every way.
-                let pinned = job.try_paths(cx, &paths, true)?;
-                if matches!(pinned, Try::Resolved(_)) {
-                    out = pinned;
-                }
-            }
+            let out = job.try_paths_with_bases(cx, &paths)?;
             if tracing() {
                 trace(format!(
                     "depth {depth} -> {}",
@@ -1611,6 +1644,12 @@ impl JumpTableResolver {
             match out {
                 Try::Resolved(mut a) => {
                     a.depth = depth;
+                    if depth == 1
+                        && job.preds_may_check
+                        && let Some(b) = Self::bounded_by_preds(cx, job, entries, cap, a.n)?
+                    {
+                        a = b;
+                    }
                     return Ok(Try::Resolved(a));
                 }
                 Try::Fail { stop: true, .. } => return Ok(out),
@@ -1791,6 +1830,7 @@ impl JumpTableResolver {
             pic,
             thunks: self.thunks.clone(),
             single_ok: false,
+            preds_may_check: false,
             target_limit: self.target_limit,
         };
         let Some(r0) = job.run_path(cx, &[node], &[])? else {
@@ -1835,6 +1875,7 @@ impl JumpTableResolver {
         // jumptable.py: without a bounds check in the predecessors, the block of the jump must bound the index
         let block_local = fgc && !self.is_arm && has_preds && !niche;
         job.single_ok = block_local;
+        job.preds_may_check = block_local && !shape_missing;
         let final_pass: bool = cfg
             .getattr(intern!(py, "_unbounded_jumptable_final_pass"))?
             .is_truthy()?;

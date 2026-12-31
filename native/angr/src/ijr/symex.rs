@@ -496,6 +496,12 @@ impl Arena {
         })
     }
 
+    /// Whether an expression is an `And` with a mask that clears the low `bits` bits.
+    fn clears_low_bits(&self, e: Id, bits: u32) -> bool {
+        matches!(self.get(e), Node::Bin { op: BinOp::And, b, .. }
+            if self.const_val(b).is_some_and(|c| c & mask(bits) == 0))
+    }
+
     pub fn conv(&mut self, k: ConvKind, wf: u32, wt: u32, a: Id) -> Id {
         if let Some(v) = self.const_val(a) {
             let v = match k {
@@ -539,6 +545,21 @@ impl Arena {
                         wt: wt as u8,
                         a: ia,
                     });
+                }
+                // The low bits of `(x & high_mask) | y` are the low bits of y. This is a read of `al` after a write
+                // to `al`.
+                Node::Bin {
+                    op: BinOp::Or,
+                    a: x,
+                    b: y,
+                    ..
+                } => {
+                    if self.clears_low_bits(x, wt) {
+                        return self.conv(k, wf, wt, y);
+                    }
+                    if self.clears_low_bits(y, wt) {
+                        return self.conv(k, wf, wt, x);
+                    }
                 }
                 _ => {}
             }
