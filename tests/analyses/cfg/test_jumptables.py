@@ -3660,6 +3660,31 @@ class TestJumpTableResolverBitCounts(unittest.TestCase):
         assert all(cfg.model.get_any_node(target) is not None for target in jump.resolved_targets)
 
 
+class TestJumpTableResolverUnknownHighBits(unittest.TestCase):
+    @staticmethod
+    def _entry_count(binary: str, start: int, end: int, jump_addr: int) -> int:
+        proj = angr.Project(os.path.join(test_location, binary), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True, regions=[(start, end)], function_starts=[start], start_at_entry=False
+        )
+        return len(cfg.indirect_jumps[jump_addr].jumptable_entries)
+
+    def test_index_register_with_a_check_on_its_low_bits(self):
+        # `cmp ax, 0x15; ja default; jmp [rax * 8 + table]`
+        path = os.path.join("x86_64", "ALLSTAR_apcalc-dev_sample_many")
+        assert self._entry_count(path, 0x422E10, 0x422F21, 0x422E2D) == 22
+
+    def test_masked_index_after_a_subtraction(self):
+        # `addiw a5, a3, -0x61; andi a5, a5, 0xff; bltu a1, a5, default`, and a1 is 0x15
+        path = os.path.join("riscv", "asterisk-libasteriskpj.so.2")
+        assert self._entry_count(path, 0x4B4722, 0x4B5080, 0x4B4788) == 22
+
+    def test_index_after_two_bit_tests(self):
+        # `cmp ecx, 0x10; jl`, and then `bt ecx, 2; jae; sub ecx, 4` and `bt ecx, 3; jae; sub ecx, 8`
+        path = os.path.join("i386", "test_arrays.exe")
+        assert self._entry_count(path, 0x40BF00, 0x40DF00, 0x40C11E) == 4
+
+
 class TestJumpTableResolverLoopPredecessor(unittest.TestCase):
     def test_table_after_a_loop_that_checks_the_index(self):
         # The function at 0x54aaf0 has a loop from 0x54be50 to 0x54bedb.
