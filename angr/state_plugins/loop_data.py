@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
+from typing import TYPE_CHECKING, Self
 
 from angr.sim_state import SimState
 
 from .plugin import SimStatePlugin
+
+if TYPE_CHECKING:
+    from angr import claripy
 
 
 class SimStateLoopData(SimStatePlugin):
@@ -77,6 +81,44 @@ class SimStateLoopData(SimStatePlugin):
             header_trip_counts=copy.deepcopy(self.header_trip_counts),
             current_loop=list(self.current_loop),
         )
+
+    @staticmethod
+    def _merge_trip_counts(
+        dst: defaultdict[int, list[int]],
+        src: defaultdict[int, list[int]],
+    ) -> bool:
+        changed = False
+        for addr, src_counts in src.items():
+            dst_counts = dst[addr]
+            if len(dst_counts) < len(src_counts):
+                pad = len(src_counts) - len(dst_counts)
+                dst[addr] = src_counts[:pad] + [max(a, b) for a, b in zip(dst_counts, src_counts[pad:], strict=True)]
+                changed = True
+            else:
+                offset = len(dst_counts) - len(src_counts)
+                for i, count in enumerate(src_counts):
+                    if count > dst_counts[offset + i]:
+                        dst_counts[offset + i] = count
+                        changed = True
+        return changed
+
+    def merge(  # pylint: disable=unused-argument
+        self,
+        others: list[Self],
+        merge_conditions: list[claripy.ast.Bool] | None,
+        common_ancestor: Self | None = None,
+    ) -> bool:
+        merged = False
+        known_loops = {loop.entry.addr for loop, _ in self.current_loop}
+        for other in others:
+            merged |= self._merge_trip_counts(self.back_edge_trip_counts, other.back_edge_trip_counts)
+            merged |= self._merge_trip_counts(self.header_trip_counts, other.header_trip_counts)
+            for loop, exits in other.current_loop:
+                if loop.entry.addr not in known_loops:
+                    self.current_loop.append((loop, list(exits)))
+                    known_loops.add(loop.entry.addr)
+                    merged = True
+        return merged
 
 
 SimState.register_default("loop_data", SimStateLoopData)
