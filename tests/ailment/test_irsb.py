@@ -71,6 +71,7 @@ class TestIrsb(unittest.TestCase):
         converter._irsb = PCodeIRSB.empty_block(arch, 0)
         converter._manager = manager
         converter._statement_idx = 0
+        converter._ins_addr = None
 
         load = converter._get_value(load_varnode)
         store = converter._set_value(store_varnode, ailment.Expr.Const(None, 0xAA, 8))

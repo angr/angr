@@ -669,7 +669,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
     /// (matches the Python `try/except UnsupportedIROpError`).
     ///
     /// `bits` is the VEX result size of the whole unop expression (the
-    /// Python converter's `expr.result_size(manager.tyenv)`).
+    /// Python converter's `expr.result_size(tyenv)`).
     fn convert_unop(
         &mut self,
         op: &OpRef,
@@ -3121,12 +3121,6 @@ impl VEXIRSBConverter {
         let arch = irsb.getattr("arch")?;
         let tyenv = irsb.getattr("tyenv")?;
         let block_addr: i64 = irsb.getattr("addr")?.extract()?;
-        // Keep manager state in sync with the legacy converter.
-        {
-            let mut m = manager.borrow_mut();
-            m.tyenv = Some(tyenv.clone().unbind());
-            m.block_addr = Some(block_addr);
-        }
         let reader = PyReader {
             irsb: irsb.clone(),
             tyenv,

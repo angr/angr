@@ -715,13 +715,9 @@ class Block:
 # ---------------------------------------------------------------------------
 
 class Manager:
-    """AIL manager: hands out atom indices and holds per-conversion scratch state."""
+    """AIL manager: hands out atom indices and carries the decompiler's VariableMap."""
 
     variable_map: Any | None
-    ins_addr: int | None
-    vex_stmt_idx: int | None
-    tyenv: Any | None
-    block_addr: int | None
     atom_ctr: int
     def __init__(self) -> None: ...
     def next_atom(self) -> int: ...
