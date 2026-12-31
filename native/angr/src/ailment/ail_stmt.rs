@@ -415,65 +415,40 @@ impl AilStatement {
 
     /// Recursive ``replace`` -- mirrors expression-side semantics.
     /// Walks operand subtrees and substitutes any expression node that
-    /// ``__eq__``-matches ``old_expr``, jump targets included.
+    /// ``__eq__``-matches ``old_expr``, jump targets included. Returns the
+    /// rebuilt statement, or ``None`` when nothing changed.
     pub fn replace_ail_stmt(
         &self,
         old_expr: &AilExpression,
         new_expr: &AilExpression,
-    ) -> (bool, AilStatement) {
-        let walk = |child: &AilExpression| -> (bool, Arc<AilExpression>) {
-            let (c, r) = child.replace_ail(old_expr, new_expr);
-            (c, Arc::new(r))
-        };
-        let walk_opt = |o: &Option<Arc<AilExpression>>| -> (bool, Option<Arc<AilExpression>>) {
-            match o {
-                None => (false, None),
-                Some(c) => {
-                    let (changed, r) = c.replace_ail(old_expr, new_expr);
-                    (changed, Some(Arc::new(r)))
-                }
-            }
-        };
-        let walk_vec = |v: &Vec<Arc<AilExpression>>| -> (bool, Vec<Arc<AilExpression>>) {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(v.len());
-            for x in v {
-                let (c, r) = x.replace_ail(old_expr, new_expr);
-                changed |= c;
-                out.push(Arc::new(r));
-            }
-            (changed, out)
-        };
-        match &self.inner {
+    ) -> Option<AilStatement> {
+        // Each walker yields the rebuilt child, or ``None`` when the child
+        // is unchanged; an unchanged child is then shared with the original
+        // rather than copied.
+        let walk = |child: &Arc<AilExpression>| child.replace_ail(old_expr, new_expr).map(Arc::new);
+        let walk_opt = |o: &Option<Arc<AilExpression>>| o.as_ref().and_then(walk);
+        let inner = match &self.inner {
             StmtInner::Assignment { dst, src } => {
-                let (cd, rd) = walk(dst);
-                let (cs, rs) = walk(src);
-                if !cd && !cs {
-                    return (false, self.clone());
+                let rd = walk(dst);
+                let rs = walk(src);
+                if rd.is_none() && rs.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::Assignment { dst: rd, src: rs },
-                    ),
-                )
+                StmtInner::Assignment {
+                    dst: rd.unwrap_or_else(|| dst.clone()),
+                    src: rs.unwrap_or_else(|| src.clone()),
+                }
             }
             StmtInner::WeakAssignment { dst, src } => {
-                let (cd, rd) = walk(dst);
-                let (cs, rs) = walk(src);
-                if !cd && !cs {
-                    return (false, self.clone());
+                let rd = walk(dst);
+                let rs = walk(src);
+                if rd.is_none() && rs.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::WeakAssignment { dst: rd, src: rs },
-                    ),
-                )
+                StmtInner::WeakAssignment {
+                    dst: rd.unwrap_or_else(|| dst.clone()),
+                    src: rs.unwrap_or_else(|| src.clone()),
+                }
             }
             StmtInner::Store {
                 addr,
@@ -482,26 +457,19 @@ impl AilStatement {
                 endness,
                 guard,
             } => {
-                let (ca, ra) = walk(addr);
-                let (cd, rd) = walk(data);
-                let (cg, rg) = walk_opt(guard);
-                if !ca && !cd && !cg {
-                    return (false, self.clone());
+                let ra = walk(addr);
+                let rd = walk(data);
+                let rg = walk_opt(guard);
+                if ra.is_none() && rd.is_none() && rg.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::Store {
-                            addr: ra,
-                            data: rd,
-                            size: *size,
-                            endness: endness.clone(),
-                            guard: rg,
-                        },
-                    ),
-                )
+                StmtInner::Store {
+                    addr: ra.unwrap_or_else(|| addr.clone()),
+                    data: rd.unwrap_or_else(|| data.clone()),
+                    size: *size,
+                    endness: endness.clone(),
+                    guard: rg.or_else(|| guard.clone()),
+                }
             }
             StmtInner::ConditionalJump {
                 condition,
@@ -510,64 +478,49 @@ impl AilStatement {
                 true_target_idx,
                 false_target_idx,
             } => {
-                let (cc, rc) = walk(condition);
-                let (ct_ch, ct_new) = walk_opt(true_target);
-                let (cf_ch, cf_new) = walk_opt(false_target);
-                if !cc && !ct_ch && !cf_ch {
-                    return (false, self.clone());
+                let rc = walk(condition);
+                let rt = walk_opt(true_target);
+                let rf = walk_opt(false_target);
+                if rc.is_none() && rt.is_none() && rf.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::ConditionalJump {
-                            condition: rc,
-                            true_target: ct_new,
-                            false_target: cf_new,
-                            true_target_idx: *true_target_idx,
-                            false_target_idx: *false_target_idx,
-                        },
-                    ),
-                )
+                StmtInner::ConditionalJump {
+                    condition: rc.unwrap_or_else(|| condition.clone()),
+                    true_target: rt.or_else(|| true_target.clone()),
+                    false_target: rf.or_else(|| false_target.clone()),
+                    true_target_idx: *true_target_idx,
+                    false_target_idx: *false_target_idx,
+                }
             }
             StmtInner::SideEffectStatement {
                 expr,
                 ret_expr,
                 fp_ret_expr,
             } => {
-                let (ce, re) = walk(expr);
-                let (cr, rr) = walk_opt(ret_expr);
-                let (cf, rf) = walk_opt(fp_ret_expr);
-                if !ce && !cr && !cf {
-                    return (false, self.clone());
+                let re = walk(expr);
+                let rr = walk_opt(ret_expr);
+                let rf = walk_opt(fp_ret_expr);
+                if re.is_none() && rr.is_none() && rf.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::SideEffectStatement {
-                            expr: re,
-                            ret_expr: rr,
-                            fp_ret_expr: rf,
-                        },
-                    ),
-                )
+                StmtInner::SideEffectStatement {
+                    expr: re.unwrap_or_else(|| expr.clone()),
+                    ret_expr: rr.or_else(|| ret_expr.clone()),
+                    fp_ret_expr: rf.or_else(|| fp_ret_expr.clone()),
+                }
             }
             StmtInner::Return { ret_exprs } => {
-                let (c, r) = walk_vec(ret_exprs);
-                if !c {
-                    return (false, self.clone());
+                let replaced: Vec<_> = ret_exprs.iter().map(walk).collect();
+                if replaced.iter().all(Option::is_none) {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::Return { ret_exprs: r },
-                    ),
-                )
+                StmtInner::Return {
+                    ret_exprs: replaced
+                        .into_iter()
+                        .zip(ret_exprs)
+                        .map(|(r, x)| r.unwrap_or_else(|| x.clone()))
+                        .collect(),
+                }
             }
             StmtInner::CAS {
                 addr,
@@ -579,92 +532,56 @@ impl AilStatement {
                 old_hi,
                 endness,
             } => {
-                let (ca, ra) = walk(addr);
-                let (cdl, rdl) = walk(data_lo);
-                let (cdh, rdh) = walk_opt(data_hi);
-                let (cel, rel) = walk(expd_lo);
-                let (ceh, reh) = walk_opt(expd_hi);
-                let (col, rol) = walk(old_lo);
-                let (coh, roh) = walk_opt(old_hi);
-                if !ca && !cdl && !cdh && !cel && !ceh && !col && !coh {
-                    return (false, self.clone());
+                let ra = walk(addr);
+                let rdl = walk(data_lo);
+                let rdh = walk_opt(data_hi);
+                let rel = walk(expd_lo);
+                let reh = walk_opt(expd_hi);
+                let rol = walk(old_lo);
+                let roh = walk_opt(old_hi);
+                if ra.is_none()
+                    && rdl.is_none()
+                    && rdh.is_none()
+                    && rel.is_none()
+                    && reh.is_none()
+                    && rol.is_none()
+                    && roh.is_none()
+                {
+                    return None;
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::CAS {
-                            addr: ra,
-                            data_lo: rdl,
-                            data_hi: rdh,
-                            expd_lo: rel,
-                            expd_hi: reh,
-                            old_lo: rol,
-                            old_hi: roh,
-                            endness: endness.clone(),
-                        },
-                    ),
-                )
-            }
-            StmtInner::DirtyStatement { dirty } => {
-                let (c, r) = walk(dirty);
-                if !c {
-                    return (false, self.clone());
+                StmtInner::CAS {
+                    addr: ra.unwrap_or_else(|| addr.clone()),
+                    data_lo: rdl.unwrap_or_else(|| data_lo.clone()),
+                    data_hi: rdh.or_else(|| data_hi.clone()),
+                    expd_lo: rel.unwrap_or_else(|| expd_lo.clone()),
+                    expd_hi: reh.or_else(|| expd_hi.clone()),
+                    old_lo: rol.unwrap_or_else(|| old_lo.clone()),
+                    old_hi: roh.or_else(|| old_hi.clone()),
+                    endness: endness.clone(),
                 }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::DirtyStatement { dirty: r },
-                    ),
-                )
             }
+            StmtInner::DirtyStatement { dirty } => StmtInner::DirtyStatement {
+                dirty: walk(dirty)?,
+            },
             // A propagator that folds a vvar into the target -- e.g.
             // lowering ``Goto vvar_X`` into ``Goto(Conv(Load(...)))`` so
             // the structurer can recognize a jumptable -- has to be able
             // to walk into it.
-            StmtInner::Jump { target, target_idx } => {
-                let (changed, new_target) = walk(target);
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::Jump {
-                            target: new_target,
-                            target_idx: *target_idx,
-                        },
-                    ),
-                )
-            }
+            StmtInner::Jump { target, target_idx } => StmtInner::Jump {
+                target: walk(target)?,
+                target_idx: *target_idx,
+            },
             StmtInner::IncompleteSwitchCaseHeadStatement {
                 switch_variable,
                 cases,
-            } => {
-                let (c, r) = walk(switch_variable);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    AilStatement::new(
-                        self.idx,
-                        self.tags.clone(),
-                        StmtInner::IncompleteSwitchCaseHeadStatement {
-                            switch_variable: r,
-                            cases: cases.clone(),
-                        },
-                    ),
-                )
-            }
+            } => StmtInner::IncompleteSwitchCaseHeadStatement {
+                switch_variable: walk(switch_variable)?,
+                cases: cases.clone(),
+            },
             // Label and NoOp have no expression subtrees to walk.
-            _ => (false, self.clone()),
-        }
+            _ => return None,
+        };
+        Some(AilStatement::new(self.idx, self.tags.clone(), inner))
     }
 
     /// The single comparison walk backing ``__eq__`` / ``likes`` /
@@ -1561,14 +1478,14 @@ impl Statement {
         new_expr: &Bound<'py, Expression>,
     ) -> PyResult<(bool, Py<PyAny>)> {
         let py = slf.py();
-        let (changed, rebuilt) = slf
+        match slf
             .get()
             .stmt
-            .replace_ail_stmt(&old_expr.get().expr, &new_expr.get().expr);
-        if !changed {
-            return Ok((false, slf.clone().into_any().unbind()));
+            .replace_ail_stmt(&old_expr.get().expr, &new_expr.get().expr)
+        {
+            Some(rebuilt) => Ok((true, Py::new(py, Statement::wrap(rebuilt))?.into_any())),
+            None => Ok((false, slf.clone().into_any().unbind())),
         }
-        Ok((true, Py::new(py, Statement::wrap(rebuilt))?.into_any()))
     }
 
     /// ``with_tags(tags)`` -- a copy that carries ``tags`` in place of its own. Statements are immutable, tags
