@@ -192,7 +192,7 @@ class TestNonConstRoundingMode(unittest.TestCase):
         # serde round-trip keeps the expression form
         assert pickle.loads(pickle.dumps(from_py)) == from_py
 
-    def test_const_rounding_mode_still_enum(self):
+    def test_const_rounding_mode_is_const(self):
         arch = archinfo.arch_from_id("i386")
         irsb = pyvex.IRSB(bytes.fromhex("d8c1c3"), 0x1000, _vex_arch(arch), opt_level=1)  # fadd st0, st1 ; ret
         blk = VEXIRSBConverter.convert(irsb, ailment.Manager())
@@ -201,7 +201,7 @@ class TestNonConstRoundingMode(unittest.TestCase):
             for s in blk.statements
             if isinstance(src := getattr(s, "src", None), ailment.Expr.BinaryOp) and src.op == BinaryOpKind.AddF
         )
-        assert isinstance(binop.rounding_mode, RoundingMode)
+        assert isinstance(binop.rounding_mode, ailment.Expr.Const)
 
 
 class TestVectorSignedness(unittest.TestCase):
@@ -474,7 +474,7 @@ class TestVectorConversions(unittest.TestCase):
         assert (f2i.from_bits, f2i.to_bits, f2i.vector_count) == (128, 128, 4)
         assert f2i.from_type == ailment.Expr.Convert.TYPE_FP and f2i.to_type == ailment.Expr.Convert.TYPE_INT
         assert f2i.is_signed
-        assert f2i.rounding_mode == RoundingMode.RM_TowardsZero
+        assert f2i.rounding_mode.value == RoundingMode.RM_TowardsZero.value
         assert str(f2i).startswith("ConvV(32F->s32x4, ")
 
         # Iop_I32StoF32x4; cvtdq2ps takes its rounding mode from MXCSR, so it stays an expression
@@ -511,7 +511,7 @@ class TestVectorConversions(unittest.TestCase):
         # Iop_F32toI32Sx4_RZ: the rounding mode is baked into the op name
         assert (rz4.from_bits, rz4.to_bits, rz4.vector_count) == (128, 128, 4)
         assert rz4.from_type == ailment.Expr.Convert.TYPE_FP and rz4.to_type == ailment.Expr.Convert.TYPE_INT
-        assert rz4.is_signed and rz4.rounding_mode == RoundingMode.RM_TowardsZero
+        assert rz4.is_signed and rz4.rounding_mode.value == RoundingMode.RM_TowardsZero.value
 
         # Iop_I32StoF32x4_DEP: no rounding mode at all
         assert (dep4.from_bits, dep4.to_bits, dep4.vector_count) == (128, 128, 4)
@@ -604,7 +604,7 @@ class TestX87MathOps(unittest.TestCase):
         assert isinstance(exp, ailment.Expr.Convert)
         assert exp.from_type == ailment.Expr.Convert.TYPE_FP and exp.to_type == ailment.Expr.Convert.TYPE_INT
         assert (exp.from_bits, exp.to_bits, exp.is_signed) == (64, 32, True)
-        assert exp.rounding_mode == RoundingMode.RM_TowardsZero
+        assert exp.rounding_mode.value == RoundingMode.RM_TowardsZero.value
 
     def test_f2xm1_and_fyl2x(self):
         # f2xm1: 2^x - 1
@@ -654,7 +654,7 @@ class TestPackedFPOps(unittest.TestCase):
         ]
         mul, cmp, sub = binops[:3]
         assert mul.op == BinaryOpKind.MulFV and (mul.vector_count, mul.vector_size) == (2, 64)
-        assert mul.rounding_mode == RoundingMode.RM_NearestTiesEven
+        assert mul.rounding_mode.value == RoundingMode.RM_NearestTiesEven.value
         assert cmp.op == BinaryOpKind.CmpEQFV and (cmp.vector_count, cmp.vector_size) == (2, 64)
         assert sub.op == BinaryOpKind.SubV and (sub.vector_count, sub.vector_size) == (2, 64)
 
@@ -681,7 +681,7 @@ class TestFusedMultiplyAdd(unittest.TestCase):
     def test_amd64_vfmadd(self):
         # vfmadd213sd xmm0, xmm1, xmm2 ; ret -> MAddF64(0, xmm1, xmm0, xmm2)
         outer = self._fma("AMD64", "c4e2f1a9c2c3", ailment.Expr.BinaryOpKind.AddF, 64)
-        assert outer.rounding_mode == RoundingMode.RM_NearestTiesEven
+        assert outer.rounding_mode.value == RoundingMode.RM_NearestTiesEven.value
         # vfmadd213ss
         self._fma("AMD64", "c4e271a9c2c3", ailment.Expr.BinaryOpKind.AddF, 32)
 

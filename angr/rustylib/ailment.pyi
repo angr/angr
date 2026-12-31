@@ -302,19 +302,13 @@ class StatementKind:
     def _from_int_py(v: int) -> StatementKind: ...
 
 class RoundingMode:
-    RM_NearestTiesEven: ClassVar[RoundingMode]
-    RM_TowardsNegativeInf: ClassVar[RoundingMode]
-    RM_TowardsPositiveInf: ClassVar[RoundingMode]
-    RM_TowardsZero: ClassVar[RoundingMode]
-    RM_NearestTiesAwayFromZero: ClassVar[RoundingMode]
-    @property
-    def value(self) -> int: ...
-    @property
-    def name(self) -> str: ...
-    def __int__(self) -> int: ...
-    def __hash__(self) -> int: ...
-    @staticmethod
-    def _from_int_py(v: int) -> RoundingMode: ...
+    """The built-in rounding mode constants: ``Const`` expressions holding a VEX ``IRRoundingMode`` value."""
+
+    RM_NearestTiesEven: ClassVar[Expression]
+    RM_TowardsNegativeInf: ClassVar[Expression]
+    RM_TowardsPositiveInf: ClassVar[Expression]
+    RM_TowardsZero: ClassVar[Expression]
+    RM_NearestTiesAwayFromZero: ClassVar[Expression]
 
 # ---------------------------------------------------------------------------
 # Expression -- single fat-enum pyclass
@@ -413,7 +407,7 @@ class Expression:
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
@@ -434,7 +428,7 @@ class Expression:
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -955,7 +949,7 @@ class BinaryOp(Op):
     def signed(self) -> bool:
         """BinaryOp.signed"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """BinaryOp.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -971,7 +965,7 @@ class BinaryOp(Op):
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -1002,7 +996,7 @@ class Convert(Op):
     def to_type(self) -> Any:
         """Convert.to_type"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """Convert.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -1016,7 +1010,7 @@ class Convert(Op):
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         **tags: Any,
     ) -> None: ...
