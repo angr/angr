@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unittest
-from typing import cast
+from typing import Any, cast
 
 import angr
 from angr.state_plugins.loop_data import SimStateLoopData
@@ -53,7 +53,7 @@ class TestLoopDataMerge(unittest.TestCase):
         self.assertEqual(merged.loop_data.header_trip_counts[0x400010], [3])
         self.assertEqual([lp.entry.addr for lp, _ in merged.loop_data.current_loop], [0x400000, 0x400010])
 
-    def test_loop_seer_with_simgr_merge(self):
+    def test_loop_seer_with_simgr_merge_and_header_bound_callback(self):
         # Preheader + loop with an internal symbolic branch that reconverges before the back-edge:
         #   0x400000: nop                 (90)
         #   0x400001: test edi, edi       (85 ff)
@@ -67,6 +67,10 @@ class TestLoopDataMerge(unittest.TestCase):
         code = b"\x90\x85\xff\x74\x05\x83\xc0\x01\xeb\x03\x83\xc0\x02\x83\xe9\x01\x75\xef\xc3"
         proj = angr.load_shellcode(code, arch="AMD64", load_address=0x400000)
         cfg = proj.analyses.CFGFast(normalize=True)
+        loop_obj = proj.analyses.LoopFinder().loops[0]
+        func_obj = cfg.kb.functions[0x400000]
+
+        self.assertRaises(TypeError, angr.exploration_techniques.LoopSeer, cfg=cfg, loops=cast(Any, 123))
 
         state = proj.factory.blank_state(
             addr=0x400000,
@@ -76,8 +80,24 @@ class TestLoopDataMerge(unittest.TestCase):
         state.regs.rcx = 5
         state.regs.edi = state.solver.BVS("flag", 32)
 
+        reached: list[int] = []
+
+        def _on_bound(seer: angr.exploration_techniques.LoopSeer, succ_state: angr.SimState) -> None:
+            reached.append(succ_state.addr)
+            seer.cut_succs.append(succ_state)
+
+        unnorm_cfg = proj.analyses.CFGFast(normalize=False)
         simgr = proj.factory.simulation_manager(state)
-        simgr.use_technique(angr.exploration_techniques.LoopSeer(cfg=cfg, bound=2))
+        simgr.use_technique(
+            angr.exploration_techniques.LoopSeer(
+                cfg=unnorm_cfg,
+                functions=func_obj,
+                loops=loop_obj,
+                use_header=True,
+                bound=2,
+                bound_reached=_on_bound,
+            )
+        )
 
         # Step preheader (0x400000 -> 0x400001), branch (0x400005 / 0x40000a), reconverge at 0x40000d
         simgr.step()
@@ -85,7 +105,7 @@ class TestLoopDataMerge(unittest.TestCase):
         simgr.step()
         self.assertEqual([s.addr for s in simgr.stashes["active"]], [0x40000D, 0x40000D])
 
-        # Merging active states with LoopSeer enabled preserves active loop tracking and enforces bound=2
+        # Merging active states with LoopSeer enabled preserves active loop tracking and enforces header bound=2
         simgr.merge(stash="active")
         self.assertEqual(len(simgr.stashes["active"]), 1)
         active_loop_data = cast(SimStateLoopData, simgr.stashes["active"][0].loop_data)
@@ -94,4 +114,12 @@ class TestLoopDataMerge(unittest.TestCase):
 
         simgr.run()
         self.assertEqual(len(simgr.stashes["spinning"]), 2)
+        self.assertEqual(len(reached), 2)
         self.assertEqual(len(simgr.stashes["deadended"]), 0)
+
+        simgr_bad_fn = proj.factory.simulation_manager(state.copy())
+        self.assertRaises(
+            TypeError,
+            simgr_bad_fn.use_technique,
+            angr.exploration_techniques.LoopSeer(cfg=cfg, functions=cast(Any, 12.5)),
+        )
