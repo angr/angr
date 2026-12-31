@@ -443,6 +443,28 @@ class TestCfgfast(unittest.TestCase):
         assert cfg.kb.functions[0x61C88].block_addrs_set == {0x61C88}
         assert cfg.kb.functions.contains_addr(0x61C98)
 
+    def test_normalize_compares_nodes_that_are_made_late(self):
+        # The nodes at 0x4ede5c, 0x4ede60 and 0x4ede64 overlap. We scan the node at 0x4ede60 before the function at 0x4ede68,
+        # so the node at 0x4ede60 only ends at 0x4ede68 after normalize() splits it.
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        model = None
+        for regions, function_starts in [
+            ([(0x4EDA78, 0x4EDA84), (0x4EDE60, 0x4EDE78)], [0x4EDA78]),
+            ([(0x4EDE68, 0x4EDE78)], [0x4EDE68]),
+            ([(0x4ED9D0, 0x4EE298)], [0x4ED9D0, 0x4EDE68]),
+        ]:
+            cfg = proj.analyses.CFGFast(
+                normalize=False, regions=regions, function_starts=function_starts, start_at_entry=False, model=model
+            )
+            model = cfg.model
+
+        def sizes():
+            return {n.addr: n.size for n in cfg.model.nodes() if 0x4EDE5C <= n.addr < 0x4EDE78}
+
+        assert sizes() == {0x4EDE5C: 12, 0x4EDE60: 24, 0x4EDE64: 4, 0x4EDE68: 16}
+        cfg.normalize()
+        assert sizes() == {0x4EDE5C: 4, 0x4EDE60: 4, 0x4EDE64: 4, 0x4EDE68: 16}
+
     def test_mips_indirect_call_with_several_predecessors(self):
         # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
         proj = angr.Project(os.path.join(test_location, "mips", "busybox"), auto_load_libs=False)

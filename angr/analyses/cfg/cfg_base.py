@@ -1521,8 +1521,14 @@ class CFGBase(Analysis):
                     end_addr_to_nodes[key_to_find] = delay_slot_nodes
                 else:
                     del end_addr_to_nodes[key_to_find]
+                late_node = smallest_nodes.get(key_to_find)
                 # make sure the smallest node is stored in end_addresses
                 smallest_nodes[key_to_find] = smallest_node
+                if late_node is not None and late_node not in all_nodes and late_node.instruction_addrs:
+                    # We made another node with the same end address before we normalized all_nodes, and it can overlap the
+                    # smallest node. For example, we split the node at 0x4ede60 in mips64/libc.so.6 at 0x4ede68 before we
+                    # compare the nodes at 0x4ede5c and 0x4ede64, which also end at 0x4ede68.
+                    end_addr_to_nodes[key_to_find] += [late_node, smallest_node]
 
                 # corner case
                 # sometimes two overlapping blocks may not end at the instruction. this might happen when one of the
