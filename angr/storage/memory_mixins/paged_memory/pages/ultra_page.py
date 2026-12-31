@@ -107,8 +107,8 @@ class UltraPage(MemoryObjectMixin, PageBase):
                 if cur_val is None:
                     obj_end = end
                 else:
-                    obj_end = subaddr + cur_val.length
-                    obj_end = min(end, obj_end)
+                    real_cur_addr = realaddr if cur_val.includes(realaddr) else realaddr + (1 << memory.state.arch.bits)
+                    obj_end = min(end, subaddr + cur_val.length - (real_cur_addr - cur_val.base))
 
                 # determine how many bytes come from this object: scan forward until the end of the object, the first
                 # non-symbolic byte, or the start of the next object, whichever comes first
