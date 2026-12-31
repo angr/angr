@@ -30,13 +30,15 @@ ChangeCursor = tuple[int, int]
 FLAG_SYSCALL = 1
 FLAG_SIMPROCEDURE = 2
 FLAG_ALIGNMENT = 4
+FLAG_PLT = 8
 
 
-def function_flags(is_syscall: bool, is_simprocedure: bool, is_alignment: bool) -> int:
+def function_flags(is_syscall: bool, is_simprocedure: bool, is_alignment: bool, is_plt: bool) -> int:
     return (
         (FLAG_SYSCALL if is_syscall else 0)
         | (FLAG_SIMPROCEDURE if is_simprocedure else 0)
         | (FLAG_ALIGNMENT if is_alignment else 0)
+        | (FLAG_PLT if is_plt else 0)
     )
 
 

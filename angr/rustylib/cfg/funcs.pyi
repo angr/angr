@@ -125,7 +125,7 @@ class FunctionsBuilder:
         The first call indexes the key functions of all info copies in ``index``. ``labels`` is ``dict(kb.labels)``
         and ``x87_funcs`` the dict of update_node_functions(). With ``prenormalize``, a record without blocks sharing
         an end address is stored as normalized. ``binary_name_of`` and ``is_plt_of`` are
-        FunctionManager.get_binary_name_cached and FunctionManager.is_plt_cached.
+        FunctionManager.get_binary_name_cached and FunctionManager.is_plt_stub_addr.
 
         register_records() must be called before the next call.
         """
