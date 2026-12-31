@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,25 +61,33 @@ pub enum InfoValue {
     Other(Py<PyAny>),
 }
 
-impl InfoValue {
-    pub(crate) fn from_py(obj: &Bound<'_, PyAny>) -> Self {
+impl<'py> FromPyObject<'_, 'py> for InfoValue {
+    type Error = Infallible;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
         if let Ok(b) = obj.cast::<PyBool>() {
-            return InfoValue::Bool(b.is_true());
+            return Ok(InfoValue::Bool(b.is_true()));
         }
         if let Ok(i) = obj.cast::<PyInt>()
             && let Ok(v) = i.extract::<i64>()
         {
-            return InfoValue::Int(v);
+            return Ok(InfoValue::Int(v));
         }
         if let Ok(s) = obj.cast::<PyString>()
             && let Ok(v) = s.to_str()
         {
-            return InfoValue::Str(v.to_owned());
+            return Ok(InfoValue::Str(v.to_owned()));
         }
-        InfoValue::Other(obj.clone().unbind())
+        Ok(InfoValue::Other(obj.to_owned().unbind()))
     }
+}
 
-    pub(crate) fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+impl<'py> IntoPyObject<'py> for &InfoValue {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
         Ok(match self {
             InfoValue::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
             InfoValue::Int(i) => i.into_pyobject(py)?.into_any(),
@@ -1392,7 +1401,7 @@ impl RecoveryFunctions {
         rec.returning = returning;
         for (k, v) in info.iter() {
             rec.info
-                .insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
+                .insert(k.cast::<PyString>()?.to_str()?, v.extract()?);
         }
         self.funcs.insert(addr, rec);
         self.changes.record(addr, true);
@@ -1625,14 +1634,12 @@ impl RecoveryFunctions {
         self.rec(addr)?
             .info
             .get(key)
-            .map(|v| v.to_py(py).map(Bound::unbind))
+            .map(|v| v.into_pyobject(py).map(Bound::unbind))
             .transpose()
     }
 
-    pub fn info_set(&mut self, addr: u64, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.rec_mut(addr)?
-            .info
-            .insert(key, InfoValue::from_py(value));
+    pub fn info_set(&mut self, addr: u64, key: &str, value: InfoValue) -> PyResult<()> {
+        self.rec_mut(addr)?.info.insert(key, value);
         Ok(())
     }
 
@@ -1661,7 +1668,7 @@ impl RecoveryFunctions {
     pub fn info_dict<'py>(&self, py: Python<'py>, addr: u64) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in self.rec(addr)?.info.iter() {
-            d.set_item(k, v.to_py(py)?)?;
+            d.set_item(k, v)?;
         }
         Ok(d)
     }
@@ -1669,7 +1676,7 @@ impl RecoveryFunctions {
     pub fn info_replace(&mut self, addr: u64, info: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut map = InfoMap::with_capacity(info.len());
         for (k, v) in info.iter() {
-            map.insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
+            map.insert(k.cast::<PyString>()?.to_str()?, v.extract()?);
         }
         self.rec_mut(addr)?.info = map;
         Ok(())

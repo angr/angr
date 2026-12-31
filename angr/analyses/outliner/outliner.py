@@ -372,7 +372,9 @@ class Outliner(Analysis):
             if len(ret_exprs) > 1:
                 self.dropped_return_values = len(ret_exprs) - 1
                 _l.error("Outlined region seems to have multiple return values. Can't represent this correctly.")
-            replace_statement(new_src_node, call_stmt, call_stmt.copy_with(dst=ret_exprs[0]))
+            replace_statement(
+                new_src_node, call_stmt, Assignment(call_stmt.idx, ret_exprs[0], call_stmt.src, **call_stmt.tags)
+            )
 
         if self.closed:
             # the callee kept the region's returns; the caller returns what it returned,

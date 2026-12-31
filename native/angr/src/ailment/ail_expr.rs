@@ -10,8 +10,8 @@
 //!
 //! * [`Expression`] is the single ``#[pyclass]`` exposed to Python. It
 //!   wraps an [`AilExpression`] and provides getters that dispatch on
-//!   the variant. It is immutable from Python: ``copy_with`` makes a
-//!   changed copy. Python-side marker classes
+//!   the variant. It is immutable from Python: ``with_tags`` makes a
+//!   copy with different tags. Python-side marker classes
 //!   (``Const``, ``BinaryOp``, ``Load``, ...) override ``__new__`` to
 //!   call one of the per-variant ``_new_*`` factories below, and use a
 //!   metaclass to make ``isinstance(load, Load)`` work. The markers
@@ -2657,23 +2657,25 @@ impl Expression {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (idx, registers, **kwargs))]
+    #[pyo3(signature = (idx, registers, *, bits=None, **kwargs))]
     fn _new_combo_register(
         idx: i64,
         registers: Vec<AilExpression>,
+        bits: Option<u32>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // Each element must be an AIL Register Expression.
-        let mut bits: u32 = 0;
+        // Each element must be an AIL Register Expression. ``bits`` defaults to their total width.
+        let mut total_bits: u32 = 0;
         for ail in &registers {
             if !matches!(ail.inner, ExprInner::Register { .. }) {
                 return Err(PyTypeError::new_err(
                     "ComboRegister elements must be Register expressions",
                 ));
             }
-            bits = bits.saturating_add(ail.bits);
+            total_bits = total_bits.saturating_add(ail.bits);
         }
+        let bits = bits.unwrap_or(total_bits);
         let regs = registers;
         Ok(Self::wrap(AilExpression::new(
             idx,
@@ -4316,161 +4318,13 @@ impl Expression {
         Ok(self.expr.has_atom_ail(&atom.get().expr, identity))
     }
 
-    /// ``copy_with(**fields)`` -- a copy with the given fields replaced: ``idx``, ``bits``, ``tags`` (all of
-    /// them) or a field of the variant. Expressions are immutable, so this is how a changed expression is
-    /// made.
-    #[pyo3(signature = (**fields))]
-    fn copy_with(&self, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    /// ``with_tags(tags)`` -- a copy that carries ``tags`` in place of its own. Expressions are immutable, tags
+    /// included, so this is how an expression gets different tags.
+    fn with_tags(&self, tags: Tags) -> Self {
         let mut new = self.clone();
-        let Some(fields) = fields else {
-            return Ok(new);
-        };
-        let AilExpression {
-            idx,
-            bits,
-            tags,
-            inner,
-            ..
-        } = &mut new.expr;
-        for (key, value) in fields.iter() {
-            let name: String = key.extract()?;
-            let expr = || value.extract::<AilExpression>().map(Arc::new);
-            let opt_expr = || PyResult::Ok(value.extract::<Option<AilExpression>>()?.map(Arc::new));
-            let exprs = || {
-                PyResult::Ok(
-                    value
-                        .extract::<Vec<AilExpression>>()?
-                        .into_iter()
-                        .map(Arc::new)
-                        .collect::<Vec<_>>(),
-                )
-            };
-            match (&mut *inner, name.as_str()) {
-                (_, "idx") => *idx = value.extract()?,
-                (_, "bits") => *bits = value.extract()?,
-                (_, "tags") => *tags = value.extract()?,
-                (ExprInner::Const { value: v }, "value") => *v = value.extract()?,
-                (ExprInner::Tmp { tmp_idx }, "tmp_idx") => *tmp_idx = value.extract()?,
-                (ExprInner::Register { reg_offset }, "reg_offset") => {
-                    *reg_offset = value.extract()?;
-                }
-                (ExprInner::IRegister { reg_offset, .. }, "reg_offset") => *reg_offset = expr()?,
-                (ExprInner::ComboRegister { registers }, "registers") => {
-                    let regs: Vec<AilExpression> = value.extract()?;
-                    if !regs
-                        .iter()
-                        .all(|r| matches!(r.inner, ExprInner::Register { .. }))
-                    {
-                        return Err(PyTypeError::new_err(
-                            "ComboRegister elements must be Register expressions",
-                        ));
-                    }
-                    *registers = regs;
-                }
-                (ExprInner::Phi { src_and_vvars }, "src_and_vvars") => {
-                    *src_and_vvars = extract_phi_entries(value.py(), &value)?;
-                }
-                (ExprInner::VirtualVariable { varid, .. }, "varid") => *varid = value.extract()?,
-                (
-                    ExprInner::UnaryOp { operand, .. }
-                    | ExprInner::Convert { operand, .. }
-                    | ExprInner::Reinterpret { operand, .. },
-                    "operand",
-                ) => *operand = expr()?,
-                (ExprInner::Convert { from_bits, .. }, "from_bits") => {
-                    *from_bits = value.extract()?;
-                }
-                (ExprInner::Convert { is_signed, .. }, "is_signed") => {
-                    *is_signed = value.extract()?;
-                }
-                (ExprInner::BinaryOp { operands, .. }, "operands") => {
-                    let ops = exprs()?;
-                    *operands = <[Arc<AilExpression>; 2]>::try_from(ops).map_err(|ops| {
-                        PyTypeError::new_err(format!(
-                            "BinaryOp.operands requires exactly 2, got {}",
-                            ops.len()
-                        ))
-                    })?;
-                }
-                (ExprInner::BinaryOp { signed, .. }, "signed") => *signed = value.extract()?,
-                (ExprInner::Load { addr, .. }, "addr") => *addr = expr()?,
-                (ExprInner::Load { guard, .. }, "guard") => *guard = opt_expr()?,
-                (ExprInner::Load { alt, .. }, "alt") => *alt = opt_expr()?,
-                (
-                    ExprInner::Load { endness, .. }
-                    | ExprInner::Extract { endness, .. }
-                    | ExprInner::Insert { endness, .. },
-                    "endness",
-                ) => *endness = value.extract()?,
-                (ExprInner::Call { target, .. }, "target") => *target = value.extract()?,
-                (ExprInner::Call { args, .. }, "args") => *args = value.extract()?,
-                (ExprInner::Call { arg_vvars, .. }, "arg_vvars") => *arg_vvars = value.extract()?,
-                (ExprInner::DirtyExpression(d), "callee") => d.callee = value.extract()?,
-                (ExprInner::DirtyExpression(d), "operands") => d.operands = value.extract()?,
-                (ExprInner::DirtyExpression(d), "guard") => d.guard = opt_expr()?,
-                (ExprInner::VEXCCallExpression { callee, .. }, "callee") => {
-                    *callee = value.extract()?;
-                }
-                (ExprInner::VEXCCallExpression { operands, .. }, "operands") => {
-                    *operands = value.extract()?;
-                }
-                (ExprInner::MultiStatementExpression { stmts, .. }, "stmts") => {
-                    *stmts = value.extract()?;
-                }
-                (ExprInner::MultiStatementExpression { expr: e, .. }, "expr") => *e = expr()?,
-                (ExprInner::Struct(st), "fields") => {
-                    st.fields = value
-                        .extract::<IndexMap<i64, AilExpression>>()?
-                        .into_iter()
-                        .map(|(k, v)| (k, Arc::new(v)))
-                        .collect();
-                }
-                (ExprInner::RustEnum { fields, .. }, "fields") => *fields = exprs()?,
-                (ExprInner::Array { elements }, "elements") => *elements = exprs()?,
-                (ExprInner::FunctionLikeMacro { args, .. }, "args") => {
-                    *args = if value.is_none() {
-                        None
-                    } else {
-                        Some(exprs()?)
-                    };
-                }
-                (
-                    ExprInner::Macro { name, .. }
-                    | ExprInner::FunctionLikeMacro { name, .. }
-                    | ExprInner::RustEnum { name, .. },
-                    "name",
-                ) => *name = value.extract()?,
-                (ExprInner::ITE { cond, .. }, "cond") => *cond = expr()?,
-                (ExprInner::ITE { iftrue, .. }, "iftrue") => *iftrue = expr()?,
-                (ExprInner::ITE { iffalse, .. }, "iffalse") => *iffalse = expr()?,
-                (ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. }, "base") => {
-                    *base = expr()?;
-                }
-                (
-                    ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. },
-                    "offset",
-                ) => {
-                    *offset = expr()?;
-                }
-                (ExprInner::Insert { value: v, .. }, "value") => *v = expr()?,
-                (ExprInner::StringLiteral { data }, "data") => *data = value.extract()?,
-                (ExprInner::BasePointerOffset { base, .. }, "base") => *base = value.extract()?,
-                (ExprInner::BasePointerOffset { offset, .. }, "offset") => {
-                    *offset = value.extract()?;
-                }
-                (ExprInner::StackBaseOffset { offset }, "offset") => {
-                    *offset = crate::ailment::to_signed_i(value.extract::<i128>()?, *bits) as i64;
-                }
-                _ => {
-                    return Err(PyTypeError::new_err(format!(
-                        "copy_with() got an unexpected field '{name}' for this Expression"
-                    )));
-                }
-            }
-        }
+        new.expr.tags = tags;
         new.expr.cached_hash.take();
-        new.expr.depth = new.expr.compute_depth();
-        Ok(new)
+        new
     }
 
     /// ``copy()`` -- shallow clone (same ``idx``). Mirrors the legacy

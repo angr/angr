@@ -18,8 +18,9 @@ from angr.analyses.decompiler.block_simplifier import BlockSimplifier, PeepholeO
 from angr.analyses.decompiler.condition_processor import ConditionProcessor
 from angr.analyses.decompiler.counters import ControlFlowStructureCounter
 from angr.analyses.decompiler.goto_manager import Goto, GotoManager
+from angr.analyses.decompiler.structurer_nodes import BaseNode
 from angr.analyses.decompiler.structuring import RecursiveStructurer, SAILRStructurer
-from angr.analyses.decompiler.utils import add_labels, is_empty_node, remove_edges_in_ailgraph
+from angr.analyses.decompiler.utils import add_labels, remove_edges_in_ailgraph
 from angr.rustylib.ailment import BinaryOpKind
 
 if TYPE_CHECKING:
@@ -726,7 +727,7 @@ class StructuringOptimizationPass(OptimizationPass):
             _l.warning("Internal structuring failed for OptimizationPass on %s", self._func.name)
             rs = None
 
-        if not rs or not rs.result or is_empty_node(rs.result) or rs.result_incomplete:
+        if not rs or not rs.result or BaseNode.test_empty_node(rs.result) or rs.result_incomplete:
             return False, ri, None, None
 
         rs = self.project.analyses.RegionSimplifier(

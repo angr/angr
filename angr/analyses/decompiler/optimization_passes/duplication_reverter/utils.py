@@ -147,10 +147,9 @@ def correct_jump_targets(stmt, replacement_map: dict[int, int]):
     if isinstance(stmt, ConditionalJump):
         cond_stmt = deepcopy_ail_condjump(stmt)
         true_target, false_target = cond_stmt.true_target, cond_stmt.false_target
-        updates = {}
 
         if isinstance(true_target, Const) and true_target.value in replacement_map:
-            updates["true_target"] = Const(
+            true_target = Const(
                 true_target.idx,
                 replacement_map[true_target.value],
                 true_target.bits,
@@ -158,26 +157,32 @@ def correct_jump_targets(stmt, replacement_map: dict[int, int]):
             )
 
         if isinstance(false_target, Const) and false_target.value in replacement_map:
-            updates["false_target"] = Const(
+            false_target = Const(
                 false_target.idx,
                 replacement_map[false_target.value],
                 false_target.bits,
                 **false_target.tags,
             )
 
-        return cond_stmt.copy_with(**updates)
+        return ConditionalJump(
+            cond_stmt.idx,
+            cond_stmt.condition,
+            true_target,
+            false_target,
+            true_target_idx=cond_stmt.true_target_idx,
+            false_target_idx=cond_stmt.false_target_idx,
+            **cond_stmt.tags,
+        )
     if isinstance(stmt, Jump) and isinstance(stmt.target, Const):
         jump_stmt = deepcopy_ail_jump(stmt)
         target = jump_stmt.target
 
         if isinstance(target, Const) and target.value in replacement_map:
-            jump_stmt = jump_stmt.copy_with(
-                target=Const(
-                    target.idx,
-                    replacement_map[target.value],
-                    target.bits,
-                    **target.tags,
-                )
+            jump_stmt = Jump(
+                jump_stmt.idx,
+                Const(target.idx, replacement_map[target.value], target.bits, **target.tags),
+                jump_stmt.target_idx,
+                **jump_stmt.tags,
             )
 
         return jump_stmt

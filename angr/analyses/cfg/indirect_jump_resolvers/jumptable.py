@@ -1457,6 +1457,7 @@ class JumpTableResolver(IndirectJumpResolver):
                         potential_call_table,
                         unbounded_jumptable,
                         block_local_slice=b.max_level == 1,
+                        last_slice=b.max_level == 4,
                     )
                     if ret is None:
                         # Try the next state
@@ -2290,11 +2291,13 @@ class JumpTableResolver(IndirectJumpResolver):
         potential_call_table: bool = False,
         unbounded_jumptable: bool = False,
         block_local_slice: bool = False,
+        last_slice: bool = False,
     ):
         """
         Try loading all jump targets from a jump table or a vtable.
 
         :param block_local_slice:   True if the slice does not go beyond the block of the indirect jump.
+        :param last_slice:          True if there is no larger slice to try.
         """
 
         # shorthand
@@ -2377,6 +2380,11 @@ class JumpTableResolver(IndirectJumpResolver):
 
         if jumptable_addr.has_annotation_type(claripy.RegionAnnotation):
             return None
+
+        jumptable_addr = self._drop_masked_bits(jumptable_addr)
+        assert self._max_targets is not None
+        if jumptable_addr.cardinality > self._max_targets:
+            jumptable_addr = self._assume_zero_high_bits(jumptable_addr, assume_after_bit_tests=last_slice)
 
         all_targets = []
         jump_table = []
@@ -2991,6 +2999,95 @@ class JumpTableResolver(IndirectJumpResolver):
                 l.exception("Error computing jump table address!")
                 return None
         return jump_addr
+
+    @staticmethod
+    def _drop_masked_bits(addr: claripy.ast.BV) -> claripy.ast.BV:
+        """
+        Drop the high bits that a bit mask or a truncation clears before the additions and the subtractions in its
+        operand.
+        VSA loses the bound on the low bits of `(high .. low) - 0x61` when the high bits are unknown.
+
+        :param addr:    The address of the jump table entry.
+        :return:        The address with narrowed operands.
+        """
+
+        def low_bits(ast, bits: int) -> claripy.ast.BV:
+            if ast.size() == bits:
+                return ast
+            if ast.op in {"__add__", "__sub__"}:
+                return functools.reduce(
+                    lambda a, b: a + b if ast.op == "__add__" else a - b, [low_bits(arg, bits) for arg in ast.args]
+                )
+            if ast.op in {"SignExt", "ZeroExt"} and ast.args[1].size() >= bits:
+                return low_bits(ast.args[1], bits)
+            if ast.op == "Extract" and ast.args[1] == 0:
+                return low_bits(ast.args[2], bits)
+            if ast.op == "Concat" and ast.args[-1].size() >= bits:
+                return low_bits(ast.args[-1], bits)
+            return ast[bits - 1 : 0]
+
+        visited: set[int] = set()
+
+        def rewrite(ast):
+            if not isinstance(ast, claripy.ast.Base) or not ast.args or ast.hash() in visited:
+                return ast
+            visited.add(ast.hash())
+            if ast.op == "__and__" and len(ast.args) == 2 and ast.args[1].op == "BVV":
+                mask = ast.args[1].args[0]
+                bits = mask.bit_length()
+                if mask == (1 << bits) - 1 and 0 < bits < ast.size():
+                    return claripy.ZeroExt(ast.size() - bits, low_bits(ast.args[0], bits))
+            if ast.op == "Extract" and ast.args[2].op in {"__add__", "__sub__"}:
+                msb, lsb, inner = ast.args
+                return low_bits(inner, msb + 1)[msb:lsb]
+            for arg in ast.args:
+                new_arg = rewrite(arg)
+                if new_arg is not arg:
+                    return claripy.replace(ast, arg, new_arg)
+            return ast
+
+        return rewrite(addr)
+
+    @staticmethod
+    def _assume_zero_high_bits(addr: claripy.ast.BV, assume_after_bit_tests: bool = False) -> claripy.ast.BV:
+        """
+        Replace the unknown high bits of checked values with zeros in the address of a jump table entry.
+
+        `cmp ax, 0x15; ja default; jmp [rax * 8 + table]` only checks the low 16 bits of rax. The index must be in the
+        table, so the code that goes before the slice has cleared the high bits of rax.
+
+        :param addr:                    The address of the jump table entry.
+        :param assume_after_bit_tests:  True to also replace the bits above a bit that is tested alone. The bits below
+                                        may have other tests in a larger slice.
+        :return:                        The address without the unknown high bits.
+        """
+
+        def unknown_high_bits() -> claripy.ast.BV | None:
+            stack: list[claripy.ast.Base] = [addr]
+            visited: set[int] = set()
+            while stack:
+                ast = stack.pop()
+                if ast.hash() in visited:
+                    continue
+                visited.add(ast.hash())
+                if ast.op == "Concat" and ast.args[0].op == "Extract":
+                    high, *low = ast.args
+                    msb, lsb, inner = high.args
+                    low_bits = low[0] if len(low) == 1 else claripy.Concat(*low)
+                    if (
+                        msb == inner.size() - 1
+                        and lsb == low_bits.size()
+                        and low_bits.cardinality < 1 << lsb
+                        and (len(low) == 1 or assume_after_bit_tests)
+                    ):
+                        return ast
+                stack.extend(arg for arg in ast.args if isinstance(arg, claripy.ast.Base))
+            return None
+
+        while (ast := unknown_high_bits()) is not None:
+            high, *low = ast.args
+            addr = claripy.replace(addr, ast, claripy.Concat(claripy.BVV(0, high.size()), *low))
+        return addr
 
     def _get_secondary_jumptable_from_transformations(
         self, transformations: list[AddressTransformation]

@@ -179,7 +179,7 @@ class SimEngineSSARewriting(
             tags.pop("extra_defs", None)
         if clobber_tag:
             tags["clobber_defs"] = clobber_tag
-        return stmt.copy_with(tags=tags) if tags != stmt.tags else stmt
+        return stmt.with_tags(tags) if tags != stmt.tags else stmt
 
     def _handle_expr_VirtualVariable(self, expr):
         return None

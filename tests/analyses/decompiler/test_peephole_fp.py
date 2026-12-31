@@ -41,6 +41,7 @@ from angr.ailment.statement import Assignment, ConditionalJump, Store
 from angr.analyses.decompiler.ccall_rewriters import CCALL_REWRITERS, X86CCallRewriter
 from angr.analyses.decompiler.optimization_passes.fp_negation import FpNegation, _expr_subexprs, _stmt_subexprs
 from angr.analyses.decompiler.optimization_passes.x87_status_word_simplifier import simplify_status_word_test
+from angr.analyses.decompiler.peephole_drivers import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.peephole_optimizations import SimplifyMaskedInsert
 from angr.analyses.decompiler.peephole_optimizations.bitwise_inserts import SimplifyBitwiseInserts
 from angr.analyses.decompiler.peephole_optimizations.coalesce_adjacent_shrs import CoalesceAdjacentShiftRights
@@ -67,7 +68,6 @@ from angr.analyses.decompiler.peephole_optimizations.sse_scalar_lowering import 
 )
 from angr.analyses.decompiler.peephole_optimizations.sse_vector_lane_lowering import SSEVectorLaneLowering
 from angr.analyses.decompiler.structured_codegen.c import _float32_repr
-from angr.analyses.decompiler.utils import _PeepholeExprsWalker, peephole_optimize_exprs
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.analyses.decompiler.x87_fsw import CMPF_OUTCOMES, evaluate_over_fsw, lower_cmpf_value, store_forwarder
 from angr.sim_type import SimTypeFloat, SimTypeFunction

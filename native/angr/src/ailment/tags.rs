@@ -497,7 +497,7 @@ impl TagsView {
     fn check_writable(&self) -> PyResult<()> {
         if self.read_only {
             return Err(PyTypeError::new_err(
-                "the tags of an AIL expression or statement are read-only; use copy_with(tags=...)",
+                "the tags of an AIL expression or statement are read-only; use with_tags(...)",
             ));
         }
         Ok(())

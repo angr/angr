@@ -5,6 +5,7 @@ from angr import ailment
 from angr.analyses.decompiler.peephole_optimizations import PeepholeOptimizationExprBase, X87FpLogicFold
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
+    BaseNode,
     CascadingConditionNode,
     CodeNode,
     ConditionNode,
@@ -12,7 +13,7 @@ from angr.analyses.decompiler.structurer_nodes import (
     MultiNode,
     SequenceNode,
 )
-from angr.analyses.decompiler.utils import is_empty_node, peephole_optimize_expr
+from angr.analyses.decompiler.utils import peephole_optimize_expr
 
 
 class CascadingIfsRemover(SequenceWalker):
@@ -64,7 +65,9 @@ class CascadingIfsRemover(SequenceWalker):
         if node.true_node is not None and node.false_node is None:
             if isinstance(node.true_node, SequenceNode):
                 last_node = None
-                if len(node.true_node.nodes) > 1 and all(is_empty_node(node_) for node_ in node.true_node.nodes[:-1]):
+                if len(node.true_node.nodes) > 1 and all(
+                    BaseNode.test_empty_node(node_) for node_ in node.true_node.nodes[:-1]
+                ):
                     last_node = node.true_node.nodes[-1]
                 elif len(node.true_node.nodes) == 1:
                     last_node = node.true_node.nodes[0]

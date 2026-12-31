@@ -5,7 +5,18 @@ import networkx
 from angr import ailment
 from angr.ailment.block import Block
 
-from .utils import find_block_by_addr
+
+def find_block_by_addr(graph: networkx.DiGraph, addr, insn_addr=False) -> ailment.Block:
+    for block in graph.nodes():
+        if insn_addr:
+            for stmt in block.statements:
+                if "ins_addr" in stmt.tags and stmt.tags["ins_addr"] == addr:
+                    return block
+        else:
+            if block.addr == addr:
+                return block
+
+    raise ValueError("The block is not in the graph!")
 
 
 class Goto:

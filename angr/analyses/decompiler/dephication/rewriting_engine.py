@@ -27,6 +27,7 @@ from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
     DirtyStatement,
+    IncompleteSwitchCaseHeadStatement,
     Jump,
     Label,
     NoOp,
@@ -376,7 +377,7 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
     def _handle_stmt_IncompleteSwitchCaseHeadStatement(self, stmt):
         new_switch_variable = self._expr(stmt.switch_variable)
         if new_switch_variable is not None:
-            return stmt.copy_with(switch_variable=new_switch_variable)
+            return IncompleteSwitchCaseHeadStatement(stmt.idx, new_switch_variable, stmt.case_addrs, **stmt.tags)
         return None
 
     def _handle_expr_String(self, expr):

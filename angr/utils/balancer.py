@@ -92,6 +92,20 @@ class Balancer:
                 yield (cast(BV, ast.args[0]), bounded.reversed)
             else:
                 yield (ast, bounded)
+                if ast.op == "Extract" and k not in self._wrapping_bounds and self._keeps_high_bits(ast):
+                    # The bound only holds for the low bits of the inner value, and the high bits can be any value
+                    high, _, inner = cast(tuple[int, int, BV], ast.args)
+                    yield (inner, claripy.Concat(inner[len(inner) - 1 : high + 1], bounded))
+                    if inner.op == "LShR" and inner.args[1].op == "BVV":
+                        # The bound is on a bit field in the middle of the shifted value, e.g., `bt ecx, 2`
+                        shifted, shift = cast(tuple[BV, BV], inner.args)
+                        lsb = cast(int, shift.args[0])
+                        msb = lsb + high
+                        if lsb > 0 and msb < len(shifted) - 1:
+                            yield (
+                                shifted,
+                                claripy.Concat(shifted[len(shifted) - 1 : msb + 1], bounded, shifted[lsb - 1 : 0]),
+                            )
 
     def _add_lower_bound(self, o: BV, b: int) -> None:
         if o.hash() in self._lower_bounds:
@@ -116,6 +130,19 @@ class Balancer:
     #
     # AST helper functions
     #
+
+    @staticmethod
+    def _keeps_high_bits(a: BV) -> bool:
+        """
+        Test if a bound on the low bits of a value says nothing about the high bits of the value. We assume that the
+        high 32 bits of a 64-bit register are zero when the low 32 bits are compared, because compilers index jump
+        tables with the 64-bit register after they check the 32-bit register.
+
+        :param a:   The Extract expression that is bounded.
+        :return:    True if the high bits can be any value. False otherwise.
+        """
+        high, low, inner = cast(tuple[int, int, BV], a.args)
+        return low == 0 and high < len(inner) - 1 and not (high == 31 and len(inner) == 64)
 
     @staticmethod
     def _structural_digest(a: Base, digests: dict[int, bytes]) -> bytes:
@@ -692,6 +719,10 @@ class Balancer:
             left_lsb = None
             left_lsb_zero = None
 
+        if left_msb_zero and low == 0 and inner.op == "LShR" and rhs.op == "BVV":
+            # The interval of the shifted value loses the bound on a single bit, so we also bound the bit field
+            self._handle(truism)
+
         if left_msb_zero and left_lsb_zero:
             new_left = inner
             new_right = claripy.Concat(
@@ -706,7 +737,12 @@ class Balancer:
             new_left = inner
             new_right = claripy.Concat(rhs, claripy.BVV(0, len(cast(BV, left_lsb))))
             return Bool(truism.op, (new_left, new_right))
-        if low == 0 and rhs.op == "BVV" and truism.op not in {"SGE", "SLE", "SGT", "SLT"}:
+        if (
+            low == 0
+            and rhs.op == "BVV"
+            and truism.op not in {"SGE", "SLE", "SGT", "SLT"}
+            and not self._keeps_high_bits(lhs)
+        ):
             # single-valued rhs value with an unsigned operator
             if left_msb is not None:
                 # The bound on the inner value below assumes zero high bits, so we also bound the truncated value

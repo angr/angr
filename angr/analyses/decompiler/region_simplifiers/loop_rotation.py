@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from angr.ailment import AILBlockRewriter, BinaryOpKind, Block
+from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, MultiStatementExpression, Phi, VirtualVariable, negate
 from angr.ailment.statement import (
     Assignment,
@@ -18,7 +18,9 @@ from angr.ailment.statement import (
 )
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
+    BaseNode,
     BreakNode,
+    CascadingConditionNode,
     CodeNode,
     ConditionalBreakNode,
     ConditionNode,
@@ -30,8 +32,6 @@ from angr.analyses.decompiler.structurer_nodes import (
     SwitchCaseNode,
 )
 from angr.analyses.decompiler.utils import (
-    VVarCollector,
-    collect_vvars,
     is_pure,
     is_statement_terminating,
     sequence_to_blocks,
@@ -46,6 +46,58 @@ if TYPE_CHECKING:
 
 _SWAPPED_RELATIONS = {BinaryOpKind.CmpLT: BinaryOpKind.CmpGT, BinaryOpKind.CmpLE: BinaryOpKind.CmpGE}
 _RELATIONS = {BinaryOpKind.CmpEQ, BinaryOpKind.CmpNE, BinaryOpKind.CmpGT, BinaryOpKind.CmpGE}
+
+
+class VVarCollector(AILBlockViewer):
+    """
+    Collect the virtual variables of blocks, statements and expressions.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.vvars: dict[int, VirtualVariable] = {}
+        self.occurrences: dict[int, int] = {}
+
+    def _handle_VirtualVariable(self, expr_idx, expr: VirtualVariable, stmt_idx, stmt, block):
+        self.vvars.setdefault(expr.varid, expr)
+        self.occurrences[expr.varid] = self.occurrences.get(expr.varid, 0) + 1
+
+
+class _NodeVVarWalker(SequenceWalker):
+    """
+    Feed every block, statement and expression under a structured node to a VVarCollector.
+    """
+
+    def __init__(self, collector: VVarCollector):
+        super().__init__(update_seqnode_in_place=False, force_forward_scan=True)
+        self._collector = collector
+
+    def _handle(self, node, **kwargs):
+        if isinstance(node, Block):
+            self._collector.walk(node)
+        elif isinstance(node, Expression):
+            self._collector.walk_expression(node)
+        elif isinstance(node, Statement):
+            self._collector.walk_statement(node)
+        else:
+            super()._handle(node, **kwargs)
+
+    def _handle_CascadingCondition(self, node: CascadingConditionNode, **kwargs):
+        for cond, _ in node.condition_and_nodes:
+            self._handle(cond)
+        return super()._handle_CascadingCondition(node, **kwargs)
+
+    def _handle_ConditionalBreak(self, node: ConditionalBreakNode, **kwargs):
+        self._handle(node.condition)
+
+
+def collect_vvars(node: BaseNode | Block) -> VVarCollector:
+    """
+    Collect the virtual variables under a structured node.
+    """
+    collector = VVarCollector()
+    _NodeVVarWalker(collector).walk(node)
+    return collector
 
 
 def _has_jump(body: SequenceNode, *jump_types: type) -> bool:

@@ -31,8 +31,7 @@ from angr.analyses.decompiler.structurer_nodes import (
 from angr.analyses.decompiler.utils import (
     extract_jump_targets,
     find_dispatch_jump_target,
-    first_nonlabel_nonphi_node,
-    get_ast_subexprs,
+    has_nonlabel_nonphi_statements,
     remove_last_statement,
     switch_extract_cmp_bounds,
     switch_jumptable_first_case,
@@ -51,6 +50,26 @@ l = logging.getLogger(name=__name__)
 #
 # The main analysis
 #
+
+
+def get_ast_subexprs(claripy_ast):
+    queue = [claripy_ast]
+    while queue:
+        ast = queue.pop(0)
+        if ast.op == "And":
+            queue += ast.args[1:]
+            yield ast.args[0]
+        else:
+            yield ast
+
+
+def first_nonlabel_nonphi_node(seq: SequenceNode) -> BaseNode | ailment.Block | None:
+    for node in seq.nodes:
+        inner_node = node.node if isinstance(node, CodeNode) else node
+        if isinstance(inner_node, ailment.Block) and not has_nonlabel_nonphi_statements(inner_node):
+            continue
+        return node
+    return None
 
 
 class DreamStructurer(StructurerBase):

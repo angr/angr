@@ -393,20 +393,6 @@ fn const_target(t: &Option<CFGTarget>) -> Option<&ConstValue> {
     }
 }
 
-/// Python `x == y` for an int and a float.
-pub(crate) fn int_equals_float(x: i128, y: f64) -> bool {
-    y.fract() == 0.0 && y.abs() < 1e38 && y as i128 == x
-}
-
-/// Python `value == addr` for the value of a constant.
-fn const_equals(value: &ConstValue, addr: i64) -> bool {
-    match value {
-        ConstValue::Int(v) => *v == addr as i128,
-        ConstValue::Float(f) => int_equals_float(addr as i128, *f),
-        ConstValue::BigInt(_) => false,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------
@@ -844,8 +830,9 @@ impl<'a, 'py> Run<'a, 'py> {
             return Ok(false);
         };
         let du = &self.blocks[b1 as usize].du;
-        Ok((const_equals(t, du.addr) && *true_target_idx == du.idx)
-            || (const_equals(f, du.addr) && *false_target_idx == du.idx))
+        let addr = ConstValue::Int(du.addr as i128);
+        Ok((*t == addr && *true_target_idx == du.idx)
+            || (*f == addr && *false_target_idx == du.idx))
     }
 
     fn is_fp_valued(&self, e: &AilExpression) -> bool {
@@ -1053,16 +1040,7 @@ impl<'a, 'py> Run<'a, 'py> {
         let first = &self.const_vvars[&leaves[0]].expr.inner;
         for v in &leaves[1..] {
             let same = match (first, &self.const_vvars[v].expr.inner) {
-                (ExprInner::Const { value: a }, ExprInner::Const { value: b }) => match (a, b) {
-                    (ConstValue::Int(x), ConstValue::Int(y)) => x == y,
-                    (ConstValue::BigInt(x), ConstValue::BigInt(y)) => x == y,
-                    (ConstValue::Float(x), ConstValue::Float(y)) => x == y,
-                    (ConstValue::Int(x), ConstValue::Float(y))
-                    | (ConstValue::Float(y), ConstValue::Int(x)) => int_equals_float(*x, *y),
-                    (ConstValue::Int(_), ConstValue::BigInt(_))
-                    | (ConstValue::BigInt(_), ConstValue::Int(_)) => false,
-                    _ => return Err(Stop::Unsupported("a phi source is a big float constant")),
-                },
+                (ExprInner::Const { value: a }, ExprInner::Const { value: b }) => a == b,
                 (
                     ExprInner::StackBaseOffset { offset: a },
                     ExprInner::StackBaseOffset { offset: b },
@@ -2093,15 +2071,5 @@ mod tests {
             vvar(1),
             constant(0)
         )));
-    }
-
-    #[test]
-    fn const_target_equality() {
-        assert!(const_equals(&ConstValue::Int(0x1000), 0x1000));
-        assert!(!const_equals(&ConstValue::Int(0x1000), 0x1001));
-        assert!(const_equals(&ConstValue::Float(4096.0), 0x1000));
-        assert!(!const_equals(&ConstValue::Float(4096.5), 0x1000));
-        assert!(!int_equals_float(0, f64::NAN));
-        assert!(!int_equals_float(0, f64::INFINITY));
     }
 }

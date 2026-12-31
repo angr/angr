@@ -126,7 +126,7 @@ fn regression_zero_length_is_canonical() {
 #[test]
 fn regression_new_trims_excess_words() {
     // A length of 64 must keep exactly one word; a stray high word is dropped.
-    let mut words = smallvec::SmallVec::<[u64; 1]>::new();
+    let mut words = smallvec::SmallVec::<u64, 1>::new();
     words.push(0);
     words.push(0xDEAD);
     let bv = BitVec::new(words, 64);

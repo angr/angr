@@ -348,9 +348,9 @@ class Expression:
     def size(self) -> int: ...
     @property
     def tags(self) -> TagsView: ...
-    def copy_with(self, *, idx: int = ..., bits: int = ..., tags: Mapping[str, Any] = ...) -> Self:
-        """A copy with the given fields replaced: ``idx``, ``bits``, ``tags`` (all of them) or one of the variant's
-        fields that its ``copy_with`` lists. Expressions are immutable; this is how a changed expression is made."""
+    def with_tags(self, tags: Mapping[str, Any]) -> Self:
+        """A copy that carries ``tags`` in place of its own. Expressions are immutable, tags included; this is how
+        an expression gets different tags."""
     @property
     def kind(self) -> ExpressionKind:
         """Variant discriminator. Python-side metaclass uses this for ``isinstance(load, Load)`` dispatch."""
@@ -385,7 +385,7 @@ class Expression:
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
-    def _new_combo_register(idx: int, registers: Any, **tags: Any) -> Expression: ...
+    def _new_combo_register(idx: int, registers: Any, *, bits: int | None = ..., **tags: Any) -> Expression: ...
     @staticmethod
     def _new_phi(
         idx: int, bits: int, src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]], **tags: Any
@@ -567,9 +567,9 @@ class Statement:
     peephole_optimized: bool
     """True once a peephole-optimization pass has run this statement to fixpoint, letting later passes skip it.
     Runtime-only: never serialized, ignored by ``__eq__``/``__hash__``/``likes()``, and reset on clone."""
-    def copy_with(self, *, idx: int = ..., tags: Mapping[str, Any] = ...) -> Self:
-        """A copy with the given fields replaced: ``idx``, ``tags`` (all of them) or any constructor field of the
-        variant. Statements are immutable; this is how a changed statement is made."""
+    def with_tags(self, tags: Mapping[str, Any]) -> Self:
+        """A copy that carries ``tags`` in place of its own. Statements are immutable, tags included; this is how
+        a statement gets different tags."""
     # Utility query available on any statement (true only for Assignments
     # whose source is a ``Phi``); kept on the base.
     @property
@@ -797,56 +797,26 @@ class Const(Atom):
     def sign_bit(self) -> int:
         """``Const.sign_bit`` -- the top bit of the int value at the Const's declared width. Computed as a bit-extract (not an arithmetic shift) so values stored as their u64 two's-complement form -- e.g. ``-8`` carried as ``2^64 - 8`` from the lifter -- correctly report ``1``."""
     def __init__(self, idx: int | None, value: float, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        value: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Tmp(Atom):
     @property
     def tmp_idx(self) -> int:
         """Tmp.tmp_idx (i64)"""
     def __init__(self, idx: int | None, tmp_idx: int, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        tmp_idx: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Register(Atom):
     @property
     def reg_offset(self) -> int:
         """Register.reg_offset"""
     def __init__(self, idx: int | None, reg_offset: int, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        reg_offset: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class ComboRegister(Atom):
     @property
     def registers(self) -> list[Expression]:
         """ComboRegister.registers -- list of Register Expression instances."""
-    def __init__(self, idx: int | None, registers: list[Expression], **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        registers: list[Expression] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
+    def __init__(
+        self, idx: int | None, registers: list[Expression], *, bits: int | None = ..., **tags: Any
+    ) -> None: ...
 
 class IRegister(Atom):
     """A register addressed through a VEX GetI/PutI register array:
@@ -877,14 +847,6 @@ class IRegister(Atom):
         array_shift: int = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        reg_offset: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class VirtualVariable(Atom):
     @property
@@ -946,14 +908,6 @@ class VirtualVariable(Atom):
         reg_vvars: list[VirtualVariable] | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        varid: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Phi(Atom):
     """Phi.src_and_vvars  Returns a Python list of ``((src_addr, src_idx), vvar)`` tuples. The ``vvar`` slot is a ``VirtualVariable`` Expression (or ``None``)."""
@@ -967,14 +921,6 @@ class Phi(Atom):
         src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]],
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 # --- Op subclasses ---------------------------------------------------------
 
@@ -996,14 +942,6 @@ class UnaryOp(Op):
         bits: int | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        operand: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class BinaryOp(Op):
     COMPARISON_NEGATION: ClassVar[dict[BinaryOpKind, BinaryOpKind]]
@@ -1038,15 +976,6 @@ class BinaryOp(Op):
         vector_size: int | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        operands: Any = ...,
-        signed: bool = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Convert(Op):
     TYPE_INT: ClassVar[ConvertType]
@@ -1091,16 +1020,6 @@ class Convert(Op):
         vector_count: int | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        operand: Expression = ...,
-        from_bits: int = ...,
-        is_signed: bool = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Reinterpret(Op):
     @property
@@ -1131,14 +1050,6 @@ class Reinterpret(Op):
         operand: Expression,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        operand: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Let(Op):
     @property
@@ -1148,13 +1059,6 @@ class Let(Op):
     def src(self) -> Expression:
         """Let.src"""
     def __init__(self, idx: int | None, defs: Any, src: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 # --- Expression subclasses -------------------------------------------------
 
@@ -1166,14 +1070,6 @@ class Array(Expression):
     def length(self) -> int:
         """Array.length"""
     def __init__(self, idx: int | None, elements: Any, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        elements: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class BasePointerOffset(Expression):
     @property
@@ -1183,15 +1079,6 @@ class BasePointerOffset(Expression):
     def offset(self) -> Any:
         """BasePointerOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, base: str, offset: Any, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        base: Any = ...,
-        offset: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class StackBaseOffset(Expression):
     @property
@@ -1201,14 +1088,6 @@ class StackBaseOffset(Expression):
     def offset(self) -> Any:
         """StackBaseOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, offset: Any, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        offset: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Call(Expression):
     """Call expression. Represents a function call that produces a value.
@@ -1233,16 +1112,6 @@ class Call(Expression):
         arg_vvars: Any | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        target: Any = ...,
-        args: Any = ...,
-        arg_vvars: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class DirtyExpression(Expression):
     @property
@@ -1276,16 +1145,6 @@ class DirtyExpression(Expression):
         bits: int,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        callee: str = ...,
-        operands: Any = ...,
-        guard: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Extract(Expression):
     @property
@@ -1300,16 +1159,6 @@ class Extract(Expression):
     def __init__(
         self, idx: int | None, bits: int, base: Expression, offset: Expression, endness: str, **tags: Any
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        base: Any = ...,
-        offset: Any = ...,
-        endness: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class FunctionLikeMacro(Expression):
     @property
@@ -1330,15 +1179,6 @@ class FunctionLikeMacro(Expression):
         delimiter: str = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        args: Any = ...,
-        name: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class ITE(Expression):
     @property
@@ -1353,16 +1193,6 @@ class ITE(Expression):
     def __init__(
         self, idx: int | None, cond: Expression, iftrue: Expression, iffalse: Expression, **tags: Any
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        cond: Expression = ...,
-        iftrue: Expression = ...,
-        iffalse: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Insert(Expression):
     @property
@@ -1380,17 +1210,6 @@ class Insert(Expression):
     def __init__(
         self, idx: int | None, base: Expression, offset: Expression, value: Expression, endness: str, **tags: Any
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        base: Any = ...,
-        offset: Any = ...,
-        value: Any = ...,
-        endness: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Load(Expression):
     @property
@@ -1416,17 +1235,6 @@ class Load(Expression):
         alt: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        addr: Expression = ...,
-        guard: Expression | None = ...,
-        endness: str = ...,
-        alt: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Macro(Expression):
     @property
@@ -1436,14 +1244,6 @@ class Macro(Expression):
     def delimiter(self) -> str:
         """Macro.delimiter"""
     def __init__(self, idx: int | None, name: str, delimiter: str = ..., **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        name: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class MultiStatementExpression(Expression):
     """For representing comma-separated statements and expression in C."""
@@ -1455,15 +1255,6 @@ class MultiStatementExpression(Expression):
     def expr(self) -> Expression:
         """MultiStatementExpression.expr"""
     def __init__(self, idx: int | None, stmts: Any, expr: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        stmts: Any = ...,
-        expr: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class RustEnum(Expression):
     @property
@@ -1473,29 +1264,12 @@ class RustEnum(Expression):
     def name(self) -> str:
         """RustEnum.name"""
     def __init__(self, idx: int | None, name: str, fields: Any, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        fields: Any = ...,
-        name: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class StringLiteral(Expression):
     @property
     def data(self) -> Any:
         """StringLiteral.data"""
     def __init__(self, idx: int | None, data: str, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        data: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Struct(Expression):
     @property
@@ -1513,14 +1287,6 @@ class Struct(Expression):
     def get_field(self, name: str) -> Any | None:
         """Struct.get_field(name) -- dotted-path lookup through nested Structs"""
     def __init__(self, idx: int | None, name: str, fields: Any, field_offsets: Any, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        fields: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class VEXCCallExpression(Expression):
     @property
@@ -1530,15 +1296,6 @@ class VEXCCallExpression(Expression):
     def operands(self) -> Any:
         """VEXCCallExpression.operands"""
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        bits: int = ...,
-        callee: str = ...,
-        operands: Any = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 # ---------------------------------------------------------------------------
 # Statement variant marker classes
@@ -1559,14 +1316,6 @@ class Assignment(Statement):
     def src(self) -> Expression:
         """Assignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dst: Expression = ...,
-        src: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class WeakAssignment(Statement):
     """An assignment statement that does not create a new variable at its destination; It should be seen as
@@ -1580,14 +1329,6 @@ class WeakAssignment(Statement):
     def src(self) -> Expression:
         """WeakAssignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dst: Expression = ...,
-        src: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Label(Statement):
     """A dummy statement that indicates a label with a name."""
@@ -1595,13 +1336,6 @@ class Label(Statement):
     def name(self) -> str:
         """Label.name"""
     def __init__(self, idx: int | None, name: str, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        name: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Store(Statement):
     """Store statement: ``*addr = data``"""
@@ -1630,17 +1364,6 @@ class Store(Statement):
         guard: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        addr: Expression = ...,
-        data: Expression = ...,
-        size: int = ...,
-        endness: str = ...,
-        guard: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Jump(Statement):
     """Jump statement: goto target"""
@@ -1652,14 +1375,6 @@ class Jump(Statement):
     def target_idx(self) -> int:
         """Jump.target_idx"""
     def __init__(self, idx: int | None, target: Any, target_idx: int = ..., **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        target: Any = ...,
-        target_idx: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class ConditionalJump(Statement):
     """if (cond) {true_target} else {false_target}"""
@@ -1690,17 +1405,6 @@ class ConditionalJump(Statement):
         false_target_idx: int = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        condition: Expression = ...,
-        true_target: Any = ...,
-        false_target: Any = ...,
-        true_target_idx: int = ...,
-        false_target_idx: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class SideEffectStatement(Statement):
     """A statement wrapping an expression that has side effects (e.g., a function call).
@@ -1727,15 +1431,6 @@ class SideEffectStatement(Statement):
         fp_ret_expr: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        expr: Expression = ...,
-        ret_expr: Expression | None = ...,
-        fp_ret_expr: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Return(Statement):
     """Return statement: (return expr_a), (return)"""
@@ -1744,13 +1439,6 @@ class Return(Statement):
     def ret_exprs(self) -> Any:
         """Return.ret_exprs"""
     def __init__(self, idx: int | None, ret_exprs: Any, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        ret_exprs: Sequence[Expression] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class CAS(Statement):
     """Atomic compare-and-swap.
@@ -1797,20 +1485,6 @@ class CAS(Statement):
         endness: str,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        addr: Expression = ...,
-        data_lo: Expression = ...,
-        data_hi: Expression | None = ...,
-        expd_lo: Expression = ...,
-        expd_hi: Expression | None = ...,
-        old_lo: Expression = ...,
-        old_hi: Expression | None = ...,
-        endness: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class DirtyStatement(Statement):
     """Wrapper around the original statement, which is usually not convertible (temporarily)."""
@@ -1818,13 +1492,6 @@ class DirtyStatement(Statement):
     def dirty(self) -> Expression:
         """DirtyStatement.dirty"""
     def __init__(self, idx: int | None, dirty: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dirty: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class NoOp(Statement):
     """A statement that does nothing. It defines and uses no atoms. It is primarily used as an in-place placeholder for a
@@ -1846,14 +1513,6 @@ class IncompleteSwitchCaseHeadStatement(Statement):
     def __init__(
         self, idx: int | None, switch_variable: Expression, case_addrs: Sequence[SwitchCase], **tags: Any
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        switch_variable: Expression = ...,
-        case_addrs: Sequence[SwitchCase] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 # ---------------------------------------------------------------------------
 # Block-level SSA def/use lists (see native/angr/src/ailment/ssa.rs)

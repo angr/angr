@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::CStr;
 
 use clarirs_core::{algorithms::walk, prelude::*};
@@ -551,9 +552,55 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
     /// few kinds that span sorts (`Ite`, uninterpreted constants, numerals) pick
     /// the result sort from the Z3 sort kind.
     fn from_z3(ctx: &'c Context<'c>, ast: impl Into<RcAst>) -> Result<Self, ClarirsError> {
-        let ast = ast.into();
-        Z3_CONTEXT.with(|z3_ctx| unsafe {
-            let z3_ctx = *z3_ctx;
+        Z3_CONTEXT.with(|&z3_ctx| {
+            let memo = HashMap::new();
+            FromZ3 { ctx, z3_ctx, memo }.convert(ast.into())
+        })
+    }
+}
+
+/// Converts a Z3 term bottom-up, converting each distinct subterm once.
+struct FromZ3<'c> {
+    ctx: &'c Context<'c>,
+    z3_ctx: Z3_context,
+    memo: HashMap<u32, (RcAst, Result<AstRef<'c>, ClarirsError>)>,
+}
+
+impl<'c> FromZ3<'c> {
+    fn convert(&mut self, root: RcAst) -> Result<AstRef<'c>, ClarirsError> {
+        let z3_ctx = self.z3_ctx;
+        let mut stack = vec![(root.clone(), false)];
+        while let Some((ast, args_done)) = stack.pop() {
+            let id = unsafe { Z3_get_ast_id(z3_ctx, *ast) };
+            if self.memo.contains_key(&id) {
+                continue;
+            }
+            if args_done {
+                let result = self.node(ast.clone());
+                self.memo.insert(id, (ast, result));
+            } else if unsafe { Z3_get_ast_kind(z3_ctx, *ast) } == AstKind::App {
+                let app = require(unsafe { Z3_to_app(z3_ctx, *ast) })?;
+                stack.push((ast, true));
+                for i in 0..unsafe { Z3_get_app_num_args(z3_ctx, app) } {
+                    let arg = unsafe { Z3_get_app_arg(z3_ctx, app, i) };
+                    stack.push((RcAst::try_from(arg)?, false));
+                }
+            } else {
+                stack.push((ast, true));
+            }
+        }
+        self.converted(*root)
+    }
+
+    fn converted(&self, ast: Z3_ast) -> Result<AstRef<'c>, ClarirsError> {
+        self.memo[&unsafe { Z3_get_ast_id(self.z3_ctx, ast) }]
+            .1
+            .clone()
+    }
+
+    fn node(&mut self, ast: RcAst) -> Result<AstRef<'c>, ClarirsError> {
+        let (ctx, z3_ctx) = (self.ctx, self.z3_ctx);
+        unsafe {
             match Z3_get_ast_kind(z3_ctx, *ast) {
                 AstKind::Numeral => {
                     let sort = require(Z3_get_sort(z3_ctx, *ast))?;
@@ -595,8 +642,13 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                     let decl = require(Z3_get_app_decl(z3_ctx, app))?;
                     let decl_kind = Z3_get_decl_kind(z3_ctx, decl);
                     let arg_raw = |i| RcAst::try_from(Z3_get_app_arg(z3_ctx, app, i));
-                    let arg = |i| AstRef::from_z3(ctx, arg_raw(i)?);
+                    let arg = |i| self.converted(*arg_raw(i)?);
                     let rm = |i| parse_fprm_from_z3(z3_ctx, *arg_raw(i)?);
+                    let args = || {
+                        (0..Z3_get_app_num_args(z3_ctx, app))
+                            .map(arg)
+                            .collect::<Result<Vec<_>, _>>()
+                    };
 
                     match decl_kind {
                         // String constants present as ordinary apps; catch them first.
@@ -620,11 +672,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             }
                         }
                         DeclKind::And | DeclKind::Or => {
-                            let num_args = Z3_get_app_num_args(z3_ctx, app);
-                            let mut args = Vec::with_capacity(num_args as usize);
-                            for i in 0..num_args {
-                                args.push(arg(i)?);
-                            }
+                            let args = args()?;
                             match decl_kind {
                                 DeclKind::And => ctx.and(args),
                                 _ => ctx.or(args),
@@ -667,11 +715,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                         | DeclKind::Bxor
                         | DeclKind::Badd
                         | DeclKind::Bmul => {
-                            let num_args = Z3_get_app_num_args(z3_ctx, app);
-                            let mut args = Vec::with_capacity(num_args as usize);
-                            for i in 0..num_args {
-                                args.push(arg(i)?);
-                            }
+                            let args = args()?;
                             match decl_kind {
                                 DeclKind::Band => ctx.and(args),
                                 DeclKind::Bor => ctx.or(args),
@@ -706,11 +750,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             ctx.extract(inner, high, low)
                         }
                         DeclKind::Concat => {
-                            let num_args = Z3_get_app_num_args(z3_ctx, app);
-                            let mut args = Vec::with_capacity(num_args as usize);
-                            for i in 0..num_args {
-                                args.push(arg(i)?);
-                            }
+                            let args = args()?;
                             ctx.concat(args)
                         }
                         // int2bv wraps the string->bv operations and plain bv2int.
@@ -731,39 +771,30 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                                     let inner_app = require(Z3_to_app(z3_ctx, inner_int))?;
                                     let inner_decl = require(Z3_get_app_decl(z3_ctx, inner_app))?;
                                     match Z3_get_decl_kind(z3_ctx, inner_decl) {
-                                        DeclKind::Bv2int => AstRef::from_z3(
-                                            ctx,
-                                            RcAst::try_from(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
-                                        ),
+                                        DeclKind::Bv2int => self.converted(require(
+                                            Z3_get_app_arg(z3_ctx, inner_app, 0),
+                                        )?),
                                         DeclKind::SeqIndex => {
-                                            let haystack = AstRef::from_z3(
-                                                ctx,
-                                                RcAst::try_from(Z3_get_app_arg(
-                                                    z3_ctx, inner_app, 0,
-                                                ))?,
-                                            )?;
-                                            let needle = AstRef::from_z3(
-                                                ctx,
-                                                RcAst::try_from(Z3_get_app_arg(
-                                                    z3_ctx, inner_app, 1,
-                                                ))?,
-                                            )?;
+                                            let haystack = self.converted(require(
+                                                Z3_get_app_arg(z3_ctx, inner_app, 0),
+                                            )?)?;
+                                            let needle = self.converted(require(
+                                                Z3_get_app_arg(z3_ctx, inner_app, 1),
+                                            )?)?;
                                             let off =
                                                 require(Z3_get_app_arg(z3_ctx, inner_app, 2))?;
                                             let offset_bv =
                                                 RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, off))?;
                                             let offset_simplified =
                                                 RcAst::try_from(Z3_simplify(z3_ctx, *offset_bv))?;
-                                            let offset = AstRef::from_z3(ctx, offset_simplified)?;
+                                            let offset = self.convert(offset_simplified)?;
                                             ctx.str_index_of(haystack, needle, offset)
                                         }
-                                        DeclKind::StrToInt => ctx.str_to_bv(AstRef::from_z3(
-                                            ctx,
-                                            RcAst::try_from(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
+                                        DeclKind::StrToInt => ctx.str_to_bv(self.converted(
+                                            require(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
                                         )?),
-                                        DeclKind::SeqLength => ctx.str_len(AstRef::from_z3(
-                                            ctx,
-                                            RcAst::try_from(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
+                                        DeclKind::SeqLength => ctx.str_len(self.converted(
+                                            require(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
                                         )?),
                                         k => Err(ClarirsError::ConversionError(format!(
                                             "unexpected inner decl kind in Int2bv: {k:?}"
@@ -917,26 +948,18 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
 
                         // Strings
                         DeclKind::SeqConcat => {
-                            let num_args = Z3_get_app_num_args(z3_ctx, app);
-                            let mut args = Vec::with_capacity(num_args as usize);
-                            for i in 0..num_args {
-                                args.push(arg(i)?);
-                            }
+                            let args = args()?;
                             ctx.str_concat(args)
                         }
                         DeclKind::SeqExtract => {
                             let a = arg(0)?;
                             let offset_bv =
                                 RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, *arg_raw(1)?))?;
-                            let offset = AstRef::from_z3(
-                                ctx,
-                                RcAst::try_from(Z3_simplify(z3_ctx, *offset_bv))?,
-                            )?;
+                            let offset =
+                                self.convert(RcAst::try_from(Z3_simplify(z3_ctx, *offset_bv))?)?;
                             let len_bv = RcAst::try_from(Z3_mk_int2bv(z3_ctx, 64, *arg_raw(2)?))?;
-                            let len = AstRef::from_z3(
-                                ctx,
-                                RcAst::try_from(Z3_simplify(z3_ctx, *len_bv))?,
-                            )?;
+                            let len =
+                                self.convert(RcAst::try_from(Z3_simplify(z3_ctx, *len_bv))?)?;
                             ctx.str_substr(a, offset, len)
                         }
                         DeclKind::SeqReplace => ctx.str_replace(arg(0)?, arg(1)?, arg(2)?),
@@ -945,10 +968,9 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                             let inner_app = require(Z3_to_app(z3_ctx, *arg_raw(0)?))?;
                             let inner_decl = require(Z3_get_app_decl(z3_ctx, inner_app))?;
                             if Z3_get_decl_kind(z3_ctx, inner_decl) == DeclKind::Bv2int {
-                                ctx.bv_to_str(AstRef::from_z3(
-                                    ctx,
-                                    RcAst::try_from(Z3_get_app_arg(z3_ctx, inner_app, 0))?,
-                                )?)
+                                ctx.bv_to_str(
+                                    self.converted(require(Z3_get_app_arg(z3_ctx, inner_app, 0))?)?,
+                                )
                             } else {
                                 Err(ClarirsError::ConversionError(
                                     "expected bv2int inside int_to_str".to_string(),
@@ -993,7 +1015,7 @@ impl<'c> AstExtZ3<'c> for AstRef<'c> {
                     "Failed converting from z3: unknown ast kind".to_string(),
                 )),
             }
-        })
+        }
     }
 }
 
@@ -1029,6 +1051,40 @@ mod cache_tests {
             );
             assert!(cache.get(&add.hash()).is_none());
         });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod from_z3_dag_tests {
+    use clarirs_core::prelude::*;
+
+    use super::AstExtZ3;
+
+    #[test]
+    fn shared_subterms_are_converted_once() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("from_z3_dag_x", 64)?;
+        let mut t = x.clone();
+        for i in 1..=14u64 {
+            let c = ctx.bvv(BitVec::from((i.wrapping_mul(0x9e37_79b9_7f4a_7c15), 64)))?;
+            t = ctx.urem(ctx.xor2(&t, &c)?, ctx.or2(&t, &c)?)?;
+        }
+        let simplified = t.simplify_z3()?;
+        let value = ctx.bvv(BitVec::from((0x0123_4567_89ab_cdefu64, 64)))?;
+        assert!(simplified.replace(&x, &value)?.simplify()? == t.replace(&x, &value)?.simplify()?);
+        Ok(())
+    }
+
+    #[test]
+    fn deep_term_does_not_overflow_the_stack() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("from_z3_deep_x", 64)?;
+        let mut t = x.clone();
+        for _ in 0..2000 {
+            t = ctx.sub(&t, &x)?;
+        }
+        assert!(AstRef::from_z3(&ctx, t.to_z3()?)? == t);
         Ok(())
     }
 }

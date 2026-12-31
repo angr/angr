@@ -17,7 +17,7 @@ use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::ops::AilUnaryOp;
-use crate::ailment::spropagator::{ResultAndReason, Stop, Walk, int_equals_float, walk_stmt};
+use crate::ailment::spropagator::{ResultAndReason, Stop, Walk, walk_stmt};
 
 /// A statement of the block under construction.
 enum Current<'py> {
@@ -69,19 +69,6 @@ fn has_reference_to_vvar(stmt: &AilStatement, varid: i64) -> bool {
     })
 }
 
-/// Python `a == b` for the values of two constants.
-fn const_values_equal(a: &ConstValue, b: &ConstValue) -> bool {
-    match (a, b) {
-        (ConstValue::Int(x), ConstValue::Int(y)) => x == y,
-        (ConstValue::BigInt(x), ConstValue::BigInt(y)) => x == y,
-        (ConstValue::Float(x), ConstValue::Float(y)) => x == y,
-        (ConstValue::Int(x), ConstValue::Float(y)) | (ConstValue::Float(y), ConstValue::Int(x)) => {
-            int_equals_float(*x, *y)
-        }
-        _ => false,
-    }
-}
-
 /// Port of `BlockSimplifier._phi_collapses_to_const`.
 fn phi_collapses_to_const(
     src_and_vvars: &[PhiEntry],
@@ -114,7 +101,7 @@ fn phi_collapses_to_const(
         let ExprInner::Const { value: c_value } = &c.inner else {
             return Ok(false);
         };
-        if !c.likes(constant) || !const_values_equal(c_value, value) {
+        if !c.likes(constant) || c_value != value {
             return Ok(false);
         }
     }
@@ -301,11 +288,7 @@ fn run<'py>(
                 _ => None,
             };
             let new_is_gp = match (&new.inner, gp) {
-                (ExprInner::Const { value }, Some(gp)) => match value {
-                    ConstValue::Int(v) => *v == gp,
-                    ConstValue::Float(f) => int_equals_float(gp, *f),
-                    ConstValue::BigInt(_) => false,
-                },
+                (ExprInner::Const { value }, Some(gp)) => *value == ConstValue::Int(gp),
                 _ => false,
             };
             if !replace_loads
@@ -487,22 +470,6 @@ mod tests {
         assert!(!has_reference_to_vvar(
             &ret(unary(AilUnaryOp::Not, vvar(3))),
             3
-        ));
-    }
-
-    #[test]
-    fn constant_values_compare_like_python() {
-        assert!(const_values_equal(
-            &ConstValue::Int(2),
-            &ConstValue::Float(2.0)
-        ));
-        assert!(!const_values_equal(
-            &ConstValue::Int(2),
-            &ConstValue::Float(2.5)
-        ));
-        assert!(!const_values_equal(
-            &ConstValue::Float(f64::NAN),
-            &ConstValue::Float(f64::NAN)
         ));
     }
 

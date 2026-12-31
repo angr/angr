@@ -49,6 +49,9 @@ State::State(uc_engine *_uc, simos_t curr_os, bool symb_addrs, bool symb_cond, b
 	uc_context_alloc(uc, &saved_regs);
 	arch = *((uc_arch*)uc); // unicorn hides all its internals...
 	unicorn_mode = *((uc_mode*)((uc_arch*)uc + 1));
+	address_mask = ((arch == UC_ARCH_ARM64) || (arch == UC_ARCH_S390X) || ((unicorn_mode & UC_MODE_64) != 0))
+		? ~0ULL
+		: 0xFFFFFFFFULL;
 	curr_block_details.reset();
 	symbolic_read_in_progress = false;
 	trace_last_block_addr = 0;
@@ -419,7 +422,7 @@ void State::rollback() {
  * or initialized with symbolic variable, otherwise return NULLs.
  */
 page_taint_t State::page_lookup(address_t address) const {
-	address &= ~0xFFFULL;
+	address = mask_address(address) & ~0xFFFULL;
 	auto it = active_pages.find(address);
 	if (it == active_pages.end()) {
 		page_taint_t missing = {NULL, NULL, NULL};
@@ -429,7 +432,7 @@ page_taint_t State::page_lookup(address_t address) const {
 }
 
 void State::page_activate(address_t address, uint8_t *taint, uint8_t *data) {
-	address &= ~0xFFFULL;
+	address = mask_address(address) & ~0xFFFULL;
 	auto it = active_pages.find(address);
 	if (it == active_pages.end()) {
 		page_taint_t page;
@@ -499,6 +502,7 @@ void State::set_stops(uint64_t count, address_t *stops) {
 // Finds tainted data in the provided range and returns the address.
 // Returns -1 if no tainted data is present.
 int64_t State::find_tainted(address_t address, int size) {
+	address = mask_address(address);
 	uint8_t *bitmap = page_lookup(address).symbolic;
 
 	int start = address & 0xFFF;
@@ -508,7 +512,7 @@ int64_t State::find_tainted(address_t address, int size) {
 		if (bitmap) {
 			for (auto i = start; i <= end; i++) {
 				if (bitmap_get(bitmap, i)) {
-					return (address & ~0xFFF) + i;
+					return (address & ~0xFFFULL) + i;
 				}
 			}
 		}
@@ -518,16 +522,17 @@ int64_t State::find_tainted(address_t address, int size) {
 		if (bitmap) {
 			for (auto i = start; i <= 0xFFF; i++) {
 				if (bitmap_get(bitmap, i)) {
-					return (address & ~0xFFF) + i;
+					return (address & ~0xFFFULL) + i;
 				}
 			}
 		}
 
-		bitmap = page_lookup(address + size - 1).symbolic;
+		address_t next_page_addr = mask_address(address + size - 1);
+		bitmap = page_lookup(next_page_addr).symbolic;
 		if (bitmap) {
 			for (auto i = 0; i <= end; i++) {
 				if (bitmap_get(bitmap, i)) {
-					return ((address + size - 1) & ~0xFFF) + i;
+					return (next_page_addr & ~0xFFFULL) + i;
 				}
 			}
 		}
@@ -536,6 +541,7 @@ int64_t State::find_tainted(address_t address, int size) {
 }
 
 void State::handle_write(address_t address, int size, bool is_interrupt = false, bool interrupt_value_symbolic = false) {
+	address = mask_address(address);
 	if (!is_interrupt && !stopped && (size > 0)) {
 		uint32_t real_cur_size = (cur_size == 0) ? MAX_BB_SIZE : (uint32_t)cur_size;
 		bool overlaps_curr_block = (address < cur_address + real_cur_size) && (cur_address < address + (uint64_t)size);
@@ -554,7 +560,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 		}
 		if (!block_taint_cache.empty()) {
 			address_t start_page = address & ~0xFFFULL;
-			address_t end_page = (address + (uint64_t)size - 1) & ~0xFFFULL;
+			address_t end_page = mask_address(address + (uint64_t)size - 1) & ~0xFFFULL;
 			if ((executed_pages.count(start_page) > 0) || (executed_pages.count(end_page) > 0)) {
 				for (auto it = block_taint_cache.begin(); it != block_taint_cache.end(); ) {
 					address_t cached_page = it->first & ~0xFFFULL;
@@ -578,7 +584,7 @@ void State::handle_write(address_t address, int size, bool is_interrupt = false,
 		if (stopped && !was_stopped) {
 			return;
 		}
-		handle_write(address + chopsize, size - chopsize, is_interrupt, interrupt_value_symbolic);
+		handle_write(mask_address(address + chopsize), size - chopsize, is_interrupt, interrupt_value_symbolic);
 		return;
 	}
 
@@ -1993,6 +1999,7 @@ void State::propagate_taint_of_mem_read_instr_and_continue(address_t read_addres
 	int64_t curr_stmt_idx;
 	bool is_mem_read_symbolic;
 
+	read_address = mask_address(read_address);
 	is_mem_read_symbolic = (find_tainted(read_address, read_size) != -1);
 	if (is_symbolic_tracking_disabled()) {
 		if (is_mem_read_symbolic) {
@@ -2008,12 +2015,12 @@ void State::propagate_taint_of_mem_read_instr_and_continue(address_t read_addres
 	// Save info about the memory read
 	for (auto i = 0; i < read_size; i++) {
 		memory_value_t memory_value;
-		memory_value.address = read_address + i;
+		memory_value.address = mask_address(read_address + i);
 		if (!is_mem_read_symbolic) {
 			memory_value.is_value_symbolic = false;
 		}
 		else {
-			memory_value.is_value_symbolic = (find_tainted(read_address + i, 1) != -1);
+			memory_value.is_value_symbolic = (find_tainted(memory_value.address, 1) != -1);
 		}
 		memory_read_values.emplace_back(memory_value);
 	}
@@ -2534,12 +2541,11 @@ void State::save_concrete_memory_deps(vex_stmt_details_t &vex_stmt_det) {
 }
 
 void State::save_mem_values(mem_read_result_t &mem_read_result) {
-	std::vector<uint8_t> mem_bytes;
-	mem_bytes.reserve(mem_read_result.read_size);
-	uc_mem_read(uc, mem_read_result.first_byte_addr, mem_bytes.data(), mem_read_result.read_size);
 	for (auto &mem_value: mem_read_result.memory_values) {
 		if (!mem_value.is_value_symbolic && !mem_value.is_value_set) {
-			mem_value.value = mem_bytes[mem_value.address - mem_read_result.first_byte_addr];
+			if (uc_mem_read(uc, mem_value.address, &mem_value.value, 1) == UC_ERR_OK) {
+				mem_value.is_value_set = true;
+			}
 		}
 	}
 	return;

@@ -162,7 +162,7 @@ class SimplifierAILEngine(
                 new_retexprs.append(new_retexpr)
 
             if new_retexprs != stmt.ret_exprs:
-                return stmt.copy_with(ret_exprs=new_retexprs)
+                return ailment.Stmt.Return(stmt.idx, new_retexprs, **stmt.tags)
         return stmt
 
     def _handle_stmt_DirtyStatement(self, stmt):
@@ -211,7 +211,16 @@ class SimplifierAILEngine(
         # resolve constant indices to concrete Registers.
         reg_offset = self._expr(expr.reg_offset)
         if reg_offset is not expr.reg_offset:
-            return expr.copy_with(reg_offset=reg_offset)
+            return ailment.Expr.IRegister(
+                expr.idx,
+                reg_offset,
+                expr.bits,
+                array_base=expr.array_base,
+                array_bias=expr.array_bias,
+                array_nElems=expr.array_nElems,
+                array_shift=expr.array_shift,
+                **expr.tags,
+            )
         return expr
 
     @ail_binop_handler

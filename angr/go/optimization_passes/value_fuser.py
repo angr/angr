@@ -428,7 +428,7 @@ class _FusingRewriter(AILBlockRewriter):
         new_args = self._fuser.fuse_args(expr, proto)
         if new_args is None:
             return expr
-        new_expr = expr.copy_with(args=new_args)
+        new_expr = Call(expr.idx, expr.target, new_args, bits=expr.bits, arg_vvars=expr.arg_vvars, **expr.tags)
         self.changed = True
         return new_expr
 
