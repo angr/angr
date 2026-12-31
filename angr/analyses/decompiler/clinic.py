@@ -5047,9 +5047,6 @@ class Clinic(Analysis, Serializable):
             ):
                 continue
             branch_target = cond_stmt.false_target.value_int, cond_stmt.false_target_idx
-            if not any((succ.addr, succ.idx) == branch_target for succ in ail_graph.succ[block]):
-                # the branch leaves the function
-                continue
             if self._only_restores_registers(block.statements[cond_stmt_idx + 1 :]):
                 # We remove a delay slot that does nothing instead of splitting the block, because
                 # ExclusiveAccessLoopSimplifier only finds loops of one block. For example, the loop at 0x4198f8 in
@@ -5135,6 +5132,8 @@ class Clinic(Analysis, Serializable):
             for pred, _, data in in_edges:
                 if pred is not block:
                     ail_graph.add_edge(pred, head, **data)
+            # When the branch leaves the function, the tail does not have a successor
+            ail_graph.add_edge(head, tail)
             for _, succ, data in out_edges:
                 if succ is block:
                     succ = head

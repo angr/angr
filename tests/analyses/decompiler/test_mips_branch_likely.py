@@ -8,10 +8,12 @@ import os
 import re
 import unittest
 
+import angr
 from angr.ailment.expression import Const
 from angr.ailment.statement import ConditionalJump, Jump, Label
 from angr.analyses import Decompiler
 from angr.analyses.decompiler.clinic import Clinic, ClinicStage
+from angr.analyses.decompiler.decompilation_options import get_structurer_option
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -50,6 +52,38 @@ class TestMIPSBranchLikely(unittest.TestCase):
         decrement = r"(v\d+) = (?:\(int\)\((?:\(unsigned int\))?\1 - 1\)|(?:\(unsigned int\))?\1 - 1);"
         assert re.search(decrement + r"\s+goto LABEL_412f44;", t) is not None
         assert re.search(r"else\s+goto LABEL_\w+;\n\s*v\d+ = ", t) is None
+
+    def test_delay_slot_runs_before_the_branch_leaves_the_function(self):
+        # "bnel $v0, $zero, 0x402a68" at 0x402df0 stores $v0 in its delay slot. CFGFast assigns 0x402a68 to another
+        # function.
+        proj = angr.Project(os.path.join(test_location, "mips64", "ld.so.1"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        func = cfg.kb.functions[0x402D58]
+        assert 0x402A68 in {target for _, target, _ in func.jumpout_targets()}
+        for structurer in ("SAILR", "Phoenix"):
+            with self.subTest(structurer=structurer):
+                dec = proj.analyses[Decompiler].prep(fail_fast=True)(
+                    func, cfg=cfg.model, options=[(get_structurer_option(), structurer)]
+                )
+                assert dec.codegen is not None and dec.codegen.text is not None
+                print_decompilation_result(dec)
+                store = r"if \((v\d+)\)\s*\{\s*v\d+->field_4 = \1;\s*goto LABEL_0x402a68;\s*\}"
+                assert re.search(store, dec.codegen.text) is not None
+
+    def test_branch_likely_to_another_function_is_a_tail_call(self):
+        # The function at 0x4d9008 jumps to the function at 0x4d8fa4 with "bltzl $v0, 0x4d8fa4" at 0x4d9028. It used to
+        # decompile to no output.
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x4D8E38, 0x4D9040)],
+            function_starts=[0x4D8E38, 0x4D8FA4, 0x4D9008],
+            start_at_entry=False,
+        )
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.kb.functions[0x4D9008], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        assert re.search(r"if \(__statfs\([^;{}]*\) < 0\)\s*return sub_4d8fa4\(", dec.codegen.text) is not None
 
     def test_delay_slot_is_split_into_its_own_block(self):
         bin_path = os.path.join(test_location, "mips64", "ld.so.1")
