@@ -18,6 +18,7 @@ from angr.ailment.expression import (
     Load,
     Phi,
     Reinterpret,
+    Symbol,
     UnaryOp,
     VEXCCallExpression,
     VirtualVariable,
@@ -538,7 +539,7 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
         return None
 
     def _handle_expr_Call(self, expr: Call):
-        new_target = self._expr(expr.target) if expr.target is not None and not isinstance(expr.target, str) else None
+        new_target = self._expr(expr.target) if not isinstance(expr.target, Symbol) else None
 
         if new_target is not None:
             return Call(

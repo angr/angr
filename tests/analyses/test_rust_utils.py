@@ -7,6 +7,7 @@ from angr.ailment.expression import (
     BinaryOpKind,
     Call,
     Const,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -111,7 +112,7 @@ def test_unwrap_stack_vvar_reference_with_offset_rejects_combo_register():
 
 
 def test_find_call_finds_call_inside_block_statement_assignment():
-    target_call = Call(0, "callee_a", args=[])
+    target_call = Call(0, Symbol(None, "callee_a"), args=[])
     block = Block(
         0x4000,
         0,
@@ -130,14 +131,14 @@ def test_find_call_returns_none_when_no_call():
 
 
 def test_get_terminal_call_returns_call_at_block_end():
-    final_call = Call(1, "terminal_callee", args=[])
+    final_call = Call(1, Symbol(None, "terminal_callee"), args=[])
     # get_terminal_call defensively handles raw Call expressions sitting at the end of a block.
     block = Block(0x4020, 0, statements=[final_call])  # pyright: ignore[reportArgumentType]
     assert get_terminal_call(block) is final_call
 
 
 def test_get_terminal_call_descends_into_assignment_with_call_rhs():
-    inner_call = Call(2, "inner_callee", args=[])
+    inner_call = Call(2, Symbol(None, "inner_callee"), args=[])
     block = Block(
         0x4030,
         0,
@@ -152,13 +153,13 @@ def test_get_terminal_call_returns_none_for_empty_block():
 
 
 def test_replace_argument_pairs_no_args_short_circuits():
-    call = Call(0, "callee", args=[])
+    call = Call(0, Symbol(None, "callee"), args=[])
     assert replace_argument_pairs(call, lambda a, b: (False, ())) is call
 
 
 def test_replace_argument_pairs_collapses_consecutive_int_pairs():
     args = [_const(1), _const(2), _const(3), _const(4), _const(5)]
-    call = Call(0, "callee", args=args)
+    call = Call(0, Symbol(None, "callee"), args=args)
 
     def merge_pair(a, b):
         if isinstance(a, Const) and isinstance(b, Const):
@@ -180,7 +181,7 @@ def test_replace_argument_pairs_collapses_consecutive_int_pairs():
 
 def test_replace_argument_pairs_returns_original_when_no_replacement_happens():
     args = [_const(1), _const(2), _const(3)]
-    call = Call(0, "callee", args=args)
+    call = Call(0, Symbol(None, "callee"), args=args)
 
     def never_replace(a, b):
         del a, b

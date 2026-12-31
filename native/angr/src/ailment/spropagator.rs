@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
-use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner, Expression, OIdent};
+use crate::ailment::ail_expr::{AilExpression, ExprInner, Expression, OIdent};
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -148,6 +148,7 @@ fn walk_expr(e: &AilExpression, f: &mut impl FnMut(Option<&AilExpression>) -> Wa
         | ExprInner::Register { .. }
         | ExprInner::VirtualVariable { .. }
         | ExprInner::StringLiteral { .. }
+        | ExprInner::Symbol { .. }
         | ExprInner::BasePointerOffset { .. }
         | ExprInner::StackBaseOffset { .. }
         | ExprInner::Macro { .. }
@@ -165,9 +166,7 @@ fn walk_expr(e: &AilExpression, f: &mut impl FnMut(Option<&AilExpression>) -> Wa
         }
         ExprInner::Load { addr, .. } => walk_expr(addr, f),
         ExprInner::Call { target, args, .. } => {
-            if let CFGTarget::Expr(t) = target
-                && walk_expr(t, f)
-            {
+            if !matches!(target.inner, ExprInner::Symbol { .. }) && walk_expr(target, f) {
                 return true;
             }
             args.iter().flatten().any(|a| walk_expr(a, f))
@@ -200,10 +199,10 @@ fn walk_expr(e: &AilExpression, f: &mut impl FnMut(Option<&AilExpression>) -> Wa
     }
 }
 
-fn walk_target(t: &CFGTarget, f: &mut impl FnMut(Option<&AilExpression>) -> Walk) -> bool {
-    match t {
-        CFGTarget::Expr(e) => walk_expr(e, f),
-        CFGTarget::Symbol(_) => f(None) == Walk::Stop,
+fn walk_target(t: &AilExpression, f: &mut impl FnMut(Option<&AilExpression>) -> Walk) -> bool {
+    match t.inner {
+        ExprInner::Symbol { .. } => f(None) == Walk::Stop,
+        _ => walk_expr(t, f),
     }
 }
 
@@ -383,12 +382,9 @@ fn is_cmpf_status_word(mut e: &AilExpression) -> bool {
 }
 
 /// The value of a constant jump target as an integer.
-fn const_target(t: &Option<CFGTarget>) -> Option<&ConstValue> {
-    match t {
-        Some(CFGTarget::Expr(e)) => match &e.inner {
-            ExprInner::Const { value } => Some(value),
-            _ => None,
-        },
+fn const_target(t: &Option<Arc<AilExpression>>) -> Option<&ConstValue> {
+    match &t.as_ref()?.inner {
+        ExprInner::Const { value } => Some(value),
         _ => None,
     }
 }
@@ -2002,7 +1998,13 @@ mod tests {
             0,
             Tags::default(),
             StmtInner::Jump {
-                target: CFGTarget::Symbol("exit".to_string()),
+                target: Arc::new(expr(
+                    0,
+                    0,
+                    ExprInner::Symbol {
+                        name: "exit".to_string(),
+                    },
+                )),
                 target_idx: 0,
             },
         );

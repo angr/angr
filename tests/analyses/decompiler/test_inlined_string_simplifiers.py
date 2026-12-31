@@ -16,6 +16,7 @@ from angr.ailment.expression import (
     Insert,
     Load,
     StackBaseOffset,
+    Symbol,
     UnaryOp,
     VirtualVariable,
     VirtualVariableCategory,
@@ -71,7 +72,7 @@ def _inlined_wcsncpy(simplifier, idx: int, offset: int, data: bytes, count=None)
         count = Const(idx + 1, len(data) // 2, 64)
     call = Call(
         idx + 2,
-        "wcsncpy",
+        Symbol(None, "wcsncpy"),
         args=[StackBaseOffset(idx + 3, 64, offset), string_const, count],
     )
     return SideEffectStatement(idx + 4, call)
@@ -145,7 +146,9 @@ class _StackWriteBlockBuilder:
 
     def call(self, name: str, *args):
         self.statements.append(
-            SideEffectStatement(self.manager.next_atom(), Call(self.manager.next_atom(), name, args=list(args)))
+            SideEffectStatement(
+                self.manager.next_atom(), Call(self.manager.next_atom(), Symbol(None, name), args=list(args))
+            )
         )
 
     def run(self, simplifier_cls=InlinedWcscpySimplifierLate):
@@ -188,7 +191,8 @@ def _strcpy_copies(builder, simplifier, statements):
     for stmt in statements:
         if (
             isinstance(stmt, SideEffectStatement)
-            and stmt.expr.target in {"strcpy", "strncpy"}
+            and isinstance(stmt.expr.target, Symbol)
+            and stmt.expr.target.name in {"strcpy", "strncpy"}
             and stmt.expr.args is not None
             and variable_map_of(simplifier.manager).custom_string(stmt.expr.args[1])
         ):
@@ -297,7 +301,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         string_id = simplifier.kb.custom_strings.allocate(b"abcd")
         string_const = Const(1, string_id, 64)
         variable_map_of(simplifier.manager).set_custom_string(string_const)
-        call = Call(2, "strncpy", args=[dst, string_const, Const(3, 4, 64)])
+        call = Call(2, Symbol(None, "strncpy"), args=[dst, string_const, Const(3, 4, 64)])
         inlined_strcpy = SideEffectStatement(4, call)
         float_store = Store(5, StackBaseOffset(5, 64, -4), _float_const(6), 4, "Iend_LE")
 
@@ -427,7 +431,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         simplifier, statements = builder.run()
 
         assert builder.wide_copies(simplifier, statements) == [(-108, data[:4], 4), (-104, data[4:], 4)]
-        assert isinstance(statements[1], SideEffectStatement) and statements[1].expr.target == "consume"
+        assert isinstance(statements[1], SideEffectStatement) and statements[1].expr.target.name == "consume"
 
     def test_wcscpy_keeps_writes_whose_values_are_used(self):
         builder = _StackWriteBlockBuilder()
@@ -499,7 +503,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         simplifier = _simplifier(InlinedWcscpySimplifier)
         call = simplifier._make_wide_copy_call(StackBaseOffset(0, 64, 0), b"A\x00\x00\x00\x00\x00", {})
 
-        assert call.target == "wcsncpy"
+        assert call.target.name == "wcsncpy"
         assert call.args[2].value_int == 3
 
     def test_wcscpy_consolidation_merges_into_trailing_wcscpy(self):
@@ -604,7 +608,7 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         _, statements = builder.run(InlinedStrcpySimplifierLate)
 
         (stmt,) = statements
-        assert isinstance(stmt, SideEffectStatement) and stmt.expr.target == "strncpy"
+        assert isinstance(stmt, SideEffectStatement) and stmt.expr.target.name == "strncpy"
         dst = stmt.expr.args[0]
         # a raw stack offset created after SSA is never turned into a stack variable
         assert isinstance(dst, UnaryOp) and dst.op == UnaryOpKind.Reference and dst.tags.get("extra_def", False)
@@ -744,10 +748,10 @@ class TestInlinedStringSimplifiers(unittest.TestCase):
         simplifier = _simplifier(InlinedStrcpySimplifier)
         first = SideEffectStatement(0, simplifier._make_copy_call(StackBaseOffset(1, 64, -108), b"hello, ", {}))
         second = SideEffectStatement(2, simplifier._make_copy_call(StackBaseOffset(3, 64, -101), b"world\x00", {}))
-        assert second.expr.target == "strcpy"
+        assert second.expr.target.name == "strcpy"
 
         (merged,) = simplifier._consolidate_strcpy_calls([first, second])
-        assert merged.expr.target == "strcpy"
+        assert merged.expr.target.name == "strcpy"
         assert simplifier._copied_bytes(merged) == b"hello, world\x00"
         # nothing is appended after a terminator
         third = SideEffectStatement(4, simplifier._make_copy_call(StackBaseOffset(5, 64, -95), b"abcd", {}))
@@ -768,7 +772,7 @@ class TestGlobalDestinations(unittest.TestCase):
         stmts = _global_stores(0, 0x56BB0, b"dispatchdrv.integrate.updrv.com\x00")
         simplifier, out = self._run(InlinedStrcpySimplifier, stmts)
         (call,) = self._global_calls(out)
-        assert call.expr.target == "strcpy"
+        assert call.expr.target.name == "strcpy"
         assert call.expr.args[0].value_int == 0x56BB0
         assert simplifier._copied_bytes(call) == b"dispatchdrv.integrate.updrv.com\x00"
 
@@ -802,7 +806,7 @@ class TestGlobalDestinations(unittest.TestCase):
         stmts = _global_stores(0, 0x68D98, "Explorer.exe".encode("utf-16le") + b"\x00" * 4)
         simplifier, out = self._run(InlinedWcscpySimplifier, stmts)
         (call,) = self._global_calls(out)
-        assert call.expr.target == "wcsncpy"
+        assert call.expr.target.name == "wcsncpy"
         assert call.expr.args[0].value_int == 0x68D98
         assert call.expr.args[2].value_int == 14
         assert simplifier.kb.custom_strings[call.expr.args[1].value_int] == "Explorer.exe".encode("utf-16le")

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import networkx
 
 from angr.ailment import Block
-from angr.ailment.expression import Call, Const, Expression, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Call, Const, Expression, Symbol, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Label, SideEffectStatement, Statement
 from angr.calling_conventions import (
     SimRegArg,
@@ -55,7 +55,7 @@ def get_call_clobbered_regs(
     language: str | None,
     default_cc_cls: type[SimCC] | None = None,
 ) -> set[int]:
-    if isinstance(call.target, str):
+    if isinstance(call.target, Symbol):
         # pseudo calls do not clobber any registers
         return set()
     cc = variable_map.calling_convention(call) if variable_map is not None else None

@@ -17,7 +17,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use crate::ailment::ail_expr::{AilExpression, CFGTarget, DirtyExpr, ExprInner};
+use crate::ailment::ail_expr::{AilExpression, DirtyExpr, ExprInner};
 use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -1812,7 +1812,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     self.tags(),
                     StmtInner::ConditionalJump {
                         condition: Arc::new(g),
-                        true_target: Some(CFGTarget::Expr(Arc::new(d))),
+                        true_target: Some(Arc::new(d)),
                         false_target: None, // filled in right afterwards
                         true_target_idx: 0,
                         false_target_idx: 0,
@@ -2143,7 +2143,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 match &mut statements[pos].inner {
                     StmtInner::ConditionalJump {
                         false_target: ft, ..
-                    } => *ft = Some(CFGTarget::Expr(Arc::new(false_target))),
+                    } => *ft = Some(Arc::new(false_target)),
                     _ => unreachable!("cond_jump_positions points at a non-ConditionalJump"),
                 }
             } else {
@@ -2156,7 +2156,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     jidx,
                     self.tags(),
                     StmtInner::Jump {
-                        target: CFGTarget::Expr(Arc::new(target)),
+                        target: Arc::new(target),
                         target_idx: 0,
                     },
                 ));
@@ -2193,7 +2193,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     0,
                     self.tags(),
                     ExprInner::Call {
-                        target: CFGTarget::Expr(Arc::new(target)),
+                        target: Arc::new(target),
                         args: Some(Vec::new()),
                         arg_vvars: None,
                     },
@@ -2310,7 +2310,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 ret_bits,
                 self.tags(),
                 ExprInner::Call {
-                    target: CFGTarget::Expr(Arc::new(target)),
+                    target: Arc::new(target),
                     args: None,
                     arg_vvars: None,
                 },

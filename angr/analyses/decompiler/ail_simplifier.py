@@ -27,6 +27,7 @@ from angr.ailment.expression import (
     Load,
     Reinterpret,
     StackBaseOffset,
+    Symbol,
     Tmp,
     UnaryOp,
     VEXCCallExpression,
@@ -163,7 +164,7 @@ def _is_int_convert(expr: Convert) -> bool:
 def _is_flags_read_expr(expr: Expression) -> bool:
     """A value computed only from constants and argless __readeflags() calls (see the ccall rewriters)."""
     if isinstance(expr, Call):
-        return expr.target == "__readeflags" and not expr.args
+        return isinstance(expr.target, Symbol) and expr.target.name == "__readeflags" and not expr.args
     if isinstance(expr, Convert):
         return _is_flags_read_expr(expr.operand)
     if isinstance(expr, UnaryOp):

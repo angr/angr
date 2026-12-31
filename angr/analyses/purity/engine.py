@@ -335,19 +335,17 @@ class PurityEngineAIL(SimEngineLightAIL[StateType, DataType_co, StmtDataType, Re
         args = [self._expr(arg) for arg in expr.args or []]
         seen = None
 
-        if isinstance(expr.target, ailment.Expression):
+        if isinstance(expr.target, ailment.expression.Symbol):
+            # pure functions
+            func = expr.target.name
+            seen = None
+        else:
             target = self._expr_single(expr.target)
             func = None
             if target.constant_value:
                 func = self.clinic.project.kb.functions[target.constant_value]
                 if not func.is_plt and not func.is_simprocedure:
                     seen = ResultType() if func.name == "_security_check_cookie" else self.recurse(func)
-        elif isinstance(expr.target, str):
-            # pure functions
-            func = expr.target
-            seen = None
-        else:
-            raise TypeError(f"Unexpected call target type {type(expr.target)}")
 
         if seen is not None:
 

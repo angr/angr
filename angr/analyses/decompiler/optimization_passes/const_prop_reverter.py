@@ -6,7 +6,7 @@ import logging
 from angr import claripy
 from angr.ailment import Block, Const
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import Call, Convert, Expression, Load, Register
+from angr.ailment.expression import Call, Convert, Load, Register
 from angr.ailment.statement import Assignment, Return, SideEffectStatement, Store
 from angr.analyses.decompiler.structuring import DreamStructurer, SAILRStructurer
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -323,10 +323,7 @@ class ConstPropOptReverter(OptimizationPass):
             return
 
         # verify both calls are calls to the same function
-        if isinstance(obj0.target, Expression) and isinstance(obj1.target, Expression):
-            if not obj0.target.likes(obj1.target):
-                return
-        elif obj0.target != obj1.target:
+        if not obj0.target.likes(obj1.target):
             return
 
         call0, call1 = obj0, obj1

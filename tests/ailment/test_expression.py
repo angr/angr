@@ -493,7 +493,7 @@ class TestBinaryOpFloatingPoint(unittest.TestCase):
         assert neg.operands[0].op == BinaryOpKind.LogicalAnd and neg.operands[1] == a
 
         # a leaf that would need a raw Not keeps the whole negation outside
-        call = ailment.expression.Call(8, "f", bits=32)
+        call = ailment.expression.Call(8, ailment.expression.Symbol(None, "f"), bits=32)
         disj = ailment.expression.BinaryOp(9, ailment.expression.BinaryOpKind.LogicalOr, [le, call], False, bits=1)
         neg = ailment.expression.negate(disj, mgr)
         assert isinstance(neg, ailment.expression.UnaryOp) and neg.op == UnaryOpKind.Not and neg.operand == disj

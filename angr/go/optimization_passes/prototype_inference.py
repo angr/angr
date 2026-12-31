@@ -19,6 +19,7 @@ from angr.ailment.expression import (
     Phi,
     StringLiteral,
     Struct,
+    Symbol,
     UnaryOp,
     VirtualVariable,
 )
@@ -356,7 +357,7 @@ class GoPrototypeInference(OptimizationPass):
         proto = variable_map_of(self.manager).prototype(box)
         if isinstance(proto, GoSimTypeFunction) and isinstance(proto.returnty, GoSimType):
             return go_type_repr(proto.returnty)
-        return box.target if isinstance(box.target, str) else "any"
+        return box.target.name if isinstance(box.target, Symbol) else "any"
 
     def _combo_piece_of(self, load: Load) -> list | None:
         """The register vvars a ``Load(&combo + off, size)`` covers."""
@@ -786,7 +787,7 @@ class GoPrototypeInference(OptimizationPass):
                 callee = self.kb.functions.get_by_addr(target, meta_only=True)
                 if sigs.results_guessed(callee):
                     key = callee.name
-            elif not isinstance(call.target, str):
+            elif not isinstance(call.target, Symbol):
                 site = stmt.tags.get("ins_addr")
                 if isinstance(site, int) and sigs.callsite_record(site) is not None:
                     key = site
@@ -1145,7 +1146,7 @@ class _CallCollector(AILBlockViewer):
 
 def _calls_a_function(expr: Expression) -> bool:
     """A call of a function, not one of the builtins or values (a closure, a boxed value) the Go passes spell as calls."""
-    return isinstance(expr, Call) and not isinstance(expr.target, str) and "go_render" not in expr.tags
+    return isinstance(expr, Call) and not isinstance(expr.target, Symbol) and "go_render" not in expr.tags
 
 
 def _function_calls(expr: Expression) -> list[Call]:

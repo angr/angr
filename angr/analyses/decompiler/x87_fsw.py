@@ -38,6 +38,7 @@ from angr.ailment.expression import (
     Register,
     Reinterpret,
     StackBaseOffset,
+    Symbol,
     Tmp,
     UnaryOp,
     UnaryOpKind,
@@ -324,7 +325,13 @@ class _KnownBitsEvaluator:
         if isinstance(expr, DirtyExpression) and expr.callee in _FPREM_SOURCES and len(expr.operands) == 2:
             return self._source_value(expr.callee, (expr.operands[0], expr.operands[1]), mask)
 
-        if isinstance(expr, Call) and expr.target == SOURCE_FXAM and expr.args is not None and len(expr.args) == 1:
+        if (
+            isinstance(expr, Call)
+            and isinstance(expr.target, Symbol)
+            and expr.target.name == SOURCE_FXAM
+            and expr.args is not None
+            and len(expr.args) == 1
+        ):
             return self._source_value(SOURCE_FXAM, (expr.args[0],), mask)
 
         if isinstance(expr, VEXCCallExpression) and len(expr.operands) == 2:

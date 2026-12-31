@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr import sim_type
-from angr.ailment.expression import Call, Const, Convert, DirtyExpression, Expression, Load, Reinterpret
+from angr.ailment.expression import Call, Const, Convert, DirtyExpression, Expression, Load, Reinterpret, Symbol
 from angr.ailment.statement import DirtyStatement, SideEffectStatement, Statement, Store
 from angr.analyses.decompiler.variable_map import variable_map_of
 
@@ -146,7 +146,7 @@ class X86DirtyRewriter(DirtyRewriterBase):
         tags["is_prototype_guessed"] = False
         call = Call(
             self.manager.next_atom(),
-            target,
+            Symbol(None, target),
             args=args,
             bits=bits or None,
             **tags,

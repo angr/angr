@@ -22,6 +22,7 @@ from angr.ailment.expression import (
     Reinterpret,
     StringLiteral,
     Struct,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -294,7 +295,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
         val = VirtualVariable(self.manager.next_atom(), self._new_varid(), size * 8, VVC.REGISTER, oident=oident)
         assertion = Call(
             self.manager.next_atom(),
-            "typeassert",
+            Symbol(None, "typeassert"),
             [holder],
             bits=size * 8,
             go_render="assert",
@@ -438,7 +439,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
                 self._dead.add(varid)
         literal = Call(
             self.manager.next_atom(),
-            "[]any",
+            Symbol(None, "[]any"),
             elems,
             bits=expr.bits,
             go_render="slice_literal",
@@ -530,7 +531,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
                 self._dead.add(varid)
         literal = Call(
             self.manager.next_atom(),
-            expr.name,
+            Symbol(None, expr.name),
             elems,
             bits=expr.bits,
             go_render="slice_literal",
@@ -581,7 +582,9 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             ctor = _CONTEXT_CTORS.get(concrete)
             if ctor is not None:
                 # the empty contexts are zero-sized: only the type word matters
-                call = Call(self.manager.next_atom(), ctor, [], bits=2 * self.project.arch.bits, **self._stmt_tags)
+                call = Call(
+                    self.manager.next_atom(), Symbol(None, ctor), [], bits=2 * self.project.arch.bits, **self._stmt_tags
+                )
                 self._set_result_type(call, "context.Context")
                 if iface_name == "context.Context":
                     return call
@@ -600,7 +603,7 @@ class GoBoxingRewriter(OptimizationPass, CFGTransformationMixin):
             return None
         box = Call(
             self.manager.next_atom(),
-            iface_name,
+            Symbol(None, iface_name),
             [value],
             bits=2 * self._ws * self.project.arch.byte_width,
             go_render="box",

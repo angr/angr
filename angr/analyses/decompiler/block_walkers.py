@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment import AILBlockViewer
+from angr.ailment.expression import Symbol
 
 # value-only intrinsics the decompiler synthesizes; they are not calls for liveness or ordering purposes
 PURE_INTRINSIC_CALLS = frozenset({"__fxam"})
@@ -22,7 +23,7 @@ class HasCallExprWalker(AILBlockViewer):
         raise HasCallNotification
 
     def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
-        if isinstance(expr.target, str) and expr.target in PURE_INTRINSIC_CALLS:
+        if isinstance(expr.target, Symbol) and expr.target.name in PURE_INTRINSIC_CALLS:
             return super()._handle_Call(expr_idx, expr, stmt_idx, stmt, block)
         raise HasCallNotification
 

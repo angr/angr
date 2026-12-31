@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from angr.ailment import BinaryOpKind, Block
-from angr.ailment.expression import BinaryOp, Call, Const, Convert, Expression, Load, Phi, VirtualVariable
+from angr.ailment.expression import BinaryOp, Call, Const, Convert, Expression, Load, Phi, Symbol, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Statement, Store
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.procedures import SIM_LIBRARIES
@@ -79,7 +79,7 @@ class MemsetLoopSimplifier(OptimizationPass):
                 count = Const(self.manager.next_atom(), count.value_int, bits, **tags)
             else:
                 count = Convert(self.manager.next_atom(), count.bits, bits, False, count, **tags)
-        call = Call(self.manager.next_atom(), "memset", args=[loop.base, value, count], **tags)
+        call = Call(self.manager.next_atom(), Symbol(None, "memset"), args=[loop.base, value, count], **tags)
         variable_map_of(self.manager).set_prototype(
             call, SIM_LIBRARIES["libc.so"][0].get_prototype("memset", arch=self.project.arch)
         )

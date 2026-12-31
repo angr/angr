@@ -28,6 +28,7 @@ from angr.ailment.expression import (
     Expression,
     Load,
     Register,
+    Symbol,
     Tmp,
     UnaryOp,
     UnaryOpKind,
@@ -361,7 +362,7 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
             operand = self._to_bits(operand, bits)
             call = Call(
                 self.manager.next_atom(),
-                name,
+                Symbol(None, name),
                 [cas.addr, operand],
                 bits=bits,
                 go_result_type=_result_type(name, bits),
@@ -386,7 +387,7 @@ class GoAtomicRewriter(OptimizationPass, CFGTransformationMixin):
         else:
             call = Call(
                 self.manager.next_atom(),
-                CAS_OLD,
+                Symbol(None, CAS_OLD),
                 [cas.addr, self._to_bits(cas.expd_lo, bits), self._to_bits(cas.data_lo, bits)],
                 bits=bits,
                 go_result_type=_result_type(CAS_OLD, bits),
@@ -712,7 +713,7 @@ class GoAtomicCasFolder(OptimizationPass):
         tags = {k: v for k, v in call.tags.items() if k not in ("go_atomic", "go_result_type")}
         return Call(
             call.idx,
-            f"atomic.CompareAndSwapInt{bits}",
+            Symbol(None, f"atomic.CompareAndSwapInt{bits}"),
             list(call.args),
             bits=1,
             go_atomic="cas_bool",
