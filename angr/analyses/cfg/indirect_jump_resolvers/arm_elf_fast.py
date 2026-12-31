@@ -91,6 +91,8 @@ class ArmElfFastResolver(IndirectJumpResolver):
                 and isinstance(next_stmt.data, pyvex.IRExpr.Binop)
                 and "Add" in next_stmt.data.op
             ):
+                if not next_stmt.constants:
+                    return False, []
                 load_addr += next_stmt.constants[0].value
                 count += 1
 
