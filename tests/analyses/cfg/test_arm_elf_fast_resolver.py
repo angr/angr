@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import unittest
 
-import angr
 import pyvex
 
+import angr
 from angr.analyses.cfg.indirect_jump_resolvers.arm_elf_fast import (
     ArmElfFastResolver,
 )
@@ -39,9 +41,7 @@ class TestArmElfFastResolver(unittest.TestCase):
             )
         )
 
-        result = resolver._resolve_put(
-            stmt, block, None, None, None
-        )
+        result = resolver._resolve_put(stmt, block, None, None, None)
 
         self.assertEqual(result, (False, []))
 
