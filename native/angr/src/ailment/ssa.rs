@@ -20,9 +20,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
-use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, ExprInner, Expression, OIdent, RoundingModeOrExpr,
-};
+use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner, Expression, OIdent};
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -875,8 +873,8 @@ impl VexHelperFinder {
         }
     }
 
-    fn rounding_mode(&mut self, rm: &Option<RoundingModeOrExpr>) {
-        if let Some(RoundingModeOrExpr::Expr(e)) = rm {
+    fn rounding_mode(&mut self, rm: &Option<Arc<AilExpression>>) {
+        if let Some(e) = rm {
             self.expr(e);
         }
     }
