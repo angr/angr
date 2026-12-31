@@ -37,6 +37,28 @@ class TestCFGFastLowPriorityCFB(unittest.TestCase):
         assert cfg._block_scan_stats["rust"] > 0
         assert 0 < cfg.model.graph.number_of_nodes() < full
 
+    def test_traversal_progress_is_throttled(self):
+        proj = self._project("x86_64/fauxware")
+        percentages = []
+
+        def progress(percentage, text=None, cfg=None):
+            percentages.append(percentage)
+
+        make_functions = cfg_fast.CFGFast._make_functions_in_rust
+        with (
+            mock.patch.object(cfg_fast.CFGFast, "_TRAVERSAL_PROGRESS_STARTS", 8),
+            mock.patch.object(
+                cfg_fast.CFGFast, "_make_functions_in_rust", autospec=True, side_effect=make_functions
+            ) as spy,
+        ):
+            cfg = proj.analyses.CFGFast(normalize=True, low_priority=True, progress_callback=progress)
+        spy.assert_called_once()
+        traversal = [p for p in percentages if 50.0 <= p < 99.9]
+        assert traversal == sorted(traversal)
+        assert traversal[0] == 50.0
+        # A timed report of another pass repeats the last percentage
+        assert 2 < len(set(traversal)) <= len(cfg.kb.functions) // 8 + 2
+
 
 if __name__ == "__main__":
     unittest.main()

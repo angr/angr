@@ -2400,6 +2400,8 @@ class CFGBase(Analysis):
     _RTDB_RELEASE_CHUNKS = 4
     # after how many functions read from the RuntimeDb a pass over the functions releases its mapped pages
     _RTDB_RELEASE_READS = 1024
+    # after how many starts a traversal of _make_functions_in_rust() reports its progress and may release the GIL
+    _TRAVERSAL_PROGRESS_STARTS = 800
 
     def _functions_builder(self, tmp_functions: FunctionManager) -> FunctionsBuilder | None:  # pylint:disable=unused-argument
         """
@@ -2417,15 +2419,17 @@ class CFGBase(Analysis):
         """
         progress_on = self._show_progressbar or self._progress_callback is not None
         low_priority = self._low_priority
+        progress_starts = self._TRAVERSAL_PROGRESS_STARTS
 
         def _progress(lo: float, hi: float, count: int):
             if not progress_on and not low_priority:
                 return None
 
             def _on_start(i: int) -> None:
-                # what the Python traversal loop does before each start
+                if i % progress_starts:
+                    return
                 if low_priority:
-                    self._release_gil(i, 800, 0.000001)
+                    self._release_gil(i, progress_starts, 0.000001)
                 if progress_on:
                     self._update_progress(lo + (hi - lo) * (i * 1.0 / count))
 
