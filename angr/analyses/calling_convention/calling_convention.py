@@ -43,7 +43,7 @@ from angr.knowledge_plugins.key_definitions.tag import ReturnValueTag
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
 from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal, VariableType
 from angr.procedures import SIM_LIBRARIES, SIM_PROCEDURES
-from angr.procedures.definitions import SimSyscallLibrary
+from angr.procedures.definitions import libraries_with_prototype_name
 from angr.sim_type import (
     PointerDisposition,
     SimType,
@@ -1744,16 +1744,7 @@ class CallingConventionAnalysis(Analysis):
         name = self._function.name
         binary_name = self._function.binary_name
         own = SIM_LIBRARIES.get(binary_name) if binary_name is not None else None
-        if own is not None:
-            libs = list(own)
-        else:
-            libs = []
-            seen: set[int] = set()
-            for lib_name in sorted(SIM_LIBRARIES):
-                for lib in SIM_LIBRARIES[lib_name]:
-                    if id(lib) not in seen and not isinstance(lib, SimSyscallLibrary):
-                        seen.add(id(lib))
-                        libs.append(lib)
+        libs = list(own) if own is not None else libraries_with_prototype_name(name)
         for lib in libs:
             if lib.has_prototype(name):
                 proto = lib.get_prototype(name, arch=self.project.arch)
