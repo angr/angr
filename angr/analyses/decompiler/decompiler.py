@@ -91,7 +91,7 @@ class DataConstantViewer(ailment.AILBlockViewer):
                 self._handle_expr(i, target, stmt_idx, stmt, block)
 
     def _handle_Call(self, expr_idx, expr, stmt_idx, stmt, block):
-        if not isinstance(expr.target, (str, ailment.Expr.Const)):
+        if not isinstance(expr.target, (ailment.Expr.Symbol, ailment.Expr.Const)):
             self._handle_expr(-1, expr.target, stmt_idx, stmt, block)
         for i, arg in enumerate(expr.args or ()):
             self._handle_expr(i, arg, stmt_idx, stmt, block)

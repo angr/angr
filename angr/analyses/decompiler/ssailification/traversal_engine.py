@@ -13,13 +13,13 @@ from angr.ailment.expression import (
     Const,
     Convert,
     DirtyExpression,
-    Expression,
     Extract,
     Insert,
     IRegister,
     Load,
     Register,
     StackBaseOffset,
+    Symbol,
     Tmp,
     VEXCCallExpression,
     VirtualVariable,
@@ -575,7 +575,9 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
 
     def _handle_expr_Call(self, expr):
         target = expr.target
-        if isinstance(target, Expression):
+        if isinstance(target, Symbol):
+            target = target.name
+        else:
             self._expr(target)
 
         def_size = None
@@ -656,7 +658,7 @@ class SimEngineSSATraversal(SimEngineLightAIL[TraversalState, Value, None, None]
         # Conservative argument-register uses.
         # When we are not sure about the exact number of arguments that this call takes, assume every argument register
         # is potentially used by the call.
-        if not isinstance(expr.target, str) and (
+        if not isinstance(expr.target, Symbol) and (
             (proto is None and expr.args is None)
             or (
                 proto is not None

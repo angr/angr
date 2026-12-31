@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
@@ -145,12 +145,9 @@ pub enum ExprInner {
         alt: Option<Arc<AilExpression>>,
     },
     Call {
-        /// Expression (typically Const for direct calls) or str (for
-        /// symbolic SimProcedure targets). Promoted from ``Py<PyAny>`` to
-        /// a typed sum so ``likes`` / ``matches`` / ``replace_ail`` /
-        /// ``Hash`` can dispatch without re-extracting from
-        /// Python on every call.
-        target: CFGTarget,
+        /// Typically a ``Const`` for a direct call, or a ``Symbol`` for a
+        /// named intrinsic / SimProcedure.
+        target: Arc<AilExpression>,
         args: Option<Vec<Arc<AilExpression>>>,
         arg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
@@ -252,6 +249,12 @@ pub enum ExprInner {
         array_n_elems: i64,
         array_shift: u32,
     },
+    /// A named entity with no address: an intrinsic, a builtin or a
+    /// SimProcedure (``"memcpy"``, ``"__builtin_bswap32"``). It is the
+    /// target of a call that does not go through a concrete address.
+    Symbol {
+        name: String,
+    },
 }
 
 impl ExprInner {
@@ -287,147 +290,7 @@ impl ExprInner {
             ExprInner::BasePointerOffset { .. } => ExpressionKind::BasePointerOffset,
             ExprInner::StackBaseOffset { .. } => ExpressionKind::StackBaseOffset,
             ExprInner::IRegister { .. } => ExpressionKind::IRegister,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// CFGTarget -- typed sum used by Jump.target,
-// ConditionalJump.{true,false}_target, and Call.target
-// ---------------------------------------------------------------------------
-
-/// A control-flow target slot. Three AIL constructs carry this shape:
-/// ``Jump.target``, ``ConditionalJump.{true,false}_target``, and
-/// ``Call.target``. Targets are either AIL expressions (typically a
-/// ``Const`` for resolved jumps/calls; ``Register`` / ``VirtualVariable``
-/// for indirect calls) or a plain string (SimProcedure name / symbolic
-/// label that doesn't bind to a concrete address).
-///
-/// Legacy AIL stored these as untyped ``Py<PyAny>``; promoting them to a
-/// typed enum encodes the polymorphism Rust-side so ``likes`` /
-/// ``matches`` / ``replace_ail`` / ``Hash`` dispatch without
-/// re-extracting from Python on every call, and removes the
-/// ``py_target_likes`` / ``py_slot_likes`` helper chains that previously
-/// sat in each comparison method.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum CFGTarget {
-    Expr(Arc<AilExpression>),
-    Symbol(String),
-}
-
-/// Extract from a Python value. Accepts an ``Expression`` wrapper or
-/// a ``str``; rejects everything else.
-impl<'py> FromPyObject<'_, 'py> for CFGTarget {
-    type Error = PyErr;
-
-    fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(s) = obj.extract::<String>() {
-            return Ok(CFGTarget::Symbol(s));
-        }
-        if let Ok(cell) = obj.cast::<Expression>() {
-            return Ok(CFGTarget::Expr(Arc::new(cell.get().expr.clone())));
-        }
-        Err(PyTypeError::new_err(
-            "CFG target must be an Expression or str",
-        ))
-    }
-}
-
-/// Materialize as a Python object: an ``Expression`` wrapper for
-/// ``Expr``, a ``str`` for ``Symbol``.
-impl<'py> IntoPyObject<'py> for CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, Self::Target>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((*e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, &s).into_any()),
-        }
-    }
-}
-
-impl<'py> IntoPyObject<'py> for &CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((**e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, s).into_any()),
-        }
-    }
-}
-
-impl CFGTarget {
-    /// Structural-with-identity equality (idx-strict via inner
-    /// ``AilExpression::likes``).
-    pub fn likes(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Likes.as_u8() }>(other)
-    }
-
-    /// Compare two targets under `MODE`, deferring to the inner
-    /// expression's [`AilExpression::cmp_ail`]. Symbol targets are leaves
-    /// and compare by name in every mode.
-    pub fn cmp_ail<const MODE: u8>(&self, other: &CFGTarget) -> bool {
-        match (self, other) {
-            (CFGTarget::Expr(a), CFGTarget::Expr(b)) => a.cmp_ail::<MODE>(b),
-            (CFGTarget::Symbol(a), CFGTarget::Symbol(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    /// Structural-only equality (idx-agnostic via inner
-    /// ``AilExpression::matches``).
-    pub fn matches(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Matches.as_u8() }>(other)
-    }
-
-    /// Recursively substitute ``old`` with ``new`` inside an ``Expr``
-    /// target. Walks operand subtrees only -- the top-level target is
-    /// NOT checked against ``old``. This mirrors the legacy Jump /
-    /// ConditionalJump / Call target handling where the slot itself
-    /// isn't a substitution candidate; only nodes underneath it are.
-    /// Symbol targets are leaves.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, CFGTarget) {
-        match self {
-            CFGTarget::Expr(e) => {
-                let (c, r) = e.replace_ail(old, new);
-                if c {
-                    (true, CFGTarget::Expr(Arc::new(r)))
-                } else {
-                    (false, self.clone())
-                }
-            }
-            CFGTarget::Symbol(_) => (false, self.clone()),
-        }
-    }
-
-    /// True iff this target is an expression that ``likes``-matches
-    /// ``atom`` or contains an inner sub-expression that does.
-    pub fn has_atom_ail(&self, atom: &AilExpression, identity: bool) -> bool {
-        match self {
-            CFGTarget::Expr(e) => e.has_atom_ail(atom, identity),
-            CFGTarget::Symbol(_) => false,
-        }
-    }
-}
-
-/// Mixes into the parent node's hash. An expression target contributes
-/// its memoized structural hash rather than being re-walked.
-impl Hash for CFGTarget {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        match self {
-            CFGTarget::Expr(e) => {
-                0u8.hash(h);
-                e.cached_hash_or_compute().hash(h);
-            }
-            CFGTarget::Symbol(s) => {
-                1u8.hash(h);
-                s.hash(h);
-            }
+            ExprInner::Symbol { .. } => ExpressionKind::Symbol,
         }
     }
 }
@@ -853,7 +716,7 @@ impl Hash for AilExpression {
                 expr.cached_hash_or_compute().hash(h);
             }
             ExprInner::Call { target, args, .. } => {
-                target.hash(h);
+                target.cached_hash_or_compute().hash(h);
                 match args {
                     Some(a) => {
                         true.hash(h);
@@ -911,6 +774,9 @@ impl Hash for AilExpression {
                 offset.hash(h);
                 bits.hash(h);
             }
+            ExprInner::Symbol { name } => {
+                name.hash(h);
+            }
             ExprInner::IRegister {
                 reg_offset,
                 array_base,
@@ -964,7 +830,8 @@ impl AilExpression {
             | ExprInner::ComboRegister { .. }
             | ExprInner::Phi { .. }
             | ExprInner::VirtualVariable { .. }
-            | ExprInner::StringLiteral { .. } => 0,
+            | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. } => 0,
             ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::DirtyExpression(..)
@@ -976,10 +843,7 @@ impl AilExpression {
             | ExprInner::Reinterpret { operand, .. } => operand.depth + 1,
             ExprInner::BinaryOp { operands, .. } => operands[0].depth.max(operands[1].depth) + 1,
             ExprInner::Load { addr, .. } => addr.depth + 1,
-            ExprInner::Call { target, .. } => match target {
-                CFGTarget::Expr(e) => e.depth + 1,
-                CFGTarget::Symbol(_) => 1,
-            },
+            ExprInner::Call { target, .. } => target.depth + 1,
             ExprInner::VEXCCallExpression { operands, .. } => {
                 operands.iter().map(|o| o.depth).max().unwrap_or(0)
             }
@@ -1250,9 +1114,7 @@ impl AilExpression {
                 args,
                 arg_vvars,
             } => {
-                // Walk the polymorphic ``target`` slot. ``CFGTarget::replace_ail``
-                // recurses into the inner ``Expr`` and leaves ``Symbol`` alone.
-                let (ct, rt) = target.replace_ail(old, new);
+                let (ct, rt) = walk(target);
                 let (ca, ra) = match args {
                     Some(v) => {
                         let (c, r) = walk_vec(v);
@@ -1636,13 +1498,6 @@ impl AilExpression {
                 Some(c) => Ok(Some(Arc::new(c.deep_copy_ail(manager)?))),
             }
         };
-        // Deep copy a CFGTarget: recursively deep-copy the inner expr.
-        let dc_target = |t: &CFGTarget| -> PyResult<CFGTarget> {
-            match t {
-                CFGTarget::Expr(e) => Ok(CFGTarget::Expr(Arc::new(e.deep_copy_ail(manager)?))),
-                CFGTarget::Symbol(s) => Ok(CFGTarget::Symbol(s.clone())),
-            }
-        };
         let inner = match &self.inner {
             ExprInner::Const { value } => ExprInner::Const {
                 value: value.clone(),
@@ -1738,7 +1593,7 @@ impl AilExpression {
                 args,
                 arg_vvars,
             } => ExprInner::Call {
-                target: dc_target(target)?,
+                target: recurse(target)?,
                 args: match args {
                     Some(v) => Some(recurse_vec(v)?),
                     None => None,
@@ -1778,6 +1633,7 @@ impl AilExpression {
                 endness: endness.clone(),
             },
             ExprInner::StringLiteral { data } => ExprInner::StringLiteral { data: data.clone() },
+            ExprInner::Symbol { name } => ExprInner::Symbol { name: name.clone() },
             ExprInner::BasePointerOffset { base, offset } => ExprInner::BasePointerOffset {
                 base: base.clone(),
                 offset: *offset,
@@ -2285,8 +2141,6 @@ impl AilExpression {
                     ..
                 },
             ) => {
-                // ``CFGTarget::likes`` already dispatches structurally;
-                // for the Expr arm it routes through ``AilExpression::likes``.
                 if !a_t.cmp_ail::<MODE>(b_t) {
                     return false;
                 }
@@ -2357,6 +2211,7 @@ impl AilExpression {
             (ExprInner::StringLiteral { data: a }, ExprInner::StringLiteral { data: b }) => {
                 a == b && self.bits == other.bits
             }
+            (ExprInner::Symbol { name: a }, ExprInner::Symbol { name: b }) => a == b,
             (
                 ExprInner::BasePointerOffset {
                     base: a_b,
@@ -2865,6 +2720,19 @@ impl Expression {
     }
 
     #[staticmethod]
+    #[pyo3(signature = (idx, name, **kwargs))]
+    fn _new_symbol(idx: i64, name: String, kwargs: Option<Tags>) -> PyResult<Self> {
+        let tags = kwargs.unwrap_or_default();
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            0,
+            tags,
+            ExprInner::Symbol { name },
+        )))
+    }
+
+    #[staticmethod]
     #[pyo3(signature = (idx, data, bits, **kwargs))]
     fn _new_string_literal(
         idx: i64,
@@ -2958,20 +2826,14 @@ impl Expression {
     #[pyo3(signature = (idx, target, args=None, bits=None, arg_vvars=None, **kwargs))]
     fn _new_call(
         idx: i64,
-        target: CFGTarget,
+        target: AilExpression,
         args: Option<Vec<AilExpression>>,
         bits: Option<u32>,
         arg_vvars: Option<Vec<AilExpression>>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // target depth +1 -- for expression targets, use the operand's
-        // depth; for symbol targets (str), depth = 1.
-        let target_depth = match &target {
-            CFGTarget::Expr(e) => e.depth,
-            CFGTarget::Symbol(_) => 0,
-        };
-        let depth = target_depth + 1;
+        let depth = target.depth + 1;
         let bits = bits.unwrap_or(0);
         let arcs = |v: Vec<AilExpression>| v.into_iter().map(Arc::new).collect();
         let args_vec = args.map(arcs);
@@ -2982,7 +2844,7 @@ impl Expression {
             bits,
             tags,
             ExprInner::Call {
-                target,
+                target: Arc::new(target),
                 args: args_vec,
                 arg_vvars: arg_vvars_vec,
             },
@@ -3754,12 +3616,13 @@ impl Expression {
         }
     }
 
-    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name
+    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name / Symbol.name
     #[getter]
     fn name(&self) -> PyResult<String> {
         match &self.expr.inner {
             ExprInner::Struct(st) => Ok(st.name.clone()),
             ExprInner::RustEnum { name, .. }
+            | ExprInner::Symbol { name }
             | ExprInner::Macro { name, .. }
             | ExprInner::FunctionLikeMacro { name, .. } => Ok(name.clone()),
             _ => Err(PyAttributeError::new_err("no 'name' on this Expression")),
@@ -3921,14 +3784,16 @@ impl Expression {
         }
     }
 
-    /// Call.target / Macro.target (legacy returns name as PyString -- analyses
-    /// that branch on ``isinstance(target, str)`` keep working).
+    /// Call.target / Macro.target. The ``Call`` marker class also matches
+    /// macros, whose target is a ``Symbol`` of the macro's name.
     #[getter]
-    fn target<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    fn target(&self) -> PyResult<AilExpression> {
         match &self.expr.inner {
-            ExprInner::Call { target, .. } => target.into_pyobject(py),
+            ExprInner::Call { target, .. } => Ok((**target).clone()),
             ExprInner::Macro { name, .. } | ExprInner::FunctionLikeMacro { name, .. } => {
-                Ok(pyo3::types::PyString::new(py, name).into_any())
+                // idx 0 is what Python's ``Symbol(None, name)`` gets
+                let inner = ExprInner::Symbol { name: name.clone() };
+                Ok(AilExpression::new(0, 0, 0, Tags::default(), inner))
             }
             _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
         }
@@ -4463,10 +4328,7 @@ impl Expression {
                         format!("({})", parts.join(", "))
                     }
                 };
-                let target_str = match target {
-                    CFGTarget::Expr(e) => Expression::wrap((**e).clone()).__str__(py)?,
-                    CFGTarget::Symbol(s) => s.clone(),
-                };
+                let target_str = Expression::wrap((**target).clone()).__str__(py)?;
                 Ok(format!("Call({}, {})", target_str, args_str))
             }
             ExprInner::ITE {
@@ -4497,6 +4359,7 @@ impl Expression {
                 Ok(format!("Insert({}, {}, {})", b, o, v))
             }
             ExprInner::StringLiteral { data } => Ok(format!("StringLiteral({:?})", data)),
+            ExprInner::Symbol { name } => Ok(name.clone()),
             ExprInner::BasePointerOffset { base, offset, .. } => {
                 Ok(format!("{}{:+}", base, offset))
             }

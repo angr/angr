@@ -244,6 +244,7 @@ pub enum ExpressionKind {
     BasePointerOffset = 25,
     StackBaseOffset = 26,
     IRegister = 27,
+    Symbol = 28,
 }
 
 #[pymethods]
@@ -324,6 +325,7 @@ impl ExpressionKind {
             Self::BasePointerOffset => "BasePointerOffset",
             Self::StackBaseOffset => "StackBaseOffset",
             Self::IRegister => "IRegister",
+            Self::Symbol => "Symbol",
         }
     }
 
@@ -357,6 +359,7 @@ impl ExpressionKind {
             25 => Self::BasePointerOffset,
             26 => Self::StackBaseOffset,
             27 => Self::IRegister,
+            28 => Self::Symbol,
             _ => return None,
         })
     }

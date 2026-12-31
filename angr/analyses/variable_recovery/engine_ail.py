@@ -303,7 +303,7 @@ class SimEngineVRAIL(
         ret_expr_bits = expr.bits
 
         if isinstance(target, ailment.Expr.Expression) and not isinstance(
-            target, (ailment.Expr.Const, ailment.Expr.DirtyExpression)
+            target, (ailment.Expr.Const, ailment.Expr.DirtyExpression, ailment.Expr.Symbol)
         ):
             # this is a dynamically calculated call target
             target_expr = self._expr(target)
@@ -311,9 +311,9 @@ class SimEngineVRAIL(
             if isinstance(funcaddr_typevar, typevars.TypeVariable):
                 load_typevar = self._create_access_typevar(funcaddr_typevar, False, self.arch.bytes, 0)
                 self.state.add_type_constraint(typevars.Subtype(funcaddr_typevar, load_typevar))
-        elif isinstance(target, str):
+        elif isinstance(target, ailment.Expr.Symbol):
             # special handling for some intrinsics
-            match target:
+            match target.name:
                 case (
                     "InterlockedExchange8"
                     | "InterlockedExchange16"
@@ -372,7 +372,7 @@ class SimEngineVRAIL(
         if prototype is not None:
             # add type constraints
             if (
-                isinstance(expr.target, (ailment.Expr.Const, str))
+                isinstance(expr.target, (ailment.Expr.Const, ailment.Expr.Symbol))
                 or expr.tags.get("is_prototype_guessed", True) is False
             ) and expr.args is not None:
                 self._call_add_arg_based_type_constraints(
@@ -434,7 +434,7 @@ class SimEngineVRAIL(
             create_variable = False
 
         if isinstance(target, ailment.Expr.Expression) and not isinstance(
-            target, (ailment.Expr.Const, ailment.Expr.DirtyExpression)
+            target, (ailment.Expr.Const, ailment.Expr.DirtyExpression, ailment.Expr.Symbol)
         ):
             # this is a dynamically calculated call target
             target_expr = self._expr(target)
@@ -461,7 +461,7 @@ class SimEngineVRAIL(
         ret_ty = None
         if prototype is not None:
             if (
-                isinstance(stmt.expr.target, (ailment.Expr.Const, str))
+                isinstance(stmt.expr.target, (ailment.Expr.Const, ailment.Expr.Symbol))
                 or stmt.tags.get("is_prototype_guessed", True) is False
             ):
                 self._call_add_arg_based_type_constraints(

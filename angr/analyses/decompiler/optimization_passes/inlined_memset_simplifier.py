@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Literal
 
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, StackBaseOffset, VirtualVariable
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, StackBaseOffset, Symbol, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement, Statement, Store
 from angr.ailment.utils import is_none_or_likeable
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -141,7 +141,7 @@ class InlinedMemsetSimplifier(OptimizationPass):
                     ref_stmt = statements[start_stmt_idx]
                     call = Call(
                         self.manager.next_atom(),
-                        "memset",
+                        Symbol(None, "memset"),
                         args=[
                             base_expr,
                             Const(self.manager.next_atom(), candidate.value, 8),

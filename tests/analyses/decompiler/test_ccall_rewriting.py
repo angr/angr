@@ -113,7 +113,7 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         for op in ("G_CC_OP_ADDB", "G_CC_OP_ADDW", "G_CC_OP_ADDL", "G_CC_OP_ADDQ"):
             result = _rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op])
             assert isinstance(result, Expr.Call), op
-            assert result.target == "__OFADD__", op
+            assert result.target.name == "__OFADD__", op
             assert len(result.args) == 2, op
             assert result.bits == 64, op
 
@@ -121,13 +121,13 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         for op in ("G_CC_OP_SUBB", "G_CC_OP_SUBW", "G_CC_OP_SUBL", "G_CC_OP_SUBQ"):
             result = _rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op])
             assert isinstance(result, Expr.Call), op
-            assert result.target == "__OFSUB__", op
+            assert result.target.name == "__OFSUB__", op
 
     def test_add_no_negates_ofadd(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_ADDQ"])
         inner = _unwrap_convert(result)
         assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
-        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFADD__"
+        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target.name == "__OFADD__"
         assert isinstance(inner.operands[1], Expr.Const) and inner.operands[1].value_int == 0
         assert result.bits == 64
 
@@ -135,7 +135,7 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_SUBQ"])
         inner = _unwrap_convert(result)
         assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
-        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFSUB__"
+        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target.name == "__OFSUB__"
 
     def test_add_operands_narrowed_to_op_width(self):
         # the byte form must narrow both operands to 8 bits
@@ -148,19 +148,19 @@ class TestAMD64CondOverflowRewriting(unittest.TestCase):
         for op in ("G_CC_OP_UMULB", "G_CC_OP_UMULW", "G_CC_OP_UMULL", "G_CC_OP_UMULQ"):
             result = _rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op])
             assert isinstance(result, Expr.Call), op
-            assert result.target == "__OFUMUL__", op
+            assert result.target.name == "__OFUMUL__", op
 
     def test_smul_o_emits_ofsmul(self):
         for op in ("G_CC_OP_SMULB", "G_CC_OP_SMULW", "G_CC_OP_SMULL", "G_CC_OP_SMULQ"):
             result = _rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes[op])
             assert isinstance(result, Expr.Call), op
-            assert result.target == "__OFSMUL__", op
+            assert result.target.name == "__OFSMUL__", op
 
     def test_umul_no_negates_ofumul(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondNO"], AMD64_OpTypes["G_CC_OP_UMULQ"])
         inner = _unwrap_convert(result)
         assert isinstance(inner, Expr.BinaryOp) and inner.op == BinaryOpKind.CmpEQ
-        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target == "__OFUMUL__"
+        assert isinstance(inner.operands[0], Expr.Call) and inner.operands[0].target.name == "__OFUMUL__"
 
     def test_umul_operands_narrowed_to_op_width(self):
         result = _rewrite_amd64_cond(AMD64_CondTypes["CondO"], AMD64_OpTypes["G_CC_OP_UMULW"])
@@ -456,7 +456,7 @@ def _eval(expr):
         v, _ = _eval(expr.operand)
         v = _mask(_sext(v, expr.from_bits) if expr.is_signed else v, expr.to_bits)
         return v, expr.to_bits
-    if isinstance(expr, Expr.Call) and expr.target == "__CFADD__":
+    if isinstance(expr, Expr.Call) and isinstance(expr.target, Expr.Symbol) and expr.target.name == "__CFADD__":
         # carry-out of the addition at the operands' width
         left, lbits = _eval(expr.args[0])
         right, rbits = _eval(expr.args[1])
@@ -555,7 +555,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
         # control: CondB x ADD must keep emitting __CFADD__, not a comparison
         ccall = _make_ccall(AMD64_CondTypes["CondB"], AMD64_OpTypes["G_CC_OP_ADDL"])
         result = _rewrite(ccall)
-        assert isinstance(result, Expr.Call) and result.target == "__CFADD__"
+        assert isinstance(result, Expr.Call) and result.target.name == "__CFADD__"
 
     def test_condbe_add_is_not_rewritten(self):
         # CondBE x ADD needs CF|ZF, which the CondB __CFADD__ form does not express: leave it alone
@@ -591,7 +591,7 @@ class TestAMD64CCallRewriterCondBE(unittest.TestCase):
             assert isinstance(result, Expr.BinaryOp), f"{op}: not rewritten"
             assert result.op == BinaryOpKind.CmpEQ, f"{op}: got {result.op}"
             lhs, rhs = result.operands
-            assert isinstance(lhs, Expr.Call) and lhs.target == "__CFADD__", f"{op}: expected a __CFADD__ call"
+            assert isinstance(lhs, Expr.Call) and lhs.target.name == "__CFADD__", f"{op}: expected a __CFADD__ call"
             assert isinstance(rhs, Expr.Const) and rhs.value_int == 0, f"{op}: expected comparison against 0"
 
     def test_condnb_logic_is_always_true(self):
@@ -730,7 +730,7 @@ class TestLiveInFlagsRewriting(unittest.TestCase):
         if isinstance(expr, Expr.Const):
             return expr.value_int
         if isinstance(expr, Expr.Call):
-            assert expr.target == "__readeflags" and not expr.args
+            assert expr.target.name == "__readeflags" and not expr.args
             return _mask(flags, expr.bits)
         if isinstance(expr, Expr.Convert):
             return _mask(TestLiveInFlagsRewriting._eval(expr.operand, flags), expr.to_bits)

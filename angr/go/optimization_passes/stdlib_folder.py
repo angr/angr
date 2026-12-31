@@ -7,7 +7,7 @@ from typing import cast
 
 from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind
 from angr.ailment.block import Block
-from angr.ailment.expression import ITE, BinaryOp, Call, Const, Expression, Load, Phi, Struct, VirtualVariable
+from angr.ailment.expression import ITE, BinaryOp, Call, Const, Expression, Load, Phi, Struct, Symbol, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Statement, Store
 from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -121,14 +121,15 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
     def _is_new(expr: Expression, type_name: str) -> bool:
         return (
             isinstance(expr, Call)
-            and expr.target == "new"
+            and isinstance(expr.target, Symbol)
+            and expr.target.name == "new"
             and list(expr.tags.get("go_type_args", ()) or ()) == [type_name]
         )
 
     def _call(self, idx: int, name: str, args: list, result: str | None, tags) -> Call:
         tags = {k: v for k, v in tags.items() if not k.startswith("go_")}
         extra = {"go_result_type": result} if result is not None else {}
-        call = Call(idx, name, args, bits=self._ws * 8 if result else None, **tags, **extra)
+        call = Call(idx, Symbol(None, name), args, bits=self._ws * 8 if result else None, **tags, **extra)
         proto = None
         with contextlib.suppress(Exception):
             proto = self.kb.go_signatures.prototype(name)
@@ -442,8 +443,8 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
                     and isinstance(st.dst, VirtualVariable)
                     and not st.dst.was_stack
                     and isinstance(st.src, Call)
-                    and isinstance(st.src.target, str)
-                    and st.src.target.startswith("container/list.")
+                    and isinstance(st.src.target, Symbol)
+                    and st.src.target.name.startswith("container/list.")
                     and counts[st.dst.varid] <= 1
                 ):
                     tags = {**st.tags, **{t: v for t, v in st.src.tags.items() if t.startswith("go_")}}
@@ -606,14 +607,14 @@ class GoStdlibFolder(OptimizationPass, CFGTransformationMixin):
     def _may_be_list(self, ptr: Expression) -> bool:
         """No evidence ``ptr`` is anything but a ``*list.List``: a typed allocation of another type rules it out."""
         root = self._root(ptr)
-        if isinstance(root, Call) and root.target == "new":
+        if isinstance(root, Call) and isinstance(root.target, Symbol) and root.target.name == "new":
             return self._is_new(root, _LIST)
         if isinstance(root, VirtualVariable):
             src = self._defs.get(root.varid)
             if isinstance(src, Call):
-                if src.target == "new":
+                if isinstance(src.target, Symbol) and src.target.name == "new":
                     return self._is_new(src, _LIST)
-                if src.target == "container/list.New":
+                if isinstance(src.target, Symbol) and src.target.name == "container/list.New":
                     return True
         return True
 

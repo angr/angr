@@ -24,6 +24,7 @@ from angr.ailment.expression import (
     Load,
     Phi,
     StackBaseOffset,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -370,8 +371,8 @@ class TestPCall(TestCase):
         names_by_addr = names_by_addr or {}
 
         def target_fn(call):
-            if isinstance(call.target, str):
-                return frozenset((call.target,))
+            if isinstance(call.target, Symbol):
+                return frozenset((call.target.name,))
             return names_by_addr.get(call.target.value, frozenset())
 
         return MatchCtx(
@@ -665,7 +666,9 @@ class TestKnownPatternOutlining(TestCase):
         m = finder.matches[0]
         result = finder.outline_at(m.block_loc, m.pattern, _graph(dec))
         assert any(
-            getattr(s, "src", None) is not None and getattr(s.src, "target", None) == "std::string::length"
+            isinstance(getattr(s, "src", None), Call)
+            and isinstance(s.src.target, Symbol)
+            and s.src.target.name == "std::string::length"
             for b in result.graph
             for s in b.statements
         )
@@ -1859,7 +1862,7 @@ class TestSwapWidthsAndInterleaving(TestCase):
             for b in _graph(dec).nodes()
             for st in b.statements
             for e in _iter_subexprs(st)
-            if isinstance(e, Call) and e.target == "std::swap"
+            if isinstance(e, Call) and isinstance(e.target, Symbol) and e.target.name == "std::swap"
             for arg in (e.args or ())
         ]
         assert len(idxs) == 6, idxs

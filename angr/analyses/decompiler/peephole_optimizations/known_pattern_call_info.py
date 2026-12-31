@@ -1,7 +1,7 @@
 # pylint:disable=arguments-differ,no-self-use
 from __future__ import annotations
 
-from angr.ailment.expression import Call, VirtualVariable
+from angr.ailment.expression import Call, Symbol, VirtualVariable
 from angr.analyses.decompiler.known_patterns import TEMPLATE_BY_CALL_NAME, PatternContext
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.knowledge_plugins.key_definitions import atoms
@@ -29,9 +29,9 @@ class KnownPatternCallInfo(PeepholeOptimizationExprBase):
 
     def optimize(self, expr: Call, **kwargs):
         assert self.project is not None
-        if not isinstance(expr.target, str):
+        if not isinstance(expr.target, Symbol):
             return None
-        template = TEMPLATE_BY_CALL_NAME.get(expr.target)
+        template = TEMPLATE_BY_CALL_NAME.get(expr.target.name)
         if template is None:
             return None
         pattern = template.instantiate(PatternContext.from_project(self.project))

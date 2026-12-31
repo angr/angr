@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import Assignment, BinaryOp, BinaryOpKind, Block, Statement
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer
-from angr.ailment.expression import Call, Const, Load, VirtualVariable
+from angr.ailment.expression import Call, Const, Load, Symbol, VirtualVariable
 from angr.ailment.statement import SideEffectStatement
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.sim_type import SimTypeChar, SimTypePointer, SimTypeWideChar
@@ -114,7 +114,8 @@ class VVarRewritingVisitor(AILBlockRewriter):
         return super()._handle_Load(expr_idx, expr, stmt_idx, stmt, block)
 
     def _handle_Call(self, expr_idx: int, expr: Call, stmt_idx: int, stmt: Statement, block: Block | None):
-        if expr.target in {"strlen", "wcslen"} and expr.args:
+        target_name = expr.target.name if isinstance(expr.target, Symbol) else None
+        if target_name in {"strlen", "wcslen"} and expr.args:
             arg = expr.args[0]
             if isinstance(arg, VirtualVariable) and arg.varid in self._static_vvars:
                 v = self._static_vvars[arg.varid]
@@ -126,7 +127,7 @@ class VVarRewritingVisitor(AILBlockRewriter):
                     # compute the length of the string in the buffer
                     data = buffer.content[v.offset :]
                     str_len = 0
-                    word_size = 2 if expr.target == "wcslen" else 1
+                    word_size = 2 if target_name == "wcslen" else 1
                     while (
                         str_len < len(data)
                         and data[str_len * word_size : str_len * word_size + word_size] != b"\x00" * word_size
@@ -249,7 +250,8 @@ class VVarAliasVisitor(AILBlockViewer):
     def _handle_SideEffectStatement(self, stmt_idx: int, stmt: SideEffectStatement, block: Block | None):
         call = stmt.expr
         if (
-            call.target == "memcpy"
+            isinstance(call.target, Symbol)
+            and call.target.name == "memcpy"
             and isinstance(call.args[0], VirtualVariable)
             and isinstance(call.args[1], Const)
             and isinstance(call.args[2], Const)

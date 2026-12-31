@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment.block_walker import AILBlockRewriter
-from angr.ailment.expression import Call, Const, Convert, Expression, Extract
+from angr.ailment.expression import Call, Const, Convert, Expression, Extract, Symbol
 from angr.ailment.utils import is_lsb_extract
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.procedures.definitions import SIM_LIBRARIES
@@ -112,7 +112,7 @@ class DefortifyCalls(OptimizationPass):
                 return expr
             args.append(arg)
         args += expr.args[fixed_args:]
-        call = Call(self.manager.next_atom(), plain_name, args=args, bits=expr.bits, **expr.tags)
+        call = Call(self.manager.next_atom(), Symbol(None, plain_name), args=args, bits=expr.bits, **expr.tags)
         variable_map_of(self.manager).set_prototype(call, prototype)
         return call
 

@@ -238,6 +238,8 @@ class TestExpressionMarkers(unittest.TestCase):
             spike.Array(0, [c1], 32),
             spike.Macro(0, "m"),
             spike.FunctionLikeMacro(0, "m", [c1]),
+            spike.Symbol(0, "memcpy"),
+            spike.Call(0, spike.Symbol(None, "memcpy"), args=(c2,), bits=64),
         ]
         for e in all_exprs:
             r = self._roundtrip(e)

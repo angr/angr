@@ -37,6 +37,7 @@ from .expression import (
     StackBaseOffset,
     StringLiteral,
     Struct,
+    Symbol,
     Tmp,
     UnaryOp,
     VEXCCallExpression,
@@ -143,6 +144,7 @@ _EXPR_MARKERS = (
     FunctionLikeMacro,
     BasePointerOffset,
     StackBaseOffset,
+    Symbol,
 )
 _STMT_MARKERS = (
     Assignment,
@@ -417,7 +419,7 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     def _handle_Call(
         self, expr_idx: int, expr: Call, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> ExprType:
-        if not isinstance(expr.target, str):
+        if not isinstance(expr.target, Symbol):
             self._handle_expr(-1, expr.target, stmt_idx, stmt, block)
         if expr.args:
             for i, arg in enumerate(expr.args):
@@ -647,7 +649,7 @@ class AILBlockViewer(AILBlockWalker[None, None, None]):
         self._handle_expr(0, expr.addr, stmt_idx, stmt, block)
 
     def _handle_Call(self, expr_idx: int, expr: Call, stmt_idx: int, stmt: Statement | None, block: Block | None):
-        if not isinstance(expr.target, str):
+        if not isinstance(expr.target, Symbol):
             self._handle_expr(-1, expr.target, stmt_idx, stmt, block)
         if expr.args:
             for i, arg in enumerate(expr.args):
@@ -1063,7 +1065,7 @@ class AILBlockRewriter(AILBlockWalker[Expression, Statement, Block]):
         changed = False
 
         target_in = expr.target
-        if isinstance(target_in, str):
+        if isinstance(target_in, Symbol):
             new_target = target_in
         else:
             new_target = self._handle_expr(-1, target_in, stmt_idx, stmt, block)
