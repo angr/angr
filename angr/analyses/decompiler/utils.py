@@ -459,6 +459,38 @@ def _is_niche_decoded_index(expr) -> bool:
     return False
 
 
+def switch_resolve_indirect_jump(block: Block, jump: ailment.Stmt.Jump) -> ailment.Stmt.Jump:
+    """
+    Replace the target variable of an indirect jump at the end of a block with the expression that defines the target
+    variable in the same block. The jump target stays a variable when the variable has other uses.
+
+    An example::
+
+        vvar_1027{r16|8b} = Conv(32->s64, (Load(addr=(0xbc7a38<64> + (Conv(32->64, (Conv(64->32, vvar_1018{r112|8b})
+                            & 0x7<32>)) * 0x4<64>)), size=4, endness=Iend_LE) + 0xbc7a38<32>))
+        Goto(vvar_1027{r16|8b})
+
+    :param block:   The block that ends with the jump.
+    :param jump:    The indirect jump.
+    :return:        A jump to the defining expression, or the original jump if the block does not define the target.
+    """
+
+    target = jump.target
+    if not isinstance(target, ailment.Expr.VirtualVariable):
+        return jump
+    for stmt in reversed(block.statements[:-1]):
+        if isinstance(stmt, ailment.Stmt.Label):
+            continue
+        # We only look past variable definitions that are not calls
+        if not (isinstance(stmt, ailment.Stmt.Assignment) and isinstance(stmt.dst, ailment.Expr.VirtualVariable)):
+            break
+        if isinstance(stmt.src, ailment.Expr.Call):
+            break
+        if stmt.dst.varid == target.varid:
+            return ailment.Stmt.Jump(jump.idx, stmt.src, jump.target_idx, **jump.tags)
+    return jump
+
+
 def switch_extract_bitwiseand_jumptable_info(last_stmt: ailment.Stmt.Jump) -> tuple[Any, int, int | None] | None:
     """
     Check the last statement of the switch-case header node (whose address is loaded from a jump table and computed
