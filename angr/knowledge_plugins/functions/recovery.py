@@ -753,8 +753,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def _set_plain_factory(self) -> None:
         """
-        Let the store create functions that have no label and no hook and are not syscalls. They get a view when
-        Python code asks for one.
+        Let the store create functions that are neither hooked nor syscalls. We create the view of each of these
+        functions when Python code requests the function.
         """
         project = self._kb._project
         if self._lazy_views and isinstance(self._index, FunctionIndex):

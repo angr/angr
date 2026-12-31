@@ -1,6 +1,8 @@
 from collections.abc import Callable, Container
 from typing import Any
 
+from angr.knowledge_plugins.labels import Labels
+
 from .function_core import FunctionIndex
 from .function_graph import FunctionGraph, NodeKind
 
@@ -72,7 +74,7 @@ class RecoveryFunctions:
     def set_factory(self, factory: Callable[[int, bool], None]) -> None: ...
     def set_plain_factory(
         self,
-        labels: Container[int],
+        labels: Labels,
         hooks: Container[int],
         is_syscall_addr: Callable[[int], bool],
         index: FunctionIndex,
