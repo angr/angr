@@ -217,6 +217,8 @@ pub struct FactCollectorCore {
 type PyCallsite<'a> = (u64, u64, &'a [Fact]);
 /// (popped bytes, (address, size) of the ret instructions that we cannot analyze)
 type RetPops = (Vec<i128>, Vec<(u64, u32)>);
+/// (addresses of the blocks that write the register, callee addresses, whether a block narrows a float)
+type FpReturnHints = (Vec<u64>, Vec<u64>, bool);
 
 /// Collect an expression and its sub-expressions. We replace each tmp with its definition.
 fn walk_expr(
@@ -1565,6 +1567,69 @@ impl FactCollectorCore {
         Ok(ret_sites
             .iter()
             .all(|idx| out.get(idx).copied().unwrap_or(false)))
+    }
+
+    /// What `CallingConventionAnalysis` reads to tell a floating-point return value without lifting blocks in
+    /// Python: the local blocks that write a register in `[reg_lo, reg_hi)` or the x87 register stack, the constant
+    /// targets of the calls that end a predecessor of a return site, and whether a local block narrows a 64-bit
+    /// float to a 32-bit float. Returns None if a local node is not a block with a known size.
+    fn fp_return_hints(
+        &mut self,
+        py: Python<'_>,
+        reg_lo: i64,
+        reg_hi: i64,
+    ) -> PyResult<Option<FpReturnHints>> {
+        let graph = Arc::clone(&self.graph);
+        // the nodes and the edges of `Function.graph`
+        let mut nodes: IndexSet<u32> = IndexSet::new();
+        nodes.extend(graph.get_startpoint());
+        nodes.extend(graph.local_items().into_iter().map(|(_, idx)| idx));
+        let mut preds: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for (src, dst) in graph.local_edges() {
+            nodes.insert(src);
+            nodes.insert(dst);
+            preds.entry(dst).or_default().push(src);
+        }
+
+        let mut writers = Vec::new();
+        let mut narrows = false;
+        for &idx in &nodes {
+            let (kind, addr, size, _) = graph.node(idx)?;
+            if kind != NodeKind::Block || size == 0 {
+                return Ok(None);
+            }
+            let block = self.lift(py, addr, size, false)?;
+            let writes = block.stmts.iter().any(|stmt| match stmt {
+                Stmt::Put { offset, .. } => (reg_lo..reg_hi).contains(offset),
+                Stmt::PutI { .. } => true,
+                _ => false,
+            });
+            if writes {
+                writers.push(addr);
+            }
+            narrows |= block.stmts.iter().any(|stmt| match stmt {
+                Stmt::WrTmp { data, .. } => match block.expr(*data) {
+                    Expr::Unop { op, .. } | Expr::Binop { op, .. } => op.f64_to_f32,
+                    _ => false,
+                },
+                _ => false,
+            });
+        }
+
+        let mut callees = Vec::new();
+        for ret_site in graph.sites(SiteKind::Ret) {
+            if !nodes.contains(&ret_site) {
+                return Ok(None);
+            }
+            for &pred in preds.get(&ret_site).map(Vec::as_slice).unwrap_or(&[]) {
+                let (_, addr, size, _) = graph.node(pred)?;
+                let block = self.lift(py, addr, size, false)?;
+                if block.jumpkind == JumpKind::Call {
+                    callees.extend(block.next_const);
+                }
+            }
+        }
+        Ok(Some((writers, callees, narrows)))
     }
 
     /// Returns the numbers of bytes that the ret instructions of a function pop after the return address, and the

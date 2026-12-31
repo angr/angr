@@ -258,7 +258,11 @@ impl Engine<'_> {
                 Stmt::Dirty {
                     helper, args, tmp, ..
                 } => self.dirty(state, &mut run, *helper, args, *tmp),
-                Stmt::NoOp | Stmt::AbiHint { .. } | Stmt::Exit { .. } | Stmt::Other { .. } => {}
+                Stmt::NoOp
+                | Stmt::AbiHint { .. }
+                | Stmt::Exit { .. }
+                | Stmt::PutI { .. }
+                | Stmt::Other { .. } => {}
             }
         }
         if block.jumpkind == JumpKind::Call {

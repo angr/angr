@@ -86,6 +86,13 @@ class FactCollectorCore:
         :returns: True if every path from the entry to every return site fully writes the register. False otherwise.
         """
 
+    def fp_return_hints(self, reg_lo: int, reg_hi: int) -> tuple[list[int], list[int], bool] | None:
+        """
+        :returns: The addresses of the local blocks that write a register in [reg_lo, reg_hi) or the x87 register
+            stack, the constant targets of the calls that end a predecessor of a return site, and whether a local
+            block converts a 64-bit float to a 32-bit float. None if a local node is not a block with a known size.
+        """
+
     def ret_pops(self, graph: FunctionGraph) -> tuple[list[int], list[tuple[int, int]]]:
         """
         :returns: The numbers of bytes that the ret instructions of a function pop after the return address, and the

@@ -9,6 +9,7 @@ import re
 import time
 import unittest
 from functools import wraps
+from unittest import mock
 
 import archinfo
 import networkx
@@ -1071,6 +1072,22 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert func.prototype is not None
         assert _reg_names(func.calling_convention.arg_locs(func.prototype)) == ["rcx", "rdx"]
         assert isinstance(func.prototype.returnty, SimTypePointer)
+
+    def test_fp_return_hints_do_not_change_return_types(self):
+        for name in ("fp_basic_amd64_default_O1", "fp_basic_i386_O0"):
+            proj = angr.Project(os.path.join(test_location, "decompiler_fp", name), auto_load_libs=False)
+            cfg = proj.analyses.CFGFast(normalize=True)
+            fp_returns = 0
+            for func in cfg.kb.functions.values():
+                if func.is_simprocedure or func.is_plt or func.is_alignment:
+                    continue
+                cca = proj.analyses.CallingConvention(func, cfg=cfg.model, collect_facts=True)
+                with mock.patch.object(FactCollector, "fp_return_hints", return_value=None):
+                    cca_without_hints = proj.analyses.CallingConvention(func, cfg=cfg.model, collect_facts=True)
+                assert repr(cca.prototype) == repr(cca_without_hints.prototype), func.name
+                if cca.prototype is not None and isinstance(cca.prototype.returnty, (SimTypeFloat, SimTypeDouble)):
+                    fp_returns += 1
+            assert fp_returns > 10
 
     def test_callsite_register_used_in_arithmetic_is_not_an_argument(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "d_net.o"), auto_load_libs=False)
