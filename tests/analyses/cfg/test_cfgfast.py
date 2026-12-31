@@ -1403,6 +1403,48 @@ class TestCfgfast(unittest.TestCase):
             assert cfg.kb.functions["__memcpy_chk"].returning is True
             assert cfg.kb.functions["__chk_fail"].returning is False
 
+    def _resolve_arm_plt_stub(self, *insns: int) -> list[list[int]]:
+        """
+        Get the targets that the Rust and the Python ArmElfFastResolver find for the jump in a block at 0. The word at
+        address x (after the block, below 0x40) holds x + 0x40, and there is a `bx lr` at x + 0x40.
+        """
+        size = len(insns) * 4
+        words = [*insns, *(addr + 0x40 for addr in range(size, 0x40, 4)), *([0xE12FFF1E] * 16)]
+        code = b"".join(word.to_bytes(4, "little") for word in words)
+        proj = angr.load_shellcode(code, "ARMEL")
+
+        targets = []
+        for use_rust in (True, False):
+            resolver = ArmElfFastResolver(proj)
+            resolver.use_rust = use_rust
+            cfg = proj.analyses.CFGFast(
+                regions=[(0, size), (0x40, 0x80)],
+                function_starts=[0],
+                indirect_jump_resolvers=[resolver],
+                normalize=True,
+            )
+            node = cfg.model.get_any_node(0)
+            assert node is not None
+            targets.append([succ.addr for succ in cfg.model.get_successors(node) if not succ.is_simprocedure])
+        return targets
+
+    def test_arm_plt_stub(self):
+        # add ip, pc, #0; add ip, ip, #4; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xE5BCF010) == [[0x5C], [0x5C]]
+
+    def test_arm_plt_stub_with_register_add(self):
+        # add ip, pc, #0; add ip, ip, #4; add r0, r1, r2; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xE0810002, 0xE5BCF010) == [[], []]
+
+    def test_arm_plt_stub_with_pc_relative_register_add(self):
+        # add ip, pc, #0; add r0, pc, r1; ldr pc, [ip, #0x10]!
+        # The second add is Add32(0xc, r1) in VEX. The constant is the value of pc, and not an offset.
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE08F0001, 0xE5BCF010) == [[], []]
+
+    def test_arm_plt_stub_with_vector_add(self):
+        # add ip, pc, #0; add ip, ip, #4; vadd.i32 d0, d1, d2; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xF2210802, 0xE5BCF010) == [[0x5C], [0x5C]]
+
     def test_kepler_server_armhf(self):
         binary_path = os.path.join(test_location, "armhf", "kepler_server")
         proj = angr.Project(binary_path, auto_load_libs=False)
