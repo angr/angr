@@ -901,10 +901,11 @@ impl AilExpression {
 
     /// Recursive ``replace`` -- walk the operand subtrees, substituting
     /// any node that ``__eq__``-matches ``old`` (same kind + same idx +
-    /// structural ``likes``). Returns ``(changed, rebuilt)`` -- when
-    /// nothing changed, callers can short-circuit and reuse the original
-    /// Python wrapper instead of allocating a new one.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, AilExpression) {
+    /// structural ``likes``). Returns the rebuilt expression, or ``None``
+    /// when nothing changed -- callers can then short-circuit and reuse
+    /// the original (and its Python wrapper) instead of allocating a new
+    /// one.
+    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> Option<AilExpression> {
         // Match by ``__eq__`` (idx-aware), mirroring the legacy Python
         // ``replace``: ``BinaryOp.replace`` etc. test ``operand == old``,
         // and ``==`` requires a matching ``idx``. Using bare ``likes``
@@ -912,45 +913,28 @@ impl AilExpression {
         // sibling, e.g. collapsing two distinct phi source operands that
         // read the same register on different incoming edges.
         if self.eq_ail(old) {
-            return (true, new.clone());
+            return Some(new.clone());
         }
-        let walk = |child: &AilExpression| -> (bool, Arc<AilExpression>) {
-            let (c, r) = child.replace_ail(old, new);
-            (c, Arc::new(r))
+        // Each walker yields the rebuilt child, or ``None`` when the child
+        // is unchanged; an unchanged child is then shared with the original
+        // rather than copied.
+        let walk = |child: &Arc<AilExpression>| child.replace_ail(old, new).map(Arc::new);
+        let walk_opt = |o: &Option<Arc<AilExpression>>| o.as_ref().and_then(walk);
+        let walk_vec = |v: &[Arc<AilExpression>]| {
+            let replaced: Vec<_> = v.iter().map(walk).collect();
+            replaced.iter().any(Option::is_some).then(|| {
+                replaced
+                    .into_iter()
+                    .zip(v)
+                    .map(|(r, x)| r.unwrap_or_else(|| x.clone()))
+                    .collect::<Vec<_>>()
+            })
         };
-        let walk_vec = |v: &Vec<Arc<AilExpression>>| -> (bool, Vec<Arc<AilExpression>>) {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(v.len());
-            for x in v {
-                let (c, r) = x.replace_ail(old, new);
-                changed |= c;
-                out.push(Arc::new(r));
-            }
-            (changed, out)
-        };
-        let walk_opt = |o: &Option<Arc<AilExpression>>| -> (bool, Option<Arc<AilExpression>>) {
-            match o {
-                None => (false, None),
-                Some(c) => {
-                    let (changed, r) = c.replace_ail(old, new);
-                    (changed, Some(Arc::new(r)))
-                }
-            }
-        };
-        match &self.inner {
-            ExprInner::UnaryOp { op, operand } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::UnaryOp {
-                        op: *op,
-                        operand: r,
-                    }),
-                )
-            }
+        let inner = match &self.inner {
+            ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
+                op: *op,
+                operand: walk(operand)?,
+            },
             ExprInner::Convert {
                 operand,
                 from_bits,
@@ -960,47 +944,29 @@ impl AilExpression {
                 to_type,
                 rounding_mode,
                 vector_count,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Convert {
-                        operand: r,
-                        from_bits: *from_bits,
-                        to_bits: *to_bits,
-                        is_signed: *is_signed,
-                        from_type: *from_type,
-                        to_type: *to_type,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                    }),
-                )
-            }
+            } => ExprInner::Convert {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                to_bits: *to_bits,
+                is_signed: *is_signed,
+                from_type: *from_type,
+                to_type: *to_type,
+                rounding_mode: rounding_mode.clone(),
+                vector_count: *vector_count,
+            },
             ExprInner::Reinterpret {
                 operand,
                 from_bits,
                 from_type,
                 to_bits,
                 to_type,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Reinterpret {
-                        operand: r,
-                        from_bits: *from_bits,
-                        from_type: from_type.clone(),
-                        to_bits: *to_bits,
-                        to_type: to_type.clone(),
-                    }),
-                )
-            }
+            } => ExprInner::Reinterpret {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                from_type: from_type.clone(),
+                to_bits: *to_bits,
+                to_type: to_type.clone(),
+            },
             ExprInner::BinaryOp {
                 op,
                 operands,
@@ -1009,22 +975,22 @@ impl AilExpression {
                 vector_count,
                 vector_size,
             } => {
-                let (cl, rl) = walk(&operands[0]);
-                let (cr, rr) = walk(&operands[1]);
-                if !cl && !cr {
-                    return (false, self.clone());
+                let rl = walk(&operands[0]);
+                let rr = walk(&operands[1]);
+                if rl.is_none() && rr.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::BinaryOp {
-                        op: *op,
-                        operands: [rl, rr],
-                        signed: *signed,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                        vector_size: *vector_size,
-                    }),
-                )
+                ExprInner::BinaryOp {
+                    op: *op,
+                    operands: [
+                        rl.unwrap_or_else(|| operands[0].clone()),
+                        rr.unwrap_or_else(|| operands[1].clone()),
+                    ],
+                    signed: *signed,
+                    rounding_mode: rounding_mode.clone(),
+                    vector_count: *vector_count,
+                    vector_size: *vector_size,
+                }
             }
             ExprInner::Load {
                 addr,
@@ -1032,60 +998,51 @@ impl AilExpression {
                 guard,
                 alt,
             } => {
-                let (ca, ra) = walk(addr);
-                let (cg, rg) = walk_opt(guard);
-                let (cal, ral) = walk_opt(alt);
-                if !ca && !cg && !cal {
-                    return (false, self.clone());
+                let ra = walk(addr);
+                let rg = walk_opt(guard);
+                let ral = walk_opt(alt);
+                if ra.is_none() && rg.is_none() && ral.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Load {
-                        addr: ra,
-                        endness: endness.clone(),
-                        guard: rg,
-                        alt: ral,
-                    }),
-                )
+                ExprInner::Load {
+                    addr: ra.unwrap_or_else(|| addr.clone()),
+                    endness: endness.clone(),
+                    guard: rg.or_else(|| guard.clone()),
+                    alt: ral.or_else(|| alt.clone()),
+                }
             }
             ExprInner::ITE {
                 cond,
                 iffalse,
                 iftrue,
             } => {
-                let (cc, rc) = walk(cond);
-                let (cf, rf) = walk(iffalse);
-                let (ct, rt) = walk(iftrue);
-                if !cc && !cf && !ct {
-                    return (false, self.clone());
+                let rc = walk(cond);
+                let rf = walk(iffalse);
+                let rt = walk(iftrue);
+                if rc.is_none() && rf.is_none() && rt.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ITE {
-                        cond: rc,
-                        iffalse: rf,
-                        iftrue: rt,
-                    }),
-                )
+                ExprInner::ITE {
+                    cond: rc.unwrap_or_else(|| cond.clone()),
+                    iffalse: rf.unwrap_or_else(|| iffalse.clone()),
+                    iftrue: rt.unwrap_or_else(|| iftrue.clone()),
+                }
             }
             ExprInner::Extract {
                 base,
                 offset,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                if !cb && !co {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                if rb.is_none() && ro.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Extract {
-                        base: rb,
-                        offset: ro,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Extract {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Insert {
                 base,
@@ -1093,53 +1050,35 @@ impl AilExpression {
                 value,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                let (cv, rv) = walk(value);
-                if !cb && !co && !cv {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                let rv = walk(value);
+                if rb.is_none() && ro.is_none() && rv.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Insert {
-                        base: rb,
-                        offset: ro,
-                        value: rv,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Insert {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    value: rv.unwrap_or_else(|| value.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Call {
                 target,
                 args,
                 arg_vvars,
             } => {
-                let (ct, rt) = walk(target);
-                let (ca, ra) = match args {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                let (cav, rav) = match arg_vvars {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                if !ct && !ca && !cav {
-                    return (false, self.clone());
+                let rt = walk(target);
+                let ra = args.as_deref().and_then(walk_vec);
+                let rav = arg_vvars.as_deref().and_then(walk_vec);
+                if rt.is_none() && ra.is_none() && rav.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Call {
-                        target: rt,
-                        args: ra,
-                        arg_vvars: rav,
-                    }),
-                )
+                ExprInner::Call {
+                    target: rt.unwrap_or_else(|| target.clone()),
+                    args: ra.or_else(|| args.clone()),
+                    arg_vvars: rav.or_else(|| arg_vvars.clone()),
+                }
             }
             ExprInner::DirtyExpression(boxed_) => {
                 let DirtyExpr {
@@ -1150,47 +1089,28 @@ impl AilExpression {
                     maddr,
                     msize,
                 } = &**boxed_;
-                let (co, ro) = walk_vec(operands);
-                let (cg, rg) = walk_opt(guard);
-                let (cm, rm) = walk_opt(maddr);
-                if !co && !cg && !cm {
-                    return (false, self.clone());
+                let ro = walk_vec(operands);
+                let rg = walk_opt(guard);
+                let rm = walk_opt(maddr);
+                if ro.is_none() && rg.is_none() && rm.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::DirtyExpression(Box::new(DirtyExpr {
-                        callee: callee.clone(),
-                        operands: ro,
-                        guard: rg,
-                        mfx: mfx.clone(),
-                        maddr: rm,
-                        msize: *msize,
-                    }))),
-                )
+                ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                    callee: callee.clone(),
+                    operands: ro.unwrap_or_else(|| operands.clone()),
+                    guard: rg.or_else(|| guard.clone()),
+                    mfx: mfx.clone(),
+                    maddr: rm.or_else(|| maddr.clone()),
+                    msize: *msize,
+                }))
             }
-            ExprInner::VEXCCallExpression { callee, operands } => {
-                let (co, ro) = walk_vec(operands);
-                if !co {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::VEXCCallExpression {
-                        callee: callee.clone(),
-                        operands: ro,
-                    }),
-                )
-            }
-            ExprInner::ComboRegister { registers } => {
-                let (cr, rr) = walk_vec(registers);
-                if !cr {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ComboRegister { registers: rr }),
-                )
-            }
+            ExprInner::VEXCCallExpression { callee, operands } => ExprInner::VEXCCallExpression {
+                callee: callee.clone(),
+                operands: walk_vec(operands)?,
+            },
+            ExprInner::ComboRegister { registers } => ExprInner::ComboRegister {
+                registers: walk_vec(registers)?,
+            },
             ExprInner::Struct(boxed_) => {
                 let StructExpr {
                     name,
@@ -1200,114 +1120,45 @@ impl AilExpression {
                 } = &**boxed_;
                 // Walk the value map; rebuild only if any field needs
                 // replacement. Offsets/names are scalar metadata.
-                let mut changed = false;
-                let mut new_fields: IndexMap<i64, Arc<AilExpression>> =
-                    IndexMap::with_capacity(fields.len());
-                for (off, e) in fields {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.insert(*off, Arc::new(r));
-                    } else {
-                        new_fields.insert(*off, e.clone());
-                    }
+                let replaced: Vec<_> = fields.values().map(walk).collect();
+                if replaced.iter().all(Option::is_none) {
+                    return None;
                 }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Struct(Box::new(StructExpr {
-                        name: name.clone(),
-                        fields: new_fields,
-                        field_offsets: field_offsets.clone(),
-                        field_names: field_names.clone(),
-                    }))),
-                )
+                let new_fields: IndexMap<i64, Arc<AilExpression>> = fields
+                    .iter()
+                    .zip(replaced)
+                    .map(|((off, e), r)| (*off, r.unwrap_or_else(|| e.clone())))
+                    .collect();
+                ExprInner::Struct(Box::new(StructExpr {
+                    name: name.clone(),
+                    fields: new_fields,
+                    field_offsets: field_offsets.clone(),
+                    field_names: field_names.clone(),
+                }))
             }
-            ExprInner::RustEnum { name, fields } => {
-                let mut changed = false;
-                let mut new_fields: Vec<Arc<AilExpression>> = Vec::with_capacity(fields.len());
-                for f in fields {
-                    let (c, r) = f.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.push(Arc::new(r));
-                    } else {
-                        new_fields.push(f.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::RustEnum {
-                        name: name.clone(),
-                        fields: new_fields,
-                    }),
-                )
-            }
-            ExprInner::Array { elements } => {
-                let mut changed = false;
-                let mut new_elements: Vec<Arc<AilExpression>> = Vec::with_capacity(elements.len());
-                for e in elements {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_elements.push(Arc::new(r));
-                    } else {
-                        new_elements.push(e.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Array {
-                        elements: new_elements,
-                    }),
-                )
-            }
+            ExprInner::RustEnum { name, fields } => ExprInner::RustEnum {
+                name: name.clone(),
+                fields: walk_vec(fields)?,
+            },
+            ExprInner::Array { elements } => ExprInner::Array {
+                elements: walk_vec(elements)?,
+            },
             ExprInner::FunctionLikeMacro {
                 name,
                 delimiter,
                 args,
-            } => {
-                let Some(l) = args else {
-                    return (false, self.clone());
-                };
-                let mut changed = false;
-                let mut new_args: Vec<Arc<AilExpression>> = Vec::with_capacity(l.len());
-                for a in l {
-                    let (c, r) = a.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_args.push(Arc::new(r));
-                    } else {
-                        new_args.push(a.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::FunctionLikeMacro {
-                        name: name.clone(),
-                        delimiter: delimiter.clone(),
-                        args: Some(new_args),
-                    }),
-                )
-            }
+            } => ExprInner::FunctionLikeMacro {
+                name: name.clone(),
+                delimiter: delimiter.clone(),
+                args: Some(walk_vec(args.as_deref()?)?),
+            },
             ExprInner::Phi { src_and_vvars } => {
                 // Phi entries hold ``VirtualVariable`` expressions in
                 // the vvar slot; ``replace_ail(old, new)`` is meaningful
                 // only when ``new`` is itself a ``VirtualVariable`` (Phi
                 // semantics require the slot to stay a VVar or None).
                 if !matches!(new.inner, ExprInner::VirtualVariable { .. }) {
-                    return (false, self.clone());
+                    return None;
                 }
                 let mut changed = false;
                 let new_entries: Vec<PhiEntry> = src_and_vvars
@@ -1330,14 +1181,11 @@ impl AilExpression {
                     })
                     .collect();
                 if !changed {
-                    return (false, self.clone());
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Phi {
-                        src_and_vvars: new_entries,
-                    }),
-                )
+                ExprInner::Phi {
+                    src_and_vvars: new_entries,
+                }
             }
             ExprInner::IRegister {
                 reg_offset,
@@ -1345,25 +1193,17 @@ impl AilExpression {
                 array_bias,
                 array_n_elems,
                 array_shift,
-            } => {
-                let (c, r) = walk(reg_offset);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::IRegister {
-                        reg_offset: r,
-                        array_base: *array_base,
-                        array_bias: *array_bias,
-                        array_n_elems: *array_n_elems,
-                        array_shift: *array_shift,
-                    }),
-                )
-            }
+            } => ExprInner::IRegister {
+                reg_offset: walk(reg_offset)?,
+                array_base: *array_base,
+                array_bias: *array_bias,
+                array_n_elems: *array_n_elems,
+                array_shift: *array_shift,
+            },
             // Leaf-like variants (no operand subtrees to recurse into).
-            _ => (false, self.clone()),
-        }
+            _ => return None,
+        };
+        Some(self.rebuilt(inner))
     }
 
     /// Recursive ``has_atom`` -- walk operand subtrees looking for a
@@ -4094,14 +3934,14 @@ impl Expression {
         if slf.get().expr.eq_ail(&old_expr.get().expr) {
             return Ok((true, new_expr.clone().into_any().unbind()));
         }
-        let (changed, rebuilt) = slf
+        match slf
             .get()
             .expr
-            .replace_ail(&old_expr.get().expr, &new_expr.get().expr);
-        if !changed {
-            return Ok((false, slf.clone().into_any().unbind()));
+            .replace_ail(&old_expr.get().expr, &new_expr.get().expr)
+        {
+            Some(rebuilt) => Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any())),
+            None => Ok((false, slf.clone().into_any().unbind())),
         }
-        Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any()))
     }
 
     /// ``has_atom(atom, identity=True)`` -- recursive subtree search.
