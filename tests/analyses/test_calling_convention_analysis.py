@@ -1119,6 +1119,26 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert cc.prototype is not None
         assert len(cc.prototype.args) == 1
 
+    def test_complete_calling_conventions_function_filters(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        max_size, max_blocks = 64, 6
+        ccc = proj.analyses.CompleteCallingConventions(
+            cfg=cfg.model, max_function_size=max_size, max_function_blocks=max_blocks, auto_start=False
+        )
+        expected = set()
+        skipped = 0
+        for func in cfg.kb.functions.values():
+            if func.is_alignment or (func.calling_convention is not None and func.prototype is not None):
+                continue
+            size = sum(block.size for block in func.blocks if block.size is not None)
+            if size > max_size or len(func.block_addrs_set) > max_blocks:
+                skipped += 1
+                continue
+            expected.add(func.addr)
+        assert skipped > 0
+        assert set(ccc._func_addrs) == expected
+
     def test_plt_stub_keeps_the_prototype_source_of_its_target(self):
         bin_path = os.path.join(test_location, "x86_64", "ALLSTAR_android-libzipfile-dev_liblog.so.0.21.0")
         proj, cfg = load_project_with_scoped_cfg(
