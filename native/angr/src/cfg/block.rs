@@ -150,8 +150,8 @@ struct Ctx<'py> {
     md_store: Bound<'py, MemoryDataStore>,
     xref_store: Bound<'py, XRefStore>,
     insn_to_data: Bound<'py, InsnDataMap>,
-    /// `(time.perf_counter, PROGRESS_NOTIFY_INTERVAL)` when CFGFast reports progress.
-    progress: Option<(Bound<'py, PyAny>, f64)>,
+    /// `PROGRESS_NOTIFY_INTERVAL` when CFGFast reports progress.
+    progress: Option<f64>,
     /// `kb.propagations`
     propagations: Bound<'py, PyAny>,
     /// ARM: `_decoding_assumptions`, `_decoding_assumption_relations`, `_function_prologue_addrs`
@@ -444,6 +444,8 @@ pub struct BlockScanner {
     qe: QueueEmptyStats,
     /// Functions whose returning status was decided here. `flush` marks their Python views dirty.
     dirty_views: Vec<u64>,
+    /// When the last call to `_calculate_progress_and_notify` returned. None before the first call.
+    last_progress_call: Option<Instant>,
     /// Nanoseconds spent in: lifting, Python callbacks, flushes.
     t_lift: std::sync::atomic::AtomicU64,
     t_callback: std::sync::atomic::AtomicU64,
@@ -567,15 +569,11 @@ impl BlockScanner {
         let progress = if cfg.getattr(intern!(py, "_show_progressbar"))?.is_truthy()?
             || !cfg.getattr(intern!(py, "_progress_callback"))?.is_none()
         {
-            let interval: f64 = py
-                .import(intern!(py, "angr.analyses.cfg.cfg_fast"))?
-                .getattr("PROGRESS_NOTIFY_INTERVAL")?
-                .extract()?;
-            Some((
-                py.import(intern!(py, "time"))?
-                    .getattr(intern!(py, "perf_counter"))?,
-                interval,
-            ))
+            Some(
+                py.import(intern!(py, "angr.analyses.cfg.cfg_fast"))?
+                    .getattr("PROGRESS_NOTIFY_INTERVAL")?
+                    .extract()?,
+            )
         } else {
             None
         };
@@ -3031,6 +3029,7 @@ impl BlockScanner {
             t_lift: Default::default(),
             t_callback: Default::default(),
             t_flush: Default::default(),
+            last_progress_call: None,
         })
     }
 
@@ -3645,19 +3644,16 @@ impl BlockScanner {
                 let mut s = self.scan.bind(py).borrow_mut();
                 s.deregister_job(rec.func_addr, &rec);
             }
-            if let Some((perf_counter, interval)) = &ctx.progress {
-                // _calculate_progress_and_notify's own throttle, checked here to save the call
-                let now: f64 = perf_counter.call0()?.extract()?;
-                let last: f64 = ctx
-                    .cfg
-                    .getattr(intern!(py, "_last_progress_notify"))?
-                    .extract()?;
-                if now - last >= *interval {
-                    self.call_cfg(ctx, |cfg| {
-                        cfg.call_method0(intern!(py, "_calculate_progress_and_notify"))
-                            .map(drop)
-                    })?;
-                }
+            if let Some(interval) = ctx.progress
+                && self
+                    .last_progress_call
+                    .is_none_or(|last| last.elapsed().as_secs_f64() >= interval)
+            {
+                self.call_cfg(ctx, |cfg| {
+                    cfg.call_method0(intern!(py, "_calculate_progress_and_notify"))
+                        .map(drop)
+                })?;
+                self.last_progress_call = Some(Instant::now());
             }
             self.scan.bind(py).borrow_mut().pop_front(rec.addr);
             processed += 1;
