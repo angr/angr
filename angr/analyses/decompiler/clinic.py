@@ -2660,11 +2660,17 @@ class Clinic(Analysis, Serializable):
                 else:
                     call_block = ailment.Block(self.new_block_addr(), 1, statements=[call_stmt])
                     ail_graph.add_edge(block, call_block)
-                    setattr(
-                        last_stmt,
-                        slot_name,
-                        ailment.Expr.Const(target.idx, call_block.addr, target.bits, **target.tags),
+                    new_target = ailment.Expr.Const(target.idx, call_block.addr, target.bits, **target.tags)
+                    last_stmt = ailment.Stmt.ConditionalJump(
+                        last_stmt.idx,
+                        last_stmt.condition,
+                        new_target if slot_name == "true_target" else last_stmt.true_target,
+                        new_target if slot_name == "false_target" else last_stmt.false_target,
+                        true_target_idx=last_stmt.true_target_idx,
+                        false_target_idx=last_stmt.false_target_idx,
+                        **last_stmt.tags,
                     )
+                    block.statements[-1] = last_stmt
 
                 call_blocks.add((call_block.addr, call_block.idx))
                 if target_func.returning:
