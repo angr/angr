@@ -62,11 +62,13 @@ class BlockScanner:
         analyzer: ReturningAnalyzer,
         completed_filter: int,
         seed_stage: tuple[bool, bool, bool, bool] | None = None,
+        discard_overridden: bool = True,
     ) -> None:
         """
         Run the queue-empty stages here when ``run`` is told so. ``completed_filter`` is the
         ``ScanState.take_completed`` filter. ``seed_stage`` is ``(_use_eh_frame, _use_function_prologues,
         _force_complete_scan, _force_smart_scan)``, or None when CFGFast runs ``_queue_empty_seed_stage``.
+        ``discard_overridden`` tells whether a subclass of CFGFast overrides ``_discard_constant_propagations``.
         """
     def run(self, cfg: Any, budget_ns: int | None = None, queue_empty: bool = False, resume: int = 0) -> int:
         """

@@ -810,7 +810,7 @@ impl ResolverChain {
     }
 
     /// `CFGFast._function_completed` for the resolvers: they drop what they cached for these functions.
-    fn functions_completed(&mut self, func_addrs: Vec<u64>) {
+    pub fn functions_completed(&mut self, func_addrs: Vec<u64>) {
         for e in self.timeless.iter_mut().chain(self.deferred.iter_mut()) {
             if let Entry::Rust { imp, .. } = e {
                 imp.functions_completed(&func_addrs);
