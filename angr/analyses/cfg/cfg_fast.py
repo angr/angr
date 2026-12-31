@@ -2916,7 +2916,20 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
         """
         arch = self.project.arch
         extra_starts = set(self._extra_function_starts) if self._extra_function_starts else set()
-        for func_addr in list(self.kb.functions):
+        func_addrs = list(self.kb.functions)
+        entry_jumps = self.model.graph.sole_boring_successors(func_addrs)
+        if entry_jumps is not None:
+            # An ARM function may still find its entry block at the address with the other THUMB bit
+            func_addrs = [
+                func_addr
+                for func_addr, target_addr in entry_jumps
+                if (
+                    is_arm_arch(arch)
+                    if target_addr is None
+                    else get_real_address_if_arm(arch, target_addr) < get_real_address_if_arm(arch, func_addr)
+                )
+            ]
+        for func_addr in func_addrs:
             entry = self.model.get_any_node(func_addr)
             if entry is None:
                 continue

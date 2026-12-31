@@ -3662,6 +3662,40 @@ impl CfgGraph {
             .collect())
     }
 
+    /// Find the nodes whose only out-edge that is not a fake return is a Boring edge. Each address stands for the
+    /// first node at the address. Returns `(addr, successor address)` for each node that is found, and `(addr, None)`
+    /// for each address without a node.
+    pub fn sole_boring_successors(&self, addrs: Vec<u64>) -> PyResult<Vec<(u64, Option<u64>)>> {
+        let mut g = self.lock()?;
+        let boring = g.store.jk_index.get("Ijk_Boring").copied();
+        let fakeret = g.store.jk_index.get("Ijk_FakeRet").copied();
+        let mut out = Vec::new();
+        for addr in addrs {
+            let Some(idx) = g.store.first_node_at_addr(addr)? else {
+                out.push((addr, None));
+                continue;
+            };
+            let mut count = 0;
+            let mut target = None;
+            for (dst, e) in g.store.out_edges_rec(idx)? {
+                let jk = (e.has(PRESENT_JUMPKIND) && e.jk != NO_JK).then_some(e.jk);
+                if jk.is_some() && jk == fakeret {
+                    continue;
+                }
+                count += 1;
+                if jk.is_some() && jk == boring {
+                    target = Some(dst);
+                }
+            }
+            if count == 1
+                && let Some(dst) = target
+            {
+                out.push((addr, Some(g.store.node_key(dst)?.0)));
+            }
+        }
+        Ok(out)
+    }
+
     /// `(src, jumpkind)` of every in-edge.
     pub fn in_edges_jumpkinds<'py>(
         &self,

@@ -1203,6 +1203,18 @@ class SpillingCFG:
         node_of_id = self._node_of_id
         return [(node_of_id(dst_id), jk) for dst_id, jk in self._graph.out_edges_jumpkinds(idx)]
 
+    def sole_boring_successors(self, addrs: list[int]) -> list[tuple[int, int | None]] | None:
+        """
+        Find the nodes whose only out-edge that is not a fake return is a Boring edge. Each address stands for the
+        first node at the address.
+
+        :return: `(addr, successor address)` for each node that is found, and `(addr, None)` for each address without
+                 a node. None if the nodes of this graph do not have integer addresses.
+        """
+        if self._addr_type != "int":
+            return None
+        return self._graph.sole_boring_successors(addrs)
+
     def predecessors_and_jumpkinds(self, node: CFGNode) -> list[tuple[CFGNode, str | None]]:
         """`(predecessor, jumpkind)` of every in-edge, without building edge-data dicts."""
         idx = self._id_of_node(node)
