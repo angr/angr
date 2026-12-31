@@ -612,6 +612,26 @@ class TestConstraintToSI(unittest.TestCase):
         assert [o.size() for o, _ in reps] == [8]
         assert sorted(claripy.vsa.eval(reps[0][1], 256)) == [*range(0x31), *range(0xF0, 0x100)]
 
+    def test_bound_on_the_low_bits_does_not_bound_the_high_bits(self):
+        # The code is `tst r3, #0x7f; beq`, and the table is indexed with `(r3 & 0xff00) >> 8`
+        r3 = claripy.BVS("r3", 32)
+        sat, reps = constraint_to_si((r3 & 0x7F) == 0)
+        assert sat
+        index, low_bits = claripy.LShR(r3, 8)[7:0], r3[6:0]
+        for o, n in reps:
+            index, low_bits = claripy.replace(index, o, n), claripy.replace(low_bits, o, n)
+        assert list(claripy.vsa.eval(low_bits, 2)) == [0]
+        assert (claripy.vsa.min(index), claripy.vsa.max(index)) == (0, 0xFF)
+
+    def test_bound_on_a_single_bit(self):
+        # The code is `bt ecx, 2; jae`
+        ecx = claripy.BVS("ecx", 32)
+        sat, reps = constraint_to_si(claripy.LShR(ecx, 2)[0:0] == 1)
+        assert sat
+        bound = next(n for o, n in reps if o is ecx)
+        assert (claripy.vsa.min(bound[2:0]), claripy.vsa.max(bound[2:0])) == (4, 7)
+        assert claripy.vsa.max(bound) == 0xFFFFFFFF
+
     def test_assumption_alone_does_not_bound_a_moved_value(self):
         x = claripy.BVS("x", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 69, 151))
         k = claripy.BVS("k", 8).annotate(claripy.annotation.StridedIntervalAnnotation(1, 0x1E, 0x9B))

@@ -3679,6 +3679,10 @@ class TestJumpTableResolverUnknownHighBits(unittest.TestCase):
         path = os.path.join("riscv", "asterisk-libasteriskpj.so.2")
         assert self._entry_count(path, 0x4B4722, 0x4B5080, 0x4B4788) == 22
 
+    def test_index_that_is_a_tag_without_zero(self):
+        # The index is `(rbx & 7) - 1` after a check that the tag `rbx & 7` is not zero
+        assert self._entry_count(os.path.join("x86_64", "ALLSTAR_alex_alex"), 0x44C230, 0x44C400, 0x44C280) == 7
+
     def test_index_after_two_bit_tests(self):
         # `cmp ecx, 0x10; jl`, and then `bt ecx, 2; jae; sub ecx, 4` and `bt ecx, 3; jae; sub ecx, 8`
         path = os.path.join("i386", "test_arrays.exe")
