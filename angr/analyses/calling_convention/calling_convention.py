@@ -64,6 +64,7 @@ from angr.sim_type import (
     cpp_decl_specifies_return_type,
     mangled_long_double_as_double,
     parse_cpp_file,
+    wchar_t_type,
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils.constants import DEFAULT_STATEMENT
@@ -562,7 +563,8 @@ class CallingConventionAnalysis(Analysis):
         :param name:    The demangled name of the function.
         :return:        A tuple of the calling convention, the function type, and the library name if available.
         """
-        parsed, _ = parse_cpp_file(name)
+        os_name = self.project.simos.name if self.project.simos is not None else None
+        parsed, _ = parse_cpp_file(name, predefined_types={"wchar_t": wchar_t_type(self.project.arch, os_name)})
         if not parsed or len(parsed) != 1:
             return None
         proto = mangled_long_double_as_double(next(iter(parsed.values())), self.project.arch)
@@ -1331,11 +1333,14 @@ class CallingConventionAnalysis(Analysis):
     ) -> set[SimRegArg | SimStackArg]:
         """
         Normalize FP sub-registers (``xmm0lq`` -> ``xmm0``, ``s0`` -> ``d0``) so they match FP_ARG_REGS, and on
-        AMD64/X86 expand GPR sub-registers (``edi`` -> ``rdi``).
+        AMD64/X86/AArch64 expand GPR sub-registers (``edi`` -> ``rdi``, ``w0`` -> ``x0``), which ``SimCC._match``
+        would otherwise drop as registers that pass no argument.
 
         On S390X with ``for_matching``, also expand GPR sub-registers (``r2_32`` -> ``r2``) and move stack args that
         sit in the low half of a big-endian 8-byte slot (``[0xa4]``) to the slot (``[0xa0]``), which is what
         ``SimCC._match`` knows.
+
+        On AArch64 keep the argument width when renaming a sub-register (e.g., ``w1`` becomes a 32-bit ``x1``).
         """
 
         if isinstance(self.project.arch, archinfo.ArchS390X):
@@ -1355,12 +1360,14 @@ class CallingConventionAnalysis(Analysis):
                         if arg not in new_input_args:
                             new_input_args.add(arg)
                         continue
-                elif a.size < self.project.arch.bytes and self.project.arch.name != "AARCH64":
+                elif a.size < self.project.arch.bytes:
+                    # On AArch64 the lifter reads all of x0 even for a 32-bit operation, so w0 is read only through
+                    # the footprint of a callee's 32-bit argument, such as the fd a syscall wrapper passes on.
                     full_reg_offset, full_reg_size = get_reg_offset_base_and_size(
                         reg_offset, self.project.arch, size=reg_size
                     )
                     full_reg_name = self.project.arch.translate_register_name(full_reg_offset, size=full_reg_size)
-                    arg = SimRegArg(full_reg_name, full_reg_size)
+                    arg = SimRegArg(full_reg_name, a.size if self.project.arch.name == "AARCH64" else full_reg_size)
                     if arg not in new_input_args:
                         new_input_args.add(arg)
                     continue
@@ -1723,9 +1730,10 @@ class CallingConventionAnalysis(Analysis):
                     if id(lib) not in seen and not isinstance(lib, SimSyscallLibrary):
                         seen.add(id(lib))
                         libs.append(lib)
+        os_name = self.project.simos.name if self.project.simos is not None else None
         for lib in libs:
             if lib.has_prototype(name):
-                proto = lib.get_prototype(name, arch=self.project.arch)
+                proto = lib.get_prototype(name, arch=self.project.arch, os_name=os_name)
                 if proto is not None:
                     return proto
         return None

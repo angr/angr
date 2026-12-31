@@ -37,7 +37,8 @@ class StaticHooker(Analysis):
 
             for lib in libs:
                 if lib.has_implementation(func.name):
-                    proc = lib.get(func.name, self.project.arch)
+                    os_name = self.project.simos.name if self.project.simos is not None else None
+                    proc = lib.get(func.name, self.project.arch, os_name=os_name)
                     self.results[func.rebased_addr] = proc
                     if self.project.is_hooked(func.rebased_addr):
                         l.debug("Skipping %s at %#x, already hooked", func.name, func.rebased_addr)

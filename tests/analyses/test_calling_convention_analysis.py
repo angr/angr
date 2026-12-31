@@ -24,6 +24,7 @@ from angr.analyses.complete_calling_conventions import (
 )
 from angr.calling_conventions import (
     SimCC,
+    SimCCAArch64,
     SimCCCdecl,
     SimCCMicrosoftAMD64,
     SimCCMicrosoftAMD64NoStructReturn,
@@ -44,6 +45,7 @@ from angr.sim_type import (
     SimTypeInt,
     SimTypeLongLong,
     SimTypePointer,
+    SimTypeShort,
 )
 from angr.utils.graph import GraphUtils
 from angr.utils.ssa import get_reg_offset_base
@@ -119,6 +121,47 @@ class TestCallingConventionAnalysis(unittest.TestCase):
                 )
                 assert analysis._func_addrs == expected[::-1]
                 assert list(graph.edges(keys=True)) == before
+
+    def test_demangled_wchar_t_has_the_target_size(self):
+        # std::ctype<wchar_t>::do_toupper(wchar_t) const, in a Linux libstdc++ and in a MinGW executable
+        for binary, addr, arg_type, bits in (
+            (os.path.join(test_location, "x86_64", "libstdc++.so.6"), 0x4C80C0, SimTypeInt, 32),
+            (os.path.join(test_location, "x86_64", "windows", "simple_crackme_x64.exe"), 0x428C80, SimTypeShort, 16),
+        ):
+            project, _ = load_project_with_scoped_cfg(binary, addr, project_kwargs={"auto_load_libs": False})
+            prototype = project.kb.functions[addr].prototype
+            assert prototype is not None
+            assert isinstance(prototype.args[1], arg_type)
+            assert prototype.args[1].size == bits
+
+    def test_aarch64_32bit_register_args_are_kept(self):
+        # FactCollector sees x0, w1, w2 for socket and w0 for umask. The w reads must keep their width.
+        binary = os.path.join(test_location, "aarch64", "libc.so.6")
+        project = angr.Project(binary, auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        project.analyses.CompleteCallingConventions(recover_variables=True, cfg=cfg.model)
+        for name, count, w_args in (("socket", 3, (1, 2)), ("umask", 1, (0,))):
+            prototype = project.kb.functions[name].prototype
+            assert prototype is not None
+            assert len(prototype.args) == count
+            assert all(prototype.args[i].size == 32 for i in w_args)
+
+    def test_aarch64_argument_register_clobbered_by_call(self):
+        # ctime_r calls localtime_r and then asctime_r without touching x2. Model a third argument
+        # on each call in turn. Only the first call can read the value of w2 on entry to ctime_r.
+        binary = os.path.join(test_location, "aarch64", "libc.so.6")
+        project = angr.Project(binary, auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True)
+        caller = cfg.functions["ctime_r"]
+        first, second = cfg.functions["localtime_r"], cfg.functions["asctime_r"]
+        ptr = SimTypePointer(SimTypeBottom())
+        for extra in (first, second):
+            for callee in (first, second):
+                callee.calling_convention = SimCCAArch64(project.arch)
+                args = [ptr, ptr, SimTypeInt()] if callee is extra else [ptr, ptr]
+                callee.prototype = SimTypeFunction(args, ptr).with_arch(project.arch)
+            facts = project.analyses.FunctionFactCollector(caller)
+            assert (SimRegArg("w2", 4) in facts.input_args) == (extra is first)
 
     def test_itanium_qualified_free_function_does_not_gain_this(self):
         """Machine facts must disambiguate namespace functions from members."""
