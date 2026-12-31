@@ -152,6 +152,8 @@ struct Ctx<'py> {
     insn_to_data: Bound<'py, InsnDataMap>,
     /// `PROGRESS_NOTIFY_INTERVAL` when CFGFast reports progress.
     progress: Option<f64>,
+    /// `kb.propagations`
+    propagations: Bound<'py, PyAny>,
     /// ARM: `_decoding_assumptions`, `_decoding_assumption_relations`, `_function_prologue_addrs`
     arm: Option<ArmCtx<'py>>,
 }
@@ -193,6 +195,8 @@ struct QueueEmpty {
     analyzer: Py<ReturningAnalyzer>,
     /// The `ScanState.take_completed` filter.
     completed_filter: u8,
+    /// Whether a subclass of CFGFast overrides `_discard_constant_propagations`.
+    discard_overridden: bool,
     /// None when CFGFast runs `_queue_empty_seed_stage`.
     seed: Option<SeedStage>,
 }
@@ -620,6 +624,9 @@ impl BlockScanner {
                 .getattr(intern!(py, "_insn_to_data"))?
                 .cast_into::<InsnDataMap>()?,
             progress,
+            propagations: cfg
+                .getattr(intern!(py, "kb"))?
+                .getattr(intern!(py, "propagations"))?,
             arm: if self.conf.arch == ArchKind::Arm {
                 Some(ArmCtx {
                     assumptions: cfg.getattr(intern!(py, "_decoding_assumptions"))?,
@@ -634,7 +641,12 @@ impl BlockScanner {
 
     /// Hands buffered effects to Python; must run before any Python code that may read them.
     fn flush(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
-        if self.cfb_blocks.as_ref().is_none_or(Vec::is_empty)
+        self.flush_effects(ctx, true)
+    }
+
+    /// Hands buffered effects to Python. The new blocks of the CFBlanket stay buffered when `with_cfb` is false.
+    fn flush_effects(&mut self, ctx: &Ctx<'_>, with_cfb: bool) -> PyResult<()> {
+        if (!with_cfb || self.cfb_blocks.as_ref().is_none_or(Vec::is_empty))
             && self.new_node_addrs.is_empty()
             && self.data_refs.is_empty()
             && self.dirty_views.is_empty()
@@ -642,7 +654,7 @@ impl BlockScanner {
             return Ok(());
         }
         let t0 = Instant::now();
-        let r = self.flush_inner(ctx);
+        let r = self.flush_inner(ctx, with_cfb);
         self.t_flush.fetch_add(
             t0.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -652,9 +664,10 @@ impl BlockScanner {
         self.sync_mirrors(ctx)
     }
 
-    fn flush_inner(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
+    fn flush_inner(&mut self, ctx: &Ctx<'_>, with_cfb: bool) -> PyResult<()> {
         let py = ctx.cfg.py();
-        if let Some(blocks) = &mut self.cfb_blocks
+        if with_cfb
+            && let Some(blocks) = &mut self.cfb_blocks
             && !blocks.is_empty()
         {
             let blocks = std::mem::take(blocks);
@@ -3034,17 +3047,20 @@ impl BlockScanner {
 
     /// Run the queue-empty stages here when `run` is told so. `completed_filter` is the `ScanState.take_completed`
     /// filter. `seed_stage` is `(_use_eh_frame, _use_function_prologues, _force_complete_scan, _force_smart_scan)`,
-    /// or None when CFGFast runs `_queue_empty_seed_stage`.
-    #[pyo3(signature = (analyzer, completed_filter, seed_stage=None))]
+    /// or None when CFGFast runs `_queue_empty_seed_stage`. `discard_overridden` tells whether a subclass of CFGFast
+    /// overrides `_discard_constant_propagations`.
+    #[pyo3(signature = (analyzer, completed_filter, seed_stage=None, discard_overridden=true))]
     fn set_queue_empty(
         &mut self,
         analyzer: Py<ReturningAnalyzer>,
         completed_filter: u8,
         seed_stage: Option<(bool, bool, bool, bool)>,
+        discard_overridden: bool,
     ) {
         self.queue_empty = Some(QueueEmpty {
             analyzer,
             completed_filter,
+            discard_overridden,
             seed: seed_stage.map(|(eh, prologues, complete, smart)| SeedStage {
                 use_eh_frame: eh,
                 use_function_prologues: prologues,
@@ -3210,7 +3226,11 @@ impl BlockScanner {
     /// `CFGFast._make_completed_functions`
     fn make_completed_functions(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
         let py = ctx.cfg.py();
-        let Some(filter) = self.queue_empty.as_ref().map(|q| q.completed_filter) else {
+        let Some((filter, discard_overridden)) = self
+            .queue_empty
+            .as_ref()
+            .map(|q| (q.completed_filter, q.discard_overridden))
+        else {
             return Ok(());
         };
         let completed = self.scan.bind(py).borrow_mut().take_completed(
@@ -3229,13 +3249,28 @@ impl BlockScanner {
         self.qe.b_newly_completed += newly_completed.len() as u64;
         self.qe.b_candidates += candidates.len() as u64;
         if !newly_completed.is_empty() {
-            self.call_cfg(ctx, |cfg| {
-                cfg.call_method1(
-                    intern!(py, "_discard_constant_propagations"),
-                    (newly_completed,),
-                )
-                .map(drop)
-            })?;
+            let chain_only = !discard_overridden
+                && ctx
+                    .propagations
+                    .call_method0(intern!(py, "is_empty"))?
+                    .extract()?;
+            if chain_only {
+                // There is no propagation result, so we only update the resolver chain
+                if let Some(h) = &self.ijr {
+                    h.chain
+                        .bind(py)
+                        .borrow_mut()
+                        .functions_completed(newly_completed);
+                }
+            } else {
+                self.call_cfg(ctx, |cfg| {
+                    cfg.call_method1(
+                        intern!(py, "_discard_constant_propagations"),
+                        (newly_completed,),
+                    )
+                    .map(drop)
+                })?;
+            }
         }
         for func_addr in candidates {
             self.call_cfg(ctx, |cfg| {
@@ -3512,7 +3547,8 @@ impl BlockScanner {
     /// The force scan of `_queue_empty_seed_stage` up to the address of the next job.
     fn force_scan_addr(&mut self, ctx: &Ctx<'_>, smart: bool) -> PyResult<Option<u64>> {
         let py = ctx.cfg.py();
-        self.flush(ctx)?;
+        // We only need the new memory data here
+        self.flush_effects(ctx, false)?;
         if !self.new_memory_data_addrs.bind(py).is_empty()
             || ctx
                 .cfg

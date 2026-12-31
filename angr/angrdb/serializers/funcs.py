@@ -151,7 +151,9 @@ class FunctionManagerSerializer:
             block_addrs = FunctionParser.local_block_addrs_from_cmsg(cmsg)
             funcs.set_func_block_count(addr, len(block_addrs))
 
-            funcs.set_function_flags(addr, function_flags(cmsg.is_syscall, cmsg.is_simprocedure, cmsg.alignment))
+            funcs.set_function_flags(
+                addr, function_flags(cmsg.is_syscall, cmsg.is_simprocedure, cmsg.alignment, cmsg.is_plt)
+            )
             funcs.set_func_tags(addr, tuple(cmsg.tags))
             if cmsg.graph_blob:
                 size_info[addr] = FunctionGraph.size_info_from_bytes(cmsg.graph_blob)

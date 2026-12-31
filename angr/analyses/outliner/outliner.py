@@ -6,7 +6,16 @@ from collections import defaultdict
 import networkx
 
 from angr.ailment import Address, Block
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    Phi,
+    Symbol,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.decompiler.utils import replace_statement
@@ -246,7 +255,7 @@ class Outliner(Analysis):
         callee_arg_vvars_copy = [arg_vvar.copy() for arg_vvar in callee_arg_vvars]
         call_expr = Call(
             None,
-            f"outlined_func_{src_node.addr:x}",
+            Symbol(None, f"outlined_func_{src_node.addr:x}"),
             # Const(None, None, src_node.addr, 64),
             args=callee_arg_vvars_copy,
             bits=self.project.arch.bits,

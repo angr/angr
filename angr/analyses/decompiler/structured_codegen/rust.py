@@ -3921,7 +3921,11 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
 
         try:
             # Try to handle it as a normal function call
-            target = self._handle(stmt.expr.target) if not isinstance(stmt.expr.target, str) else stmt.expr.target
+            target = (
+                self._handle(stmt.expr.target)
+                if not isinstance(stmt.expr.target, Expr.Symbol)
+                else stmt.expr.target.name
+            )
         except UnsupportedNodeTypeError:
             target = stmt.expr.target
 
@@ -4051,7 +4055,7 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
             os_name = self.project.simos.name if self.project.simos is not None else None
             call = Expr.Call(
                 stmt.idx,
-                cas_intrinsic_name(f"cmpxchg{stmt.bits}", os_name),
+                Expr.Symbol(None, cas_intrinsic_name(f"cmpxchg{stmt.bits}", os_name)),
                 args=[stmt.addr, stmt.data_lo, stmt.expd_lo],
                 bits=stmt.bits,
                 **stmt.tags,
@@ -4244,7 +4248,7 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
 
         try:
             # Try to handle it as a normal function call
-            target = self._handle(expr.target) if not isinstance(expr.target, str) else expr.target
+            target = self._handle(expr.target) if not isinstance(expr.target, Expr.Symbol) else expr.target.name
         except UnsupportedNodeTypeError:
             target = expr.target
 

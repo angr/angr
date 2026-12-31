@@ -28,6 +28,7 @@ from angr.ailment.expression import (
     Phi,
     Reinterpret,
     StackBaseOffset,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -179,7 +180,7 @@ def _iter_expr_children(expr: Expression) -> Iterator[tuple[tuple[str, int | Non
         yield ("iftrue", None), expr.iftrue
         yield ("iffalse", None), expr.iffalse
     elif isinstance(expr, Call):
-        if isinstance(expr.target, Expression):
+        if not isinstance(expr.target, Symbol):
             yield ("target", None), expr.target
         if expr.args:
             for i, arg in enumerate(expr.args):
@@ -535,8 +536,12 @@ class KnownPatternFinder(Analysis):
         for block in self._graph.nodes:
             for stmt in block.statements:
                 for _, expr in _iter_stmt_subexprs(stmt):
-                    if isinstance(expr, Call) and isinstance(expr.target, str) and expr.target in TEMPLATE_BY_CALL_NAME:
-                        out.add(expr.target)
+                    if (
+                        isinstance(expr, Call)
+                        and isinstance(expr.target, Symbol)
+                        and expr.target.name in TEMPLATE_BY_CALL_NAME
+                    ):
+                        out.add(expr.target.name)
         return out
 
     def _match_all(self) -> list[KnownPatternMatch]:
@@ -666,9 +671,9 @@ class KnownPatternFinder(Analysis):
         for block in self._graph.nodes:
             for stmt in block.statements:
                 for _, expr in _iter_stmt_subexprs(stmt):
-                    if not isinstance(expr, Call) or not isinstance(expr.target, str) or not expr.args:
+                    if not isinstance(expr, Call) or not isinstance(expr.target, Symbol) or not expr.args:
                         continue
-                    pattern = by_call.get(expr.target)
+                    pattern = by_call.get(expr.target.name)
                     if pattern is None:
                         continue
                     idx = next(
@@ -1230,8 +1235,8 @@ class KnownPatternFinder(Analysis):
         naming either matches. An indirect call resolves to nothing.
         """
         target = call.target
-        if isinstance(target, str):
-            return frozenset((target,))
+        if isinstance(target, Symbol):
+            return frozenset((target.name,))
         if not isinstance(target, Const) or not isinstance(target.value, int):
             return frozenset()
         addr = target.value
@@ -2223,7 +2228,7 @@ class KnownPatternFinder(Analysis):
         narrowing = self._result_narrowing(match, anchor)
         call = Call(
             self._next_idx(),
-            match.pattern.call_name,
+            Symbol(self._next_idx(), match.pattern.call_name),
             args=args,
             bits=narrowing[0] if narrowing is not None else match.matched_expr.bits,
             ins_addr=anchor.tags.get("ins_addr"),
@@ -2405,7 +2410,7 @@ class KnownPatternFinder(Analysis):
         ins_addr = entry_block.statements[min(entry_consumed)].tags.get("ins_addr")
         call = Call(
             self._next_idx(),
-            match.pattern.call_name,
+            Symbol(self._next_idx(), match.pattern.call_name),
             args=args,
             bits=self.project.arch.bits,
             ins_addr=ins_addr,
@@ -2554,7 +2559,7 @@ class KnownPatternFinder(Analysis):
         base_stmts: list[Statement] = []
         call = Call(
             self._next_idx(),
-            match.pattern.call_name,
+            Symbol(self._next_idx(), match.pattern.call_name),
             args=args,
             bits=self.project.arch.bits,
             ins_addr=ins_addr,
@@ -2870,7 +2875,7 @@ class KnownPatternFinder(Analysis):
 
         new_call = Call(
             self._next_idx(),
-            pattern.call_name,
+            Symbol(self._next_idx(), pattern.call_name),
             args=args,
             bits=call_bits,
             ins_addr=ins_addr if ins_addr is not None else old_call.tags.get("ins_addr"),

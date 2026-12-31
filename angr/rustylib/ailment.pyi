@@ -270,6 +270,7 @@ class ExpressionKind:
     FunctionLikeMacro: ClassVar[ExpressionKind]
     BasePointerOffset: ClassVar[ExpressionKind]
     StackBaseOffset: ClassVar[ExpressionKind]
+    Symbol: ClassVar[ExpressionKind]
     @property
     def value(self) -> int: ...
     @property
@@ -302,19 +303,13 @@ class StatementKind:
     def _from_int_py(v: int) -> StatementKind: ...
 
 class RoundingMode:
-    RM_NearestTiesEven: ClassVar[RoundingMode]
-    RM_TowardsNegativeInf: ClassVar[RoundingMode]
-    RM_TowardsPositiveInf: ClassVar[RoundingMode]
-    RM_TowardsZero: ClassVar[RoundingMode]
-    RM_NearestTiesAwayFromZero: ClassVar[RoundingMode]
-    @property
-    def value(self) -> int: ...
-    @property
-    def name(self) -> str: ...
-    def __int__(self) -> int: ...
-    def __hash__(self) -> int: ...
-    @staticmethod
-    def _from_int_py(v: int) -> RoundingMode: ...
+    """The built-in rounding mode constants: ``Const`` expressions holding a VEX ``IRRoundingMode`` value."""
+
+    RM_NearestTiesEven: ClassVar[Expression]
+    RM_TowardsNegativeInf: ClassVar[Expression]
+    RM_TowardsPositiveInf: ClassVar[Expression]
+    RM_TowardsZero: ClassVar[Expression]
+    RM_NearestTiesAwayFromZero: ClassVar[Expression]
 
 # ---------------------------------------------------------------------------
 # Expression -- single fat-enum pyclass
@@ -413,7 +408,7 @@ class Expression:
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
@@ -434,7 +429,7 @@ class Expression:
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -452,6 +447,8 @@ class Expression:
     @staticmethod
     def _new_string_literal(idx: int, data: str, bits: int, **tags: Any) -> Expression: ...
     @staticmethod
+    def _new_symbol(idx: int, name: str, **tags: Any) -> Expression: ...
+    @staticmethod
     def _new_base_pointer_offset(idx: int, bits: int, base: str, offset: Any, **tags: Any) -> Expression: ...
     @staticmethod
     def _new_stack_base_offset(idx: int, bits: int, offset: Any, **tags: Any) -> Expression: ...
@@ -468,7 +465,7 @@ class Expression:
     @staticmethod
     def _new_call(
         idx: int,
-        target: Any,
+        target: Expression,
         args: Any | None = ...,
         bits: int | None = ...,
         arg_vvars: Any | None = ...,
@@ -596,13 +593,13 @@ class Statement:
         **tags: Any,
     ) -> Statement: ...
     @staticmethod
-    def _new_jump(idx: int, target: Any, target_idx: int = ..., **tags: Any) -> Statement: ...
+    def _new_jump(idx: int, target: Expression, target_idx: int = ..., **tags: Any) -> Statement: ...
     @staticmethod
     def _new_conditional_jump(
         idx: int,
         condition: Expression,
-        true_target: Any | None,
-        false_target: Any | None,
+        true_target: Expression | None,
+        false_target: Expression | None,
         *,
         true_target_idx: int = ...,
         false_target_idx: int = ...,
@@ -955,7 +952,7 @@ class BinaryOp(Op):
     def signed(self) -> bool:
         """BinaryOp.signed"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """BinaryOp.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -971,7 +968,7 @@ class BinaryOp(Op):
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -1002,7 +999,7 @@ class Convert(Op):
     def to_type(self) -> Any:
         """Convert.to_type"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """Convert.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -1016,7 +1013,7 @@ class Convert(Op):
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         **tags: Any,
     ) -> None: ...
@@ -1096,8 +1093,8 @@ class Call(Expression):
     """
 
     @property
-    def target(self) -> Any:
-        """Call.target"""
+    def target(self) -> Expression:
+        """Call.target: a ``Symbol`` for a call to a named intrinsic, builtin or SimProcedure"""
     @property
     def args(self) -> Any: ...
     @property
@@ -1106,7 +1103,7 @@ class Call(Expression):
     def __init__(
         self,
         idx: int | None,
-        target: Any,
+        target: Expression,
         args: Any | None = ...,
         bits: int | None = ...,
         arg_vvars: Any | None = ...,
@@ -1271,6 +1268,17 @@ class StringLiteral(Expression):
         """StringLiteral.data"""
     def __init__(self, idx: int | None, data: str, bits: int, **tags: Any) -> None: ...
 
+class Symbol(Expression):
+    """A named entity with no address, such as an intrinsic or a SimProcedure.
+
+    It is the target of a call that does not go through an address: ``Call(idx, Symbol(None, "memcpy"), args)``.
+    """
+
+    @property
+    def name(self) -> str:
+        """Symbol.name"""
+    def __init__(self, idx: int, name: str, **tags: Any) -> None: ...
+
 class Struct(Expression):
     @property
     def fields(self) -> Any:
@@ -1369,7 +1377,7 @@ class Jump(Statement):
     """Jump statement: goto target"""
 
     @property
-    def target(self) -> Any:
+    def target(self) -> Expression:
         """Jump.target / ConditionalJump callers reach for true_target/false_target (distinct getters below)"""
     @property
     def target_idx(self) -> int:
@@ -1383,10 +1391,10 @@ class ConditionalJump(Statement):
     def condition(self) -> Expression:
         """ConditionalJump.condition"""
     @property
-    def true_target(self) -> Any:
+    def true_target(self) -> Expression | None:
         """ConditionalJump.true_target"""
     @property
-    def false_target(self) -> Any:
+    def false_target(self) -> Expression | None:
         """ConditionalJump.false_target"""
     @property
     def true_target_idx(self) -> int:
@@ -1398,8 +1406,8 @@ class ConditionalJump(Statement):
         self,
         idx: int | None,
         condition: Expression,
-        true_target: Any,
-        false_target: Any,
+        true_target: Expression | None,
+        false_target: Expression | None,
         *,
         true_target_idx: int = ...,
         false_target_idx: int = ...,

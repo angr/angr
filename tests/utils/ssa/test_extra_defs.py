@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from angr.ailment import Block, Const
-from angr.ailment.expression import Call, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Call, Symbol, UnaryOp, UnaryOpKind, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, SideEffectStatement
 from angr.utils.ssa import get_uses_defs, get_vvar_deflocs
 
@@ -14,7 +14,7 @@ def _stack_vvar(varid: int) -> VirtualVariable:
 
 def _call_block(addr: int, extra_def: bool, tag: list[int]) -> Block:
     ref = UnaryOp(0, UnaryOpKind.Reference, _stack_vvar(7), bits=64, **({"extra_def": True} if extra_def else {}))
-    call = Call(1, "callee", args=[ref])
+    call = Call(1, Symbol(None, "callee"), args=[ref])
     stmt = SideEffectStatement(2, call, ins_addr=addr, extra_defs=tag)
     return Block(addr, 1, statements=[stmt], idx=0)
 

@@ -9,7 +9,7 @@ predicates over AIL/structurer nodes and can be unit-tested in isolation.
 from __future__ import annotations
 
 from angr.ailment import Block
-from angr.ailment.expression import Call, Const, RustEnum, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Call, Const, RustEnum, Symbol, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, Jump, Label, Return
 from angr.analyses.decompiler.structurer_nodes import SequenceNode
 from angr.rust.optimization_passes.error_propagation_simplifier import ErrorPropagationWalker
@@ -49,7 +49,7 @@ def test_is_safe_block_rejects_block_with_call_or_other_statement():
     block = Block(
         0x4000,
         0,
-        statements=[Assignment(0, _reg_vvar(), Call(0, "foo", args=[]))],
+        statements=[Assignment(0, _reg_vvar(), Call(0, Symbol(None, "foo"), args=[]))],
         idx=0,
     )
     # An Assignment whose dst is a register vvar is allowed, BUT only if the

@@ -17,9 +17,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, DirtyExpr, ExprInner, RoundingModeOrExpr,
-};
+use crate::ailment::ail_expr::{AilExpression, DirtyExpr, ExprInner};
 use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -481,7 +479,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
             ExprKind::CCall { callee, args, bits } => {
                 let mut ops = Vec::with_capacity(args.len());
                 for a in &args {
-                    ops.push(self.convert_expr(a)?);
+                    ops.push(Arc::new(self.convert_expr(a)?));
                 }
                 let idx = self.next_atom();
                 // The VEXCCallExpression factory's depth is the max over the
@@ -889,7 +887,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         idx: i64,
         operand: AilExpression,
         vector_count: u32,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        rounding_mode: Option<Arc<AilExpression>>,
     ) -> AilExpression {
         let from_type = convert_type_of(simop.from_type.as_deref());
         let to_type = convert_type_of(simop.to_type.as_deref());
@@ -898,7 +896,11 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         } else {
             simop.is_signed()
         };
-        let rounding_mode = rounding_mode.or_else(|| suffix_rounding_mode(&simop.name));
+        let rounding_mode = rounding_mode.or_else(|| {
+            let mode = suffix_rounding_mode(&simop.name)?;
+            let rm_idx = self.next_atom();
+            Some(Arc::new(RoundingMode::to_const(mode, rm_idx, self.tags())))
+        });
         new_convert_v(
             idx,
             operand.bits,
@@ -1205,7 +1207,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         lhs: AilExpression,
         rhs: AilExpression,
         scalar_bits: u32,
-        rm: Option<RoundingModeOrExpr>,
+        rm: Option<Arc<AilExpression>>,
     ) -> Result<AilExpression, ConvErr> {
         let lhs = self.unwrap_scalar_lane(lhs, scalar_bits)?;
         let rhs = self.unwrap_scalar_lane(rhs, scalar_bits)?;
@@ -1455,6 +1457,8 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 let lhs = self.convert_expr(a)?;
                 let rhs = self.convert_expr(b)?;
                 let idx = self.next_atom();
+                let rm_idx = self.next_atom();
+                let rm = RoundingMode::to_const(RoundingMode::TOWARDS_ZERO, rm_idx, self.tags());
                 let exp = new_convert(
                     idx,
                     bits,
@@ -1463,7 +1467,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     rhs,
                     ConvertType::TypeFp,
                     ConvertType::TypeInt,
-                    Some(RoundingModeOrExpr::Mode(RoundingMode::RmTowardsZero)),
+                    Some(Arc::new(rm)),
                     self.tags(),
                 );
                 Ok(Some(self.fp_binop(AilBinaryOp::Scale, lhs, exp, bits)))
@@ -1486,7 +1490,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 } else {
                     "x87_fprem1_c3210"
                 };
-                let operands = vec![self.convert_expr(a)?, self.convert_expr(b)?];
+                let operands = vec![
+                    Arc::new(self.convert_expr(a)?),
+                    Arc::new(self.convert_expr(b)?),
+                ];
                 let idx = self.next_atom();
                 Ok(Some(AilExpression::new(
                     idx,
@@ -1550,7 +1557,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         lhs: AilExpression,
         rhs: AilExpression,
         bits: u32,
-        rm: RoundingModeOrExpr,
+        rm: Arc<AilExpression>,
     ) -> AilExpression {
         let idx = self.next_atom();
         new_binop(
@@ -1584,7 +1591,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 Ok(new_dirty_expr_with_operands(
                     idx,
                     format!("unsupported_{op_label}"),
-                    operands,
+                    operands.into_iter().map(Arc::new).collect(),
                     bits,
                     self.tags(),
                 ))
@@ -1644,7 +1651,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 
     /// `Conv(32->64F, Conv(64->32F, x))`: an F64 rounded to single precision (PPC `frsp`,
     /// `fadds` & co.).
-    fn round_f64_to_f32(&mut self, e: AilExpression, rm: RoundingModeOrExpr) -> AilExpression {
+    fn round_f64_to_f32(&mut self, e: AilExpression, rm: Arc<AilExpression>) -> AilExpression {
         let idx = self.next_atom();
         let narrowed = new_convert(
             idx,
@@ -1805,7 +1812,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     self.tags(),
                     StmtInner::ConditionalJump {
                         condition: Arc::new(g),
-                        true_target: Some(CFGTarget::Expr(Arc::new(d))),
+                        true_target: Some(Arc::new(d)),
                         false_target: None, // filled in right afterwards
                         true_target_idx: 0,
                         false_target_idx: 0,
@@ -1965,7 +1972,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     if matches!(self.reader.expr_kind(self.py, a)?, ExprKind::GsPtr) {
                         continue;
                     }
-                    ops.push(self.convert_expr(a)?);
+                    ops.push(Arc::new(self.convert_expr(a)?));
                 }
                 let g = match guard {
                     Some(e) => Some(self.convert_expr(&e)?),
@@ -2030,13 +2037,18 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     None => (
                         "__load_exclusive",
                         "Ifx_Read",
-                        vec![a.clone()],
+                        vec![Arc::new(a.clone())],
                         result_bits / 8,
                     ),
                     Some(d) => {
                         let dt = self.convert_expr(&d)?;
                         let size = dt.bits / 8;
-                        ("__store_exclusive", "Ifx_Write", vec![a.clone(), dt], size)
+                        (
+                            "__store_exclusive",
+                            "Ifx_Write",
+                            vec![Arc::new(a.clone()), Arc::new(dt)],
+                            size,
+                        )
                     }
                 };
                 let didx = self.next_atom();
@@ -2131,7 +2143,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 match &mut statements[pos].inner {
                     StmtInner::ConditionalJump {
                         false_target: ft, ..
-                    } => *ft = Some(CFGTarget::Expr(Arc::new(false_target))),
+                    } => *ft = Some(Arc::new(false_target)),
                     _ => unreachable!("cond_jump_positions points at a non-ConditionalJump"),
                 }
             } else {
@@ -2144,7 +2156,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     jidx,
                     self.tags(),
                     StmtInner::Jump {
-                        target: CFGTarget::Expr(Arc::new(target)),
+                        target: Arc::new(target),
                         target_idx: 0,
                     },
                 ));
@@ -2181,7 +2193,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                     0,
                     self.tags(),
                     ExprInner::Call {
-                        target: CFGTarget::Expr(Arc::new(target)),
+                        target: Arc::new(target),
                         args: Some(Vec::new()),
                         arg_vvars: None,
                     },
@@ -2298,7 +2310,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
                 ret_bits,
                 self.tags(),
                 ExprInner::Call {
-                    target: CFGTarget::Expr(Arc::new(target)),
+                    target: Arc::new(target),
                     args: None,
                     arg_vvars: None,
                 },
@@ -2344,7 +2356,7 @@ fn new_binop(
     lhs: AilExpression,
     rhs: AilExpression,
     signed: bool,
-    rounding_mode: Option<RoundingModeOrExpr>,
+    rounding_mode: Option<Arc<AilExpression>>,
     bits: Option<u32>,
     vector_count: Option<i64>,
     vector_size: Option<i64>,
@@ -2378,7 +2390,7 @@ fn new_convert(
     operand: AilExpression,
     from_type: ConvertType,
     to_type: ConvertType,
-    rounding_mode: Option<RoundingModeOrExpr>,
+    rounding_mode: Option<Arc<AilExpression>>,
     tags: Tags,
 ) -> AilExpression {
     new_convert_v(
@@ -2405,7 +2417,7 @@ fn new_convert_v(
     operand: AilExpression,
     from_type: ConvertType,
     to_type: ConvertType,
-    rounding_mode: Option<RoundingModeOrExpr>,
+    rounding_mode: Option<Arc<AilExpression>>,
     vector_count: Option<u32>,
     tags: Tags,
 ) -> AilExpression {
@@ -2438,15 +2450,14 @@ fn convert_type_of(t: Option<&str>) -> ConvertType {
 
 /// Rounding mode baked into an op name (`Iop_F32toI32Sx4_RZ`), if any. The deprecated `_DEP`
 /// forms carry no rounding mode at all.
-fn suffix_rounding_mode(name: &str) -> Option<RoundingModeOrExpr> {
-    let mode = match name.rsplit_once('_')?.1 {
-        "RZ" => RoundingMode::RmTowardsZero,
-        "RN" => RoundingMode::RmNearestTiesEven,
-        "RM" => RoundingMode::RmTowardsNegativeInf,
-        "RP" => RoundingMode::RmTowardsPositiveInf,
+fn suffix_rounding_mode(name: &str) -> Option<i128> {
+    Some(match name.rsplit_once('_')?.1 {
+        "RZ" => RoundingMode::TOWARDS_ZERO,
+        "RN" => RoundingMode::NEAREST_TIES_EVEN,
+        "RM" => RoundingMode::TOWARDS_NEGATIVE_INF,
+        "RP" => RoundingMode::TOWARDS_POSITIVE_INF,
         _ => return None,
-    };
-    Some(RoundingModeOrExpr::Mode(mode))
+    })
 }
 
 /// `(lane count, lane bits)` of an `Iop_CmpUN<bits>F[0]x<count>` unordered lane compare.
@@ -2464,7 +2475,7 @@ fn new_dirty_expr(idx: i64, callee: String, bits: u32, tags: Tags) -> AilExpress
 fn new_dirty_expr_with_operands(
     idx: i64,
     callee: String,
-    operands: Vec<AilExpression>,
+    operands: Vec<Arc<AilExpression>>,
     bits: u32,
     tags: Tags,
 ) -> AilExpression {
@@ -2526,24 +2537,32 @@ fn op_label(op: u32) -> String {
 // Rounding-mode extraction.
 // ---------------------------------------------------------------------------
 
-/// The rounding-mode operand of a float op: a Const int operand maps to the
-/// typed `RoundingMode` enum -- `4` is `Irrm_NEAREST_TIE_AWAY_0`, anything
-/// else is `value & 0b11`; any other expression (e.g. a tmp -- VEX sometimes
-/// carries the rounding mode in a tmp that only becomes a constant later in
-/// the decompilation pipeline) is passed through as-is.
-fn vex_rm_value(rm: &AilExpression) -> RoundingModeOrExpr {
+/// The rounding-mode operand of a float op. A Const int operand is normalized
+/// to the `RoundingMode` numbering -- `4` is `Irrm_NEAREST_TIE_AWAY_0`,
+/// anything else is `value & 0b11`; any other expression (e.g. a tmp -- VEX
+/// sometimes carries the rounding mode in a tmp that only becomes a constant
+/// later in the decompilation pipeline) is passed through as-is.
+fn vex_rm_value(rm: &AilExpression) -> Arc<AilExpression> {
     if let ExprInner::Const { value } = &rm.inner {
         let mode = match value {
             ConstValue::Int(4) => Some(4),
-            ConstValue::Int(v) => Some((v & 3) as i64),
-            ConstValue::BigInt(b) => i64::try_from(b & num_bigint::BigInt::from(3)).ok(),
+            ConstValue::Int(v) => Some(v & 3),
+            ConstValue::BigInt(b) => i128::try_from(b & num_bigint::BigInt::from(3)).ok(),
             ConstValue::Float(_) => None,
         };
-        if let Some(m) = mode.and_then(RoundingMode::from_int) {
-            return RoundingModeOrExpr::Mode(m);
+        if let Some(m) = mode {
+            return Arc::new(AilExpression::new(
+                rm.idx,
+                rm.depth,
+                rm.bits,
+                rm.tags.clone(),
+                ExprInner::Const {
+                    value: ConstValue::Int(m),
+                },
+            ));
         }
     }
-    RoundingModeOrExpr::Expr(Arc::new(rm.clone()))
+    Arc::new(rm.clone())
 }
 
 // ===========================================================================

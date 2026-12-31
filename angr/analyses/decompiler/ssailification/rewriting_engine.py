@@ -26,6 +26,7 @@ from angr.ailment.expression import (
     Register,
     Reinterpret,
     StackBaseOffset,
+    Symbol,
     Tmp,
     UnaryOp,
     UnaryOpKind,
@@ -311,9 +312,9 @@ class SimEngineSSARewriting(
             if self.project.kb.functions.contains_addr(addr):
                 return self.project.kb.functions.get_by_addr(addr, meta_only=True)
             return None
-        if isinstance(target, str):
+        if isinstance(target, Symbol):
             try:
-                return self.project.kb.functions[target]
+                return self.project.kb.functions[target.name]
             except KeyError:
                 return None
         return None
@@ -547,7 +548,7 @@ class SimEngineSSARewriting(
                 else:
                     new_args.append(arg)
 
-        new_target = self._expr(expr.target) if not isinstance(expr.target, str) else None
+        new_target = self._expr(expr.target) if not isinstance(expr.target, Symbol) else None
         if new_target is not None or new_args is not None:
             # The new call reuses expr.idx, so its VariableMap entry (calling_convention/prototype) stays valid.
             return Call(

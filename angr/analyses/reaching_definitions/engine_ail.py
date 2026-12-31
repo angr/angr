@@ -250,14 +250,11 @@ class SimEngineRDAIL(SimEngineNostmtAIL[ReachingDefinitionsState, MultiValues, N
             self.state.analysis.function_calls[data.callsite_codeloc].ret_defns.update(defs)
 
     def _handle_Call_base(self, call: ailment.Expr.Call, is_expr: bool = False) -> FunctionCallData:
-        if isinstance(call.target, ailment.Expr.Expression):
-            target = self._expr(call.target)  # pylint:disable=unused-variable
-            func_name = None
-        elif isinstance(call.target, str):
-            func_name = call.target
+        if isinstance(call.target, ailment.Expr.Symbol):
+            func_name = call.target.name
             target = None
         else:
-            target = call.target
+            target = self._expr(call.target)  # pylint:disable=unused-variable
             func_name = None
 
         ip = Register(cast(RegisterOffset, self.arch.ip_offset), self.arch.bytes)

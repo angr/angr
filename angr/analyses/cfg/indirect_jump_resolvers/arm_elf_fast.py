@@ -37,7 +37,7 @@ class ArmElfFastResolver(IndirectJumpResolver):
 
         if not isinstance(stmt.data, pyvex.IRExpr.Load):
             return False, []
-        if not isinstance(stmt.data.addr, pyvex.IRExpr.Const):
+        if not (isinstance(stmt.data.addr, pyvex.IRExpr.Const) and isinstance(stmt.data.addr.con, pyvex.const.U32)):
             return False, []
         load_addr = stmt.data.addr.con.value
         load_size = stmt.data.result_size(block.tyenv) // 8
@@ -76,7 +76,7 @@ class ArmElfFastResolver(IndirectJumpResolver):
         """
 
         # Get the value of r12 register
-        if not isinstance(stmt.data, pyvex.IRExpr.Const):
+        if not (isinstance(stmt.data, pyvex.IRExpr.Const) and isinstance(stmt.data.con, pyvex.const.U32)):
             return False, []
         if self.project.arch.register_names[stmt.offset] != "r12":
             return False, []
@@ -89,9 +89,13 @@ class ArmElfFastResolver(IndirectJumpResolver):
             if (
                 isinstance(next_stmt, pyvex.IRStmt.WrTmp)
                 and isinstance(next_stmt.data, pyvex.IRExpr.Binop)
-                and "Add" in next_stmt.data.op
+                and next_stmt.data.op == "Iop_Add32"
             ):
-                load_addr += next_stmt.constants[0].value
+                # the immediate of an ARM add or load is always the second operand
+                imm = next_stmt.data.args[1]
+                if not (isinstance(imm, pyvex.IRExpr.Const) and isinstance(imm.con, pyvex.const.U32)):
+                    return False, []
+                load_addr += imm.con.value
                 count += 1
 
         if count != 2:

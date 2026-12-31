@@ -20,9 +20,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
-use crate::ailment::ail_expr::{
-    AilExpression, CFGTarget, ExprInner, Expression, OIdent, RoundingModeOrExpr,
-};
+use crate::ailment::ail_expr::{AilExpression, ExprInner, Expression, OIdent};
 use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
@@ -156,7 +154,7 @@ const PURE_INTRINSIC_CALLS: [&str; 1] = ["__fxam"];
 
 /// Port of ``HasCallExprWalker.walk_statement``.
 fn stmt_has_call(stmt: &AilStatement) -> bool {
-    let target = |t: &CFGTarget| matches!(t, CFGTarget::Expr(e) if expr_has_call(e));
+    let target = |t: &Arc<AilExpression>| expr_has_call(t);
     match &stmt.inner {
         StmtInner::SideEffectStatement { .. } => true,
         StmtInner::Assignment { dst, src } | StmtInner::WeakAssignment { dst, src } => {
@@ -201,7 +199,7 @@ fn stmt_has_call(stmt: &AilStatement) -> bool {
                 || true_target.as_ref().is_some_and(target)
                 || false_target.as_ref().is_some_and(target)
         }
-        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(expr_has_call),
+        StmtInner::Return { ret_exprs } => ret_exprs.iter().any(|e| expr_has_call(e)),
         StmtInner::DirtyStatement { dirty } => expr_has_call(dirty),
         StmtInner::IncompleteSwitchCaseHeadStatement {
             switch_variable, ..
@@ -214,11 +212,12 @@ fn stmt_has_call(stmt: &AilStatement) -> bool {
 fn expr_has_call(e: &AilExpression) -> bool {
     match &e.inner {
         ExprInner::Call { target, args, .. } => {
-            match target {
-                CFGTarget::Symbol(name) if PURE_INTRINSIC_CALLS.contains(&name.as_str()) => {}
+            match &target.inner {
+                ExprInner::Symbol { name } if PURE_INTRINSIC_CALLS.contains(&name.as_str()) => {}
                 _ => return true,
             }
-            args.as_ref().is_some_and(|a| a.iter().any(expr_has_call))
+            args.as_ref()
+                .is_some_and(|a| a.iter().any(|e| expr_has_call(e)))
         }
         ExprInner::FunctionLikeMacro { .. } => true,
         ExprInner::Const { .. }
@@ -226,11 +225,12 @@ fn expr_has_call(e: &AilExpression) -> bool {
         | ExprInner::Register { .. }
         | ExprInner::VirtualVariable { .. }
         | ExprInner::StringLiteral { .. }
+        | ExprInner::Symbol { .. }
         | ExprInner::BasePointerOffset { .. }
         | ExprInner::StackBaseOffset { .. }
         | ExprInner::Macro { .. }
         | ExprInner::Let { .. } => false,
-        ExprInner::ComboRegister { registers } => registers.iter().any(expr_has_call),
+        ExprInner::ComboRegister { registers } => registers.iter().any(|e| expr_has_call(e)),
         ExprInner::Phi { src_and_vvars } => src_and_vvars
             .iter()
             .any(|entry| entry.vvar.as_ref().is_some_and(|v| expr_has_call(v))),
@@ -242,10 +242,10 @@ fn expr_has_call(e: &AilExpression) -> bool {
         }
         ExprInner::Load { addr, .. } => expr_has_call(addr),
         ExprInner::DirtyExpression(d) => {
-            d.operands.iter().any(expr_has_call)
+            d.operands.iter().any(|e| expr_has_call(e))
                 || d.guard.as_ref().is_some_and(|g| expr_has_call(g))
         }
-        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(expr_has_call),
+        ExprInner::VEXCCallExpression { operands, .. } => operands.iter().any(|e| expr_has_call(e)),
         ExprInner::MultiStatementExpression { stmts, expr } => {
             stmts.iter().any(stmt_has_call) || expr_has_call(expr)
         }
@@ -272,7 +272,7 @@ fn expr_has_call(e: &AilExpression) -> bool {
 fn is_flags_read(e: &AilExpression) -> bool {
     match &e.inner {
         ExprInner::Call { target, args, .. } => {
-            matches!(target, CFGTarget::Symbol(name) if name == "__readeflags")
+            matches!(&target.inner, ExprInner::Symbol { name } if name == "__readeflags")
                 && args.as_ref().is_none_or(|a| a.is_empty())
         }
         ExprInner::Convert { operand, .. } | ExprInner::UnaryOp { operand, .. } => {
@@ -347,9 +347,7 @@ impl Uses<'_> {
                 }
             }
             StmtInner::Jump { target, .. } => {
-                if let CFGTarget::Expr(e) = target {
-                    self.expr(e, stmt_idx, in_block);
-                }
+                self.expr(target, stmt_idx, in_block);
             }
             StmtInner::ConditionalJump {
                 condition,
@@ -358,10 +356,10 @@ impl Uses<'_> {
                 ..
             } => {
                 self.expr(condition, stmt_idx, in_block);
-                if let Some(CFGTarget::Expr(e)) = true_target {
+                if let Some(e) = true_target {
                     self.expr(e, stmt_idx, in_block);
                 }
-                if let Some(CFGTarget::Expr(e)) = false_target {
+                if let Some(e) = false_target {
                     self.expr(e, stmt_idx, in_block);
                 }
             }
@@ -405,6 +403,7 @@ impl Uses<'_> {
             ExprInner::Const { .. }
             | ExprInner::Register { .. }
             | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. }
             | ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::Macro { .. }
@@ -430,9 +429,7 @@ impl Uses<'_> {
             }
             ExprInner::Load { addr, .. } => self.expr(addr, stmt_idx, in_block),
             ExprInner::Call { target, args, .. } => {
-                if let CFGTarget::Expr(t) = target {
-                    self.expr(t, stmt_idx, in_block);
-                }
+                self.expr(target, stmt_idx, in_block);
                 if let Some(args) = args {
                     for a in args {
                         self.expr(a, stmt_idx, in_block);
@@ -560,9 +557,7 @@ impl ExtraDefs<'_> {
                 }
             }
             StmtInner::Jump { target, .. } => {
-                if let CFGTarget::Expr(e) = target {
-                    self.expr(e, stmt_idx, in_block);
-                }
+                self.expr(target, stmt_idx, in_block);
             }
             StmtInner::ConditionalJump {
                 condition,
@@ -571,10 +566,10 @@ impl ExtraDefs<'_> {
                 ..
             } => {
                 self.expr(condition, stmt_idx, in_block);
-                if let Some(CFGTarget::Expr(e)) = true_target {
+                if let Some(e) = true_target {
                     self.expr(e, stmt_idx, in_block);
                 }
-                if let Some(CFGTarget::Expr(e)) = false_target {
+                if let Some(e) = false_target {
                     self.expr(e, stmt_idx, in_block);
                 }
             }
@@ -622,6 +617,7 @@ impl ExtraDefs<'_> {
             | ExprInner::Const { .. }
             | ExprInner::Register { .. }
             | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. }
             | ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::Macro { .. }
@@ -647,9 +643,7 @@ impl ExtraDefs<'_> {
             }
             ExprInner::Load { addr, .. } => self.expr(addr, stmt_idx, in_block),
             ExprInner::Call { target, args, .. } => {
-                if let CFGTarget::Expr(t) = target {
-                    self.expr(t, stmt_idx, in_block);
-                }
+                self.expr(target, stmt_idx, in_block);
                 if let Some(args) = args {
                     for a in args {
                         self.expr(a, stmt_idx, in_block);
@@ -843,10 +837,9 @@ fn fp_flags(e: &AilExpression) -> u8 {
         ExprInner::DirtyExpression(d) if FPREM_CALLEES.contains(&d.callee.as_str()) => {
             FP_STATUS_SOURCE
         }
-        ExprInner::Call {
-            target: CFGTarget::Symbol(name),
-            ..
-        } if name == "__fxam" => FP_STATUS_SOURCE,
+        ExprInner::Call { target, .. } if matches!(&target.inner, ExprInner::Symbol { name } if name == "__fxam") => {
+            FP_STATUS_SOURCE
+        }
         // a ccall that no rewriter handled is renamed to ``_ccall`` and keeps its callee in a tag
         ExprInner::VEXCCallExpression { callee, .. }
             if callee == "_ccall" || callee.ends_with("_calculate_FXAM") =>
@@ -868,14 +861,8 @@ struct VexHelperFinder {
 }
 
 impl VexHelperFinder {
-    fn target(&mut self, target: &CFGTarget) {
-        if let CFGTarget::Expr(e) = target {
-            self.expr(e);
-        }
-    }
-
-    fn rounding_mode(&mut self, rm: &Option<RoundingModeOrExpr>) {
-        if let Some(RoundingModeOrExpr::Expr(e)) = rm {
+    fn rounding_mode(&mut self, rm: &Option<Arc<AilExpression>>) {
+        if let Some(e) = rm {
             self.expr(e);
         }
     }
@@ -895,7 +882,7 @@ impl VexHelperFinder {
                     self.expr(e);
                 }
             }
-            StmtInner::Jump { target, .. } => self.target(target),
+            StmtInner::Jump { target, .. } => self.expr(target),
             StmtInner::ConditionalJump {
                 condition,
                 true_target,
@@ -904,7 +891,7 @@ impl VexHelperFinder {
             } => {
                 self.expr(condition);
                 for t in [true_target, false_target].into_iter().flatten() {
-                    self.target(t);
+                    self.expr(t);
                 }
             }
             StmtInner::SideEffectStatement {
@@ -957,6 +944,7 @@ impl VexHelperFinder {
             | ExprInner::Tmp { .. }
             | ExprInner::Register { .. }
             | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. }
             | ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::Macro { .. } => {}
@@ -1012,7 +1000,7 @@ impl VexHelperFinder {
                 args,
                 arg_vvars,
             } => {
-                self.target(target);
+                self.expr(target);
                 for a in [args, arg_vvars].into_iter().flatten().flatten() {
                     self.expr(a);
                 }
@@ -1191,7 +1179,7 @@ fn is_argless_call(stmt: &AilStatement) -> bool {
     let callee: Option<&AilExpression> = match &stmt.inner {
         StmtInner::SideEffectStatement { expr, .. } => Some(expr),
         StmtInner::Assignment { src, .. } => Some(src),
-        StmtInner::Return { ret_exprs } => ret_exprs.first(),
+        StmtInner::Return { ret_exprs } => ret_exprs.first().map(|e| &**e),
         _ => None,
     };
     matches!(

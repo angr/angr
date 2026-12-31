@@ -1,5 +1,7 @@
 //! The statement and expression handlers of the native engine.
 
+use std::sync::Arc;
+
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 use pyo3::exceptions::PyKeyError;
@@ -10,7 +12,7 @@ use super::engine::{
     UNDETERMINED_SIZE, VVar, Val, VarKind, ce,
 };
 use super::types::{ConstKey, Constraint, Label, Ty, TyKey};
-use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner};
+use crate::ailment::ail_expr::{AilExpression, ExprInner};
 use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::ConvertType;
@@ -329,10 +331,11 @@ impl<'py> Engine<'py> {
                 self.store(&addr_r, &data_r, size, Some(Atom::Stmt(s)))
             }
             StmtInner::Jump { target, .. } => {
-                if let CFGTarget::Expr(e) = target
-                    && !matches!(e.inner, ExprInner::Const { .. })
-                {
-                    self.expr(e)?;
+                if !matches!(
+                    target.inner,
+                    ExprInner::Const { .. } | ExprInner::Symbol { .. }
+                ) {
+                    self.expr(target)?;
                 }
                 Ok(())
             }
@@ -460,7 +463,7 @@ impl<'py> Engine<'py> {
         Ok(())
     }
 
-    fn eval_args(&mut self, args: &Option<Vec<AilExpression>>) -> PyResult<Vec<R>> {
+    fn eval_args(&mut self, args: &Option<Vec<Arc<AilExpression>>>) -> PyResult<Vec<R>> {
         let mut out = Vec::new();
         if let Some(args) = args {
             for arg in args {
@@ -473,14 +476,12 @@ impl<'py> Engine<'py> {
         Ok(out)
     }
 
-    fn dynamic_target(&mut self, target: &CFGTarget) -> PyResult<()> {
-        if let CFGTarget::Expr(t) = target
-            && !matches!(
-                t.inner,
-                ExprInner::Const { .. } | ExprInner::DirtyExpression(_)
-            )
-        {
-            let target_r = self.expr(t)?;
+    fn dynamic_target(&mut self, target: &AilExpression) -> PyResult<()> {
+        if !matches!(
+            target.inner,
+            ExprInner::Const { .. } | ExprInner::DirtyExpression(_) | ExprInner::Symbol { .. }
+        ) {
+            let target_r = self.expr(target)?;
             if let Some(tv) = target_r.tv
                 && tv.is_typevar()
             {
@@ -492,15 +493,16 @@ impl<'py> Engine<'py> {
     }
 
     #[expect(clippy::type_complexity)]
-    fn call_info(&mut self, call: &AilExpression, target: &CFGTarget) -> PyResult<CallInfo<'py>> {
-        let target_value = match target {
-            CFGTarget::Expr(t) => match &t.inner {
-                ExprInner::Const {
-                    value: ConstValue::Int(i),
-                } => Some(*i),
-                _ => None,
-            },
-            CFGTarget::Symbol(_) => None,
+    fn call_info(
+        &mut self,
+        call: &AilExpression,
+        target: &AilExpression,
+    ) -> PyResult<CallInfo<'py>> {
+        let target_value = match &target.inner {
+            ExprInner::Const {
+                value: ConstValue::Int(i),
+            } => Some(*i),
+            _ => None,
         };
         let info = self
             .sup
@@ -557,7 +559,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        arg_atoms: &[AilExpression],
+        arg_atoms: &[Arc<AilExpression>],
     ) -> PyResult<()> {
         let Some(prototype) = &info.prototype else {
             return Ok(());
@@ -658,7 +660,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        call_args: &Option<Vec<AilExpression>>,
+        call_args: &Option<Vec<Arc<AilExpression>>>,
     ) -> PyResult<()> {
         let (Some(func_name), Some(call_args)) = (&info.func_name, call_args) else {
             return Ok(());
@@ -667,7 +669,7 @@ impl<'py> Engine<'py> {
         if !name.contains("scanf") && !name.contains("printf") {
             return Ok(());
         }
-        let consts: Vec<Option<u64>> = call_args.iter().map(const_u64).collect();
+        let consts: Vec<Option<u64>> = call_args.iter().map(|a| const_u64(a)).collect();
         let found = self.sup.call_method1(
             intern!(self.py, "format_types"),
             (func_name, &info.prototype, consts),
@@ -732,10 +734,10 @@ impl<'py> Engine<'py> {
         let info = self.call_info(call, target)?;
         let mut ret_ty = None;
         if let Some(prototype) = &info.prototype {
-            let direct = match target {
-                CFGTarget::Expr(t) => matches!(t.inner, ExprInner::Const { .. }),
-                CFGTarget::Symbol(_) => true,
-            };
+            let direct = matches!(
+                target.inner,
+                ExprInner::Const { .. } | ExprInner::Symbol { .. }
+            );
             if direct || !prototype_guessed(&s.tags) {
                 let empty = Vec::new();
                 self.call_arg_constraints(&info, &arg_rs, args.as_ref().unwrap_or(&empty))?;
@@ -780,9 +782,8 @@ impl<'py> Engine<'py> {
         let arg_rs = self.eval_args(args)?;
         let ret_bits = e.bits;
 
-        match target {
-            CFGTarget::Expr(_) => self.dynamic_target(target)?,
-            CFGTarget::Symbol(name) => {
+        match &target.inner {
+            ExprInner::Symbol { name } => {
                 let exchange = matches!(
                     name.as_str(),
                     "InterlockedExchange8"
@@ -821,15 +822,16 @@ impl<'py> Engine<'py> {
                     return Ok(R::typed(self.top(ret_bits)?, Some(ret_ty)));
                 }
             }
+            _ => self.dynamic_target(target)?,
         }
 
         let info = self.call_info(e, target)?;
         let mut ret_ty = None;
         if let Some(prototype) = &info.prototype {
-            let direct = match target {
-                CFGTarget::Expr(t) => matches!(t.inner, ExprInner::Const { .. }),
-                CFGTarget::Symbol(_) => true,
-            };
+            let direct = matches!(
+                target.inner,
+                ExprInner::Const { .. } | ExprInner::Symbol { .. }
+            );
             let guessed = prototype_guessed(&e.tags);
             if (direct || !guessed)
                 && let Some(call_args) = args
@@ -862,7 +864,7 @@ impl<'py> Engine<'py> {
         Ok(R::typed(self.top(ret_bits)?, Some(ret_ty)))
     }
 
-    fn stmt_return(&mut self, ret_exprs: &[AilExpression]) -> PyResult<()> {
+    fn stmt_return(&mut self, ret_exprs: &[Arc<AilExpression>]) -> PyResult<()> {
         if ret_exprs.is_empty() {
             return Ok(());
         }
@@ -1187,7 +1189,7 @@ impl<'py> Engine<'py> {
                 self.top_r(bits)
             }
             ExprInner::StringLiteral { .. } => self.fresh(bits),
-            ExprInner::BasePointerOffset { .. } => self.top_r(bits),
+            ExprInner::BasePointerOffset { .. } | ExprInner::Symbol { .. } => self.top_r(bits),
             ExprInner::StackBaseOffset { offset } => {
                 let refbase = match self.stack_offset_tvs.get(offset) {
                     Some(tv) => *tv,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 
 import angr
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Expression, Tmp
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Call, Const, Expression, Symbol, Tmp
 from angr.ailment.manager import Manager
 from angr.analyses.decompiler.peephole_optimizations.vector_rol_ror import VectorRolRorRewriter
 
@@ -66,7 +66,7 @@ class TestVectorRolRorRewriter(unittest.TestCase):
 
     def test_not_a_rotate(self):
         shr, shl, sar = BinaryOpKind.ShrNV, BinaryOpKind.ShlNV, BinaryOpKind.SarNV
-        call = Call(None, "f", args=[], bits=256)
+        call = Call(None, Symbol(None, "f"), args=[], bits=256)
         for lhs, rhs in (
             # the amounts do not add up to the lane size
             (_shift(shr, self.x, self._amount(12)), _shift(shl, self.x, self._amount(19))),

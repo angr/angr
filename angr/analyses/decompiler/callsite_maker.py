@@ -119,7 +119,7 @@ class CallSiteMaker:
             self.result_block = self.block
             return
 
-        if isinstance(call_expr.target, str):
+        if isinstance(call_expr.target, Expr.Symbol):
             # custom function calls
             self.result_block = self.block
             return

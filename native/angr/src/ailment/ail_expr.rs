@@ -23,111 +23,16 @@ use std::sync::{Arc, OnceLock};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
-use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
+use crate::ailment::enums::{ConvertType, ExpressionKind, VirtualVariableCategory};
 use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
 use crate::ailment::{CmpMode, hash_of};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-
-// ---------------------------------------------------------------------------
-// Rounding mode payload
-// ---------------------------------------------------------------------------
-
-/// The rounding mode of a float ``Convert`` / ``BinaryOp``: either the typed
-/// [`RoundingMode`] enum (the usual, resolved form) or an arbitrary AIL
-/// expression -- VEX sometimes carries the rounding mode in a tmp, which only
-/// becomes a constant later in the decompilation pipeline.
-///
-/// The rounding mode is significant to every comparison relation --
-/// ``__eq__`` / ``likes`` / ``matches`` all observe it, as the legacy
-/// Python AIL did (``Convert.likes`` and ``BinaryOp.likes`` both compared
-/// ``self.rounding_mode``). Two float conversions that round differently
-/// compute different values and are not the same expression.
-///
-/// It remains a payload rather than an operand in one narrow sense: the
-/// operand walks (``replace`` / recursive maps) still do not descend into
-/// the expression form.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum RoundingModeOrExpr {
-    Mode(RoundingMode),
-    Expr(Arc<AilExpression>),
-}
-
-impl RoundingModeOrExpr {
-    /// Compare two payloads under `MODE`. The expression form recurses
-    /// through [`AilExpression::cmp_ail`], so a rounding mode still held
-    /// in a tmp observes the same idx-awareness and SSA relaxations as
-    /// any other subtree.
-    pub fn cmp_ail<const MODE: u8>(&self, other: &RoundingModeOrExpr) -> bool {
-        match (self, other) {
-            (RoundingModeOrExpr::Mode(a), RoundingModeOrExpr::Mode(b)) => a == b,
-            (RoundingModeOrExpr::Expr(a), RoundingModeOrExpr::Expr(b)) => a.cmp_ail::<MODE>(b),
-            // A resolved mode and an unresolved tmp are not interchangeable
-            // even when the tmp would later resolve to that mode.
-            _ => false,
-        }
-    }
-
-    /// [`Self::cmp_ail`] lifted over the ``Option`` the variants store.
-    pub fn opt_cmp_ail<const MODE: u8>(a: &Option<Self>, b: &Option<Self>) -> bool {
-        match (a, b) {
-            (None, None) => true,
-            (Some(x), Some(y)) => x.cmp_ail::<MODE>(y),
-            _ => false,
-        }
-    }
-}
-
-impl Hash for RoundingModeOrExpr {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        match self {
-            RoundingModeOrExpr::Mode(m) => {
-                0u8.hash(h);
-                m.hash(h);
-            }
-            RoundingModeOrExpr::Expr(e) => {
-                1u8.hash(h);
-                e.cached_hash_or_compute().hash(h);
-            }
-        }
-    }
-}
-
-impl<'py> FromPyObject<'_, 'py> for RoundingModeOrExpr {
-    type Error = PyErr;
-
-    fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(m) = obj.extract::<RoundingMode>() {
-            return Ok(RoundingModeOrExpr::Mode(m));
-        }
-        if let Ok(e) = obj.cast::<Expression>() {
-            return Ok(RoundingModeOrExpr::Expr(Arc::new(e.get().expr.clone())));
-        }
-        Err(PyTypeError::new_err(
-            "rounding_mode must be a RoundingMode, an Expression, or None",
-        ))
-    }
-}
-
-impl<'py> IntoPyObject<'py> for &RoundingModeOrExpr {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            RoundingModeOrExpr::Mode(m) => Ok(m.into_pyobject(py)?.into_any()),
-            RoundingModeOrExpr::Expr(e) => Ok(Expression::wrap((**e).clone())
-                .into_pyobject(py)?
-                .into_any()),
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Variant payload
@@ -154,7 +59,7 @@ pub struct StructExpr {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DirtyExpr {
     pub callee: String,
-    pub operands: Vec<AilExpression>,
+    pub operands: Vec<Arc<AilExpression>>,
     pub guard: Option<Arc<AilExpression>>,
     pub mfx: Option<String>,
     pub maddr: Option<Arc<AilExpression>>,
@@ -175,7 +80,7 @@ pub enum ExprInner {
     ComboRegister {
         /// Each element must be an AIL ``Register``. The variant invariant
         /// is enforced by ``_new_combo_register`` at construction time.
-        registers: Vec<AilExpression>,
+        registers: Vec<Arc<AilExpression>>,
     },
     /// SSA phi node. ``src_and_vvars`` is a list of
     /// ``((block_addr, block_idx), vvar_id)`` triples; consumers only
@@ -211,7 +116,8 @@ pub enum ExprInner {
         is_signed: bool,
         from_type: ConvertType,
         to_type: ConvertType,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        /// A VEX ``IRRoundingMode`` value: usually a ``Const``, sometimes a tmp.
+        rounding_mode: Option<Arc<AilExpression>>,
         /// lane count of a vector conversion; from_bits/to_bits stay the total widths
         vector_count: Option<u32>,
     },
@@ -226,7 +132,8 @@ pub enum ExprInner {
         op: AilBinaryOp,
         operands: [Arc<AilExpression>; 2],
         signed: bool,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        /// A VEX ``IRRoundingMode`` value: usually a ``Const``, sometimes a tmp.
+        rounding_mode: Option<Arc<AilExpression>>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
     },
@@ -238,20 +145,17 @@ pub enum ExprInner {
         alt: Option<Arc<AilExpression>>,
     },
     Call {
-        /// Expression (typically Const for direct calls) or str (for
-        /// symbolic SimProcedure targets). Promoted from ``Py<PyAny>`` to
-        /// a typed sum so ``likes`` / ``matches`` / ``replace_ail`` /
-        /// ``Hash`` can dispatch without re-extracting from
-        /// Python on every call.
-        target: CFGTarget,
-        args: Option<Vec<AilExpression>>,
-        arg_vvars: Option<Vec<AilExpression>>,
+        /// Typically a ``Const`` for a direct call, or a ``Symbol`` for a
+        /// named intrinsic / SimProcedure.
+        target: Arc<AilExpression>,
+        args: Option<Vec<Arc<AilExpression>>>,
+        arg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
     /// Boxed: the payload is large and rare.
     DirtyExpression(Box<DirtyExpr>),
     VEXCCallExpression {
         callee: String,
-        operands: Vec<AilExpression>,
+        operands: Vec<Arc<AilExpression>>,
     },
     MultiStatementExpression {
         stmts: Vec<AilStatement>,
@@ -345,6 +249,12 @@ pub enum ExprInner {
         array_n_elems: i64,
         array_shift: u32,
     },
+    /// A named entity with no address: an intrinsic, a builtin or a
+    /// SimProcedure (``"memcpy"``, ``"__builtin_bswap32"``). It is the
+    /// target of a call that does not go through a concrete address.
+    Symbol {
+        name: String,
+    },
 }
 
 impl ExprInner {
@@ -380,147 +290,7 @@ impl ExprInner {
             ExprInner::BasePointerOffset { .. } => ExpressionKind::BasePointerOffset,
             ExprInner::StackBaseOffset { .. } => ExpressionKind::StackBaseOffset,
             ExprInner::IRegister { .. } => ExpressionKind::IRegister,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// CFGTarget -- typed sum used by Jump.target,
-// ConditionalJump.{true,false}_target, and Call.target
-// ---------------------------------------------------------------------------
-
-/// A control-flow target slot. Three AIL constructs carry this shape:
-/// ``Jump.target``, ``ConditionalJump.{true,false}_target``, and
-/// ``Call.target``. Targets are either AIL expressions (typically a
-/// ``Const`` for resolved jumps/calls; ``Register`` / ``VirtualVariable``
-/// for indirect calls) or a plain string (SimProcedure name / symbolic
-/// label that doesn't bind to a concrete address).
-///
-/// Legacy AIL stored these as untyped ``Py<PyAny>``; promoting them to a
-/// typed enum encodes the polymorphism Rust-side so ``likes`` /
-/// ``matches`` / ``replace_ail`` / ``Hash`` dispatch without
-/// re-extracting from Python on every call, and removes the
-/// ``py_target_likes`` / ``py_slot_likes`` helper chains that previously
-/// sat in each comparison method.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum CFGTarget {
-    Expr(Arc<AilExpression>),
-    Symbol(String),
-}
-
-/// Extract from a Python value. Accepts an ``Expression`` wrapper or
-/// a ``str``; rejects everything else.
-impl<'py> FromPyObject<'_, 'py> for CFGTarget {
-    type Error = PyErr;
-
-    fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(s) = obj.extract::<String>() {
-            return Ok(CFGTarget::Symbol(s));
-        }
-        if let Ok(cell) = obj.cast::<Expression>() {
-            return Ok(CFGTarget::Expr(Arc::new(cell.get().expr.clone())));
-        }
-        Err(PyTypeError::new_err(
-            "CFG target must be an Expression or str",
-        ))
-    }
-}
-
-/// Materialize as a Python object: an ``Expression`` wrapper for
-/// ``Expr``, a ``str`` for ``Symbol``.
-impl<'py> IntoPyObject<'py> for CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, Self::Target>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((*e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, &s).into_any()),
-        }
-    }
-}
-
-impl<'py> IntoPyObject<'py> for &CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((**e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, s).into_any()),
-        }
-    }
-}
-
-impl CFGTarget {
-    /// Structural-with-identity equality (idx-strict via inner
-    /// ``AilExpression::likes``).
-    pub fn likes(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Likes.as_u8() }>(other)
-    }
-
-    /// Compare two targets under `MODE`, deferring to the inner
-    /// expression's [`AilExpression::cmp_ail`]. Symbol targets are leaves
-    /// and compare by name in every mode.
-    pub fn cmp_ail<const MODE: u8>(&self, other: &CFGTarget) -> bool {
-        match (self, other) {
-            (CFGTarget::Expr(a), CFGTarget::Expr(b)) => a.cmp_ail::<MODE>(b),
-            (CFGTarget::Symbol(a), CFGTarget::Symbol(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    /// Structural-only equality (idx-agnostic via inner
-    /// ``AilExpression::matches``).
-    pub fn matches(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Matches.as_u8() }>(other)
-    }
-
-    /// Recursively substitute ``old`` with ``new`` inside an ``Expr``
-    /// target. Walks operand subtrees only -- the top-level target is
-    /// NOT checked against ``old``. This mirrors the legacy Jump /
-    /// ConditionalJump / Call target handling where the slot itself
-    /// isn't a substitution candidate; only nodes underneath it are.
-    /// Symbol targets are leaves.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, CFGTarget) {
-        match self {
-            CFGTarget::Expr(e) => {
-                let (c, r) = e.replace_ail(old, new);
-                if c {
-                    (true, CFGTarget::Expr(Arc::new(r)))
-                } else {
-                    (false, self.clone())
-                }
-            }
-            CFGTarget::Symbol(_) => (false, self.clone()),
-        }
-    }
-
-    /// True iff this target is an expression that ``likes``-matches
-    /// ``atom`` or contains an inner sub-expression that does.
-    pub fn has_atom_ail(&self, atom: &AilExpression, identity: bool) -> bool {
-        match self {
-            CFGTarget::Expr(e) => e.has_atom_ail(atom, identity),
-            CFGTarget::Symbol(_) => false,
-        }
-    }
-}
-
-/// Mixes into the parent node's hash. An expression target contributes
-/// its memoized structural hash rather than being re-walked.
-impl Hash for CFGTarget {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        match self {
-            CFGTarget::Expr(e) => {
-                0u8.hash(h);
-                e.cached_hash_or_compute().hash(h);
-            }
-            CFGTarget::Symbol(s) => {
-                1u8.hash(h);
-                s.hash(h);
-            }
+            ExprInner::Symbol { .. } => ExpressionKind::Symbol,
         }
     }
 }
@@ -824,7 +594,10 @@ impl Hash for AilExpression {
                 is_signed.hash(h);
                 from_type.hash(h);
                 to_type.hash(h);
-                rounding_mode.hash(h);
+                rounding_mode
+                    .as_ref()
+                    .map(|rm| rm.cached_hash_or_compute())
+                    .hash(h);
                 vector_count.hash(h);
             }
             ExprInner::Reinterpret {
@@ -853,7 +626,10 @@ impl Hash for AilExpression {
                 operands[1].cached_hash_or_compute().hash(h);
                 bits.hash(h);
                 signed.hash(h);
-                rounding_mode.hash(h);
+                rounding_mode
+                    .as_ref()
+                    .map(|rm| rm.cached_hash_or_compute())
+                    .hash(h);
             }
             ExprInner::Load { addr, endness, .. } => {
                 addr.cached_hash_or_compute().hash(h);
@@ -940,7 +716,7 @@ impl Hash for AilExpression {
                 expr.cached_hash_or_compute().hash(h);
             }
             ExprInner::Call { target, args, .. } => {
-                target.hash(h);
+                target.cached_hash_or_compute().hash(h);
                 match args {
                     Some(a) => {
                         true.hash(h);
@@ -998,6 +774,9 @@ impl Hash for AilExpression {
                 offset.hash(h);
                 bits.hash(h);
             }
+            ExprInner::Symbol { name } => {
+                name.hash(h);
+            }
             ExprInner::IRegister {
                 reg_offset,
                 array_base,
@@ -1051,7 +830,8 @@ impl AilExpression {
             | ExprInner::ComboRegister { .. }
             | ExprInner::Phi { .. }
             | ExprInner::VirtualVariable { .. }
-            | ExprInner::StringLiteral { .. } => 0,
+            | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. } => 0,
             ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::DirtyExpression(..)
@@ -1063,10 +843,7 @@ impl AilExpression {
             | ExprInner::Reinterpret { operand, .. } => operand.depth + 1,
             ExprInner::BinaryOp { operands, .. } => operands[0].depth.max(operands[1].depth) + 1,
             ExprInner::Load { addr, .. } => addr.depth + 1,
-            ExprInner::Call { target, .. } => match target {
-                CFGTarget::Expr(e) => e.depth + 1,
-                CFGTarget::Symbol(_) => 1,
-            },
+            ExprInner::Call { target, .. } => target.depth + 1,
             ExprInner::VEXCCallExpression { operands, .. } => {
                 operands.iter().map(|o| o.depth).max().unwrap_or(0)
             }
@@ -1124,10 +901,11 @@ impl AilExpression {
 
     /// Recursive ``replace`` -- walk the operand subtrees, substituting
     /// any node that ``__eq__``-matches ``old`` (same kind + same idx +
-    /// structural ``likes``). Returns ``(changed, rebuilt)`` -- when
-    /// nothing changed, callers can short-circuit and reuse the original
-    /// Python wrapper instead of allocating a new one.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, AilExpression) {
+    /// structural ``likes``). Returns the rebuilt expression, or ``None``
+    /// when nothing changed -- callers can then short-circuit and reuse
+    /// the original (and its Python wrapper) instead of allocating a new
+    /// one.
+    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> Option<AilExpression> {
         // Match by ``__eq__`` (idx-aware), mirroring the legacy Python
         // ``replace``: ``BinaryOp.replace`` etc. test ``operand == old``,
         // and ``==`` requires a matching ``idx``. Using bare ``likes``
@@ -1135,45 +913,28 @@ impl AilExpression {
         // sibling, e.g. collapsing two distinct phi source operands that
         // read the same register on different incoming edges.
         if self.eq_ail(old) {
-            return (true, new.clone());
+            return Some(new.clone());
         }
-        let walk = |child: &AilExpression| -> (bool, Arc<AilExpression>) {
-            let (c, r) = child.replace_ail(old, new);
-            (c, Arc::new(r))
+        // Each walker yields the rebuilt child, or ``None`` when the child
+        // is unchanged; an unchanged child is then shared with the original
+        // rather than copied.
+        let walk = |child: &Arc<AilExpression>| child.replace_ail(old, new).map(Arc::new);
+        let walk_opt = |o: &Option<Arc<AilExpression>>| o.as_ref().and_then(walk);
+        let walk_vec = |v: &[Arc<AilExpression>]| {
+            let replaced: Vec<_> = v.iter().map(walk).collect();
+            replaced.iter().any(Option::is_some).then(|| {
+                replaced
+                    .into_iter()
+                    .zip(v)
+                    .map(|(r, x)| r.unwrap_or_else(|| x.clone()))
+                    .collect::<Vec<_>>()
+            })
         };
-        let walk_vec = |v: &Vec<AilExpression>| -> (bool, Vec<AilExpression>) {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(v.len());
-            for x in v {
-                let (c, r) = x.replace_ail(old, new);
-                changed |= c;
-                out.push(r);
-            }
-            (changed, out)
-        };
-        let walk_opt = |o: &Option<Arc<AilExpression>>| -> (bool, Option<Arc<AilExpression>>) {
-            match o {
-                None => (false, None),
-                Some(c) => {
-                    let (changed, r) = c.replace_ail(old, new);
-                    (changed, Some(Arc::new(r)))
-                }
-            }
-        };
-        match &self.inner {
-            ExprInner::UnaryOp { op, operand } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::UnaryOp {
-                        op: *op,
-                        operand: r,
-                    }),
-                )
-            }
+        let inner = match &self.inner {
+            ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
+                op: *op,
+                operand: walk(operand)?,
+            },
             ExprInner::Convert {
                 operand,
                 from_bits,
@@ -1183,47 +944,29 @@ impl AilExpression {
                 to_type,
                 rounding_mode,
                 vector_count,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Convert {
-                        operand: r,
-                        from_bits: *from_bits,
-                        to_bits: *to_bits,
-                        is_signed: *is_signed,
-                        from_type: *from_type,
-                        to_type: *to_type,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                    }),
-                )
-            }
+            } => ExprInner::Convert {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                to_bits: *to_bits,
+                is_signed: *is_signed,
+                from_type: *from_type,
+                to_type: *to_type,
+                rounding_mode: rounding_mode.clone(),
+                vector_count: *vector_count,
+            },
             ExprInner::Reinterpret {
                 operand,
                 from_bits,
                 from_type,
                 to_bits,
                 to_type,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Reinterpret {
-                        operand: r,
-                        from_bits: *from_bits,
-                        from_type: from_type.clone(),
-                        to_bits: *to_bits,
-                        to_type: to_type.clone(),
-                    }),
-                )
-            }
+            } => ExprInner::Reinterpret {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                from_type: from_type.clone(),
+                to_bits: *to_bits,
+                to_type: to_type.clone(),
+            },
             ExprInner::BinaryOp {
                 op,
                 operands,
@@ -1232,22 +975,22 @@ impl AilExpression {
                 vector_count,
                 vector_size,
             } => {
-                let (cl, rl) = walk(&operands[0]);
-                let (cr, rr) = walk(&operands[1]);
-                if !cl && !cr {
-                    return (false, self.clone());
+                let rl = walk(&operands[0]);
+                let rr = walk(&operands[1]);
+                if rl.is_none() && rr.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::BinaryOp {
-                        op: *op,
-                        operands: [rl, rr],
-                        signed: *signed,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                        vector_size: *vector_size,
-                    }),
-                )
+                ExprInner::BinaryOp {
+                    op: *op,
+                    operands: [
+                        rl.unwrap_or_else(|| operands[0].clone()),
+                        rr.unwrap_or_else(|| operands[1].clone()),
+                    ],
+                    signed: *signed,
+                    rounding_mode: rounding_mode.clone(),
+                    vector_count: *vector_count,
+                    vector_size: *vector_size,
+                }
             }
             ExprInner::Load {
                 addr,
@@ -1255,60 +998,51 @@ impl AilExpression {
                 guard,
                 alt,
             } => {
-                let (ca, ra) = walk(addr);
-                let (cg, rg) = walk_opt(guard);
-                let (cal, ral) = walk_opt(alt);
-                if !ca && !cg && !cal {
-                    return (false, self.clone());
+                let ra = walk(addr);
+                let rg = walk_opt(guard);
+                let ral = walk_opt(alt);
+                if ra.is_none() && rg.is_none() && ral.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Load {
-                        addr: ra,
-                        endness: endness.clone(),
-                        guard: rg,
-                        alt: ral,
-                    }),
-                )
+                ExprInner::Load {
+                    addr: ra.unwrap_or_else(|| addr.clone()),
+                    endness: endness.clone(),
+                    guard: rg.or_else(|| guard.clone()),
+                    alt: ral.or_else(|| alt.clone()),
+                }
             }
             ExprInner::ITE {
                 cond,
                 iffalse,
                 iftrue,
             } => {
-                let (cc, rc) = walk(cond);
-                let (cf, rf) = walk(iffalse);
-                let (ct, rt) = walk(iftrue);
-                if !cc && !cf && !ct {
-                    return (false, self.clone());
+                let rc = walk(cond);
+                let rf = walk(iffalse);
+                let rt = walk(iftrue);
+                if rc.is_none() && rf.is_none() && rt.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ITE {
-                        cond: rc,
-                        iffalse: rf,
-                        iftrue: rt,
-                    }),
-                )
+                ExprInner::ITE {
+                    cond: rc.unwrap_or_else(|| cond.clone()),
+                    iffalse: rf.unwrap_or_else(|| iffalse.clone()),
+                    iftrue: rt.unwrap_or_else(|| iftrue.clone()),
+                }
             }
             ExprInner::Extract {
                 base,
                 offset,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                if !cb && !co {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                if rb.is_none() && ro.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Extract {
-                        base: rb,
-                        offset: ro,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Extract {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Insert {
                 base,
@@ -1316,55 +1050,35 @@ impl AilExpression {
                 value,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                let (cv, rv) = walk(value);
-                if !cb && !co && !cv {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                let rv = walk(value);
+                if rb.is_none() && ro.is_none() && rv.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Insert {
-                        base: rb,
-                        offset: ro,
-                        value: rv,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Insert {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    value: rv.unwrap_or_else(|| value.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Call {
                 target,
                 args,
                 arg_vvars,
             } => {
-                // Walk the polymorphic ``target`` slot. ``CFGTarget::replace_ail``
-                // recurses into the inner ``Expr`` and leaves ``Symbol`` alone.
-                let (ct, rt) = target.replace_ail(old, new);
-                let (ca, ra) = match args {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                let (cav, rav) = match arg_vvars {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                if !ct && !ca && !cav {
-                    return (false, self.clone());
+                let rt = walk(target);
+                let ra = args.as_deref().and_then(walk_vec);
+                let rav = arg_vvars.as_deref().and_then(walk_vec);
+                if rt.is_none() && ra.is_none() && rav.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Call {
-                        target: rt,
-                        args: ra,
-                        arg_vvars: rav,
-                    }),
-                )
+                ExprInner::Call {
+                    target: rt.unwrap_or_else(|| target.clone()),
+                    args: ra.or_else(|| args.clone()),
+                    arg_vvars: rav.or_else(|| arg_vvars.clone()),
+                }
             }
             ExprInner::DirtyExpression(boxed_) => {
                 let DirtyExpr {
@@ -1375,47 +1089,28 @@ impl AilExpression {
                     maddr,
                     msize,
                 } = &**boxed_;
-                let (co, ro) = walk_vec(operands);
-                let (cg, rg) = walk_opt(guard);
-                let (cm, rm) = walk_opt(maddr);
-                if !co && !cg && !cm {
-                    return (false, self.clone());
+                let ro = walk_vec(operands);
+                let rg = walk_opt(guard);
+                let rm = walk_opt(maddr);
+                if ro.is_none() && rg.is_none() && rm.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::DirtyExpression(Box::new(DirtyExpr {
-                        callee: callee.clone(),
-                        operands: ro,
-                        guard: rg,
-                        mfx: mfx.clone(),
-                        maddr: rm,
-                        msize: *msize,
-                    }))),
-                )
+                ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                    callee: callee.clone(),
+                    operands: ro.unwrap_or_else(|| operands.clone()),
+                    guard: rg.or_else(|| guard.clone()),
+                    mfx: mfx.clone(),
+                    maddr: rm.or_else(|| maddr.clone()),
+                    msize: *msize,
+                }))
             }
-            ExprInner::VEXCCallExpression { callee, operands } => {
-                let (co, ro) = walk_vec(operands);
-                if !co {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::VEXCCallExpression {
-                        callee: callee.clone(),
-                        operands: ro,
-                    }),
-                )
-            }
-            ExprInner::ComboRegister { registers } => {
-                let (cr, rr) = walk_vec(registers);
-                if !cr {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ComboRegister { registers: rr }),
-                )
-            }
+            ExprInner::VEXCCallExpression { callee, operands } => ExprInner::VEXCCallExpression {
+                callee: callee.clone(),
+                operands: walk_vec(operands)?,
+            },
+            ExprInner::ComboRegister { registers } => ExprInner::ComboRegister {
+                registers: walk_vec(registers)?,
+            },
             ExprInner::Struct(boxed_) => {
                 let StructExpr {
                     name,
@@ -1425,114 +1120,45 @@ impl AilExpression {
                 } = &**boxed_;
                 // Walk the value map; rebuild only if any field needs
                 // replacement. Offsets/names are scalar metadata.
-                let mut changed = false;
-                let mut new_fields: IndexMap<i64, Arc<AilExpression>> =
-                    IndexMap::with_capacity(fields.len());
-                for (off, e) in fields {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.insert(*off, Arc::new(r));
-                    } else {
-                        new_fields.insert(*off, e.clone());
-                    }
+                let replaced: Vec<_> = fields.values().map(walk).collect();
+                if replaced.iter().all(Option::is_none) {
+                    return None;
                 }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Struct(Box::new(StructExpr {
-                        name: name.clone(),
-                        fields: new_fields,
-                        field_offsets: field_offsets.clone(),
-                        field_names: field_names.clone(),
-                    }))),
-                )
+                let new_fields: IndexMap<i64, Arc<AilExpression>> = fields
+                    .iter()
+                    .zip(replaced)
+                    .map(|((off, e), r)| (*off, r.unwrap_or_else(|| e.clone())))
+                    .collect();
+                ExprInner::Struct(Box::new(StructExpr {
+                    name: name.clone(),
+                    fields: new_fields,
+                    field_offsets: field_offsets.clone(),
+                    field_names: field_names.clone(),
+                }))
             }
-            ExprInner::RustEnum { name, fields } => {
-                let mut changed = false;
-                let mut new_fields: Vec<Arc<AilExpression>> = Vec::with_capacity(fields.len());
-                for f in fields {
-                    let (c, r) = f.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.push(Arc::new(r));
-                    } else {
-                        new_fields.push(f.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::RustEnum {
-                        name: name.clone(),
-                        fields: new_fields,
-                    }),
-                )
-            }
-            ExprInner::Array { elements } => {
-                let mut changed = false;
-                let mut new_elements: Vec<Arc<AilExpression>> = Vec::with_capacity(elements.len());
-                for e in elements {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_elements.push(Arc::new(r));
-                    } else {
-                        new_elements.push(e.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Array {
-                        elements: new_elements,
-                    }),
-                )
-            }
+            ExprInner::RustEnum { name, fields } => ExprInner::RustEnum {
+                name: name.clone(),
+                fields: walk_vec(fields)?,
+            },
+            ExprInner::Array { elements } => ExprInner::Array {
+                elements: walk_vec(elements)?,
+            },
             ExprInner::FunctionLikeMacro {
                 name,
                 delimiter,
                 args,
-            } => {
-                let Some(l) = args else {
-                    return (false, self.clone());
-                };
-                let mut changed = false;
-                let mut new_args: Vec<Arc<AilExpression>> = Vec::with_capacity(l.len());
-                for a in l {
-                    let (c, r) = a.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_args.push(Arc::new(r));
-                    } else {
-                        new_args.push(a.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::FunctionLikeMacro {
-                        name: name.clone(),
-                        delimiter: delimiter.clone(),
-                        args: Some(new_args),
-                    }),
-                )
-            }
+            } => ExprInner::FunctionLikeMacro {
+                name: name.clone(),
+                delimiter: delimiter.clone(),
+                args: Some(walk_vec(args.as_deref()?)?),
+            },
             ExprInner::Phi { src_and_vvars } => {
                 // Phi entries hold ``VirtualVariable`` expressions in
                 // the vvar slot; ``replace_ail(old, new)`` is meaningful
                 // only when ``new`` is itself a ``VirtualVariable`` (Phi
                 // semantics require the slot to stay a VVar or None).
                 if !matches!(new.inner, ExprInner::VirtualVariable { .. }) {
-                    return (false, self.clone());
+                    return None;
                 }
                 let mut changed = false;
                 let new_entries: Vec<PhiEntry> = src_and_vvars
@@ -1555,14 +1181,11 @@ impl AilExpression {
                     })
                     .collect();
                 if !changed {
-                    return (false, self.clone());
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Phi {
-                        src_and_vvars: new_entries,
-                    }),
-                )
+                ExprInner::Phi {
+                    src_and_vvars: new_entries,
+                }
             }
             ExprInner::IRegister {
                 reg_offset,
@@ -1570,25 +1193,17 @@ impl AilExpression {
                 array_bias,
                 array_n_elems,
                 array_shift,
-            } => {
-                let (c, r) = walk(reg_offset);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::IRegister {
-                        reg_offset: r,
-                        array_base: *array_base,
-                        array_bias: *array_bias,
-                        array_n_elems: *array_n_elems,
-                        array_shift: *array_shift,
-                    }),
-                )
-            }
+            } => ExprInner::IRegister {
+                reg_offset: walk(reg_offset)?,
+                array_base: *array_base,
+                array_bias: *array_bias,
+                array_n_elems: *array_n_elems,
+                array_shift: *array_shift,
+            },
             // Leaf-like variants (no operand subtrees to recurse into).
-            _ => (false, self.clone()),
-        }
+            _ => return None,
+        };
+        Some(self.rebuilt(inner))
     }
 
     /// Recursive ``has_atom`` -- walk operand subtrees looking for a
@@ -1607,7 +1222,7 @@ impl AilExpression {
         }
         let any =
             |children: &[&AilExpression]| children.iter().any(|c| c.has_atom_ail(atom, identity));
-        let any_vec = |v: &[AilExpression]| v.iter().any(|c| c.has_atom_ail(atom, identity));
+        let any_vec = |v: &[Arc<AilExpression>]| v.iter().any(|c| c.has_atom_ail(atom, identity));
         match &self.inner {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
@@ -1714,20 +1329,13 @@ impl AilExpression {
         let recurse = |child: &AilExpression| -> PyResult<Arc<AilExpression>> {
             Ok(Arc::new(child.deep_copy_ail(manager)?))
         };
-        let recurse_vec = |v: &Vec<AilExpression>| -> PyResult<Vec<AilExpression>> {
-            v.iter().map(|x| x.deep_copy_ail(manager)).collect()
+        let recurse_vec = |v: &Vec<Arc<AilExpression>>| -> PyResult<Vec<Arc<AilExpression>>> {
+            v.iter().map(|x| recurse(x)).collect()
         };
         let recurse_opt = |o: &Option<Arc<AilExpression>>| -> PyResult<Option<Arc<AilExpression>>> {
             match o {
                 None => Ok(None),
                 Some(c) => Ok(Some(Arc::new(c.deep_copy_ail(manager)?))),
-            }
-        };
-        // Deep copy a CFGTarget: recursively deep-copy the inner expr.
-        let dc_target = |t: &CFGTarget| -> PyResult<CFGTarget> {
-            match t {
-                CFGTarget::Expr(e) => Ok(CFGTarget::Expr(Arc::new(e.deep_copy_ail(manager)?))),
-                CFGTarget::Symbol(s) => Ok(CFGTarget::Symbol(s.clone())),
             }
         };
         let inner = match &self.inner {
@@ -1825,7 +1433,7 @@ impl AilExpression {
                 args,
                 arg_vvars,
             } => ExprInner::Call {
-                target: dc_target(target)?,
+                target: recurse(target)?,
                 args: match args {
                     Some(v) => Some(recurse_vec(v)?),
                     None => None,
@@ -1865,6 +1473,7 @@ impl AilExpression {
                 endness: endness.clone(),
             },
             ExprInner::StringLiteral { data } => ExprInner::StringLiteral { data: data.clone() },
+            ExprInner::Symbol { name } => ExprInner::Symbol { name: name.clone() },
             ExprInner::BasePointerOffset { base, offset } => ExprInner::BasePointerOffset {
                 base: base.clone(),
                 offset: *offset,
@@ -2128,7 +1737,11 @@ impl AilExpression {
                     && a_tt == b_tt
                     && a_vc == b_vc
                     && self.bits == other.bits
-                    && RoundingModeOrExpr::opt_cmp_ail::<MODE>(a_rm, b_rm)
+                    && match (a_rm, b_rm) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.cmp_ail::<MODE>(b),
+                        _ => false,
+                    }
                     && a_o.cmp_ail::<MODE>(b_o)
             }
             (
@@ -2174,7 +1787,11 @@ impl AilExpression {
                 op_a == op_b
                     && s_a == s_b
                     && self.bits == other.bits
-                    && RoundingModeOrExpr::opt_cmp_ail::<MODE>(rm_a, rm_b)
+                    && match (rm_a, rm_b) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.cmp_ail::<MODE>(b),
+                        _ => false,
+                    }
                     && ops_a[0].cmp_ail::<MODE>(&ops_b[0])
                     && ops_a[1].cmp_ail::<MODE>(&ops_b[1])
             }
@@ -2364,8 +1981,6 @@ impl AilExpression {
                     ..
                 },
             ) => {
-                // ``CFGTarget::likes`` already dispatches structurally;
-                // for the Expr arm it routes through ``AilExpression::likes``.
                 if !a_t.cmp_ail::<MODE>(b_t) {
                     return false;
                 }
@@ -2436,6 +2051,7 @@ impl AilExpression {
             (ExprInner::StringLiteral { data: a }, ExprInner::StringLiteral { data: b }) => {
                 a == b && self.bits == other.bits
             }
+            (ExprInner::Symbol { name: a }, ExprInner::Symbol { name: b }) => a == b,
             (
                 ExprInner::BasePointerOffset {
                     base: a_b,
@@ -2676,7 +2292,7 @@ impl Expression {
             total_bits = total_bits.saturating_add(ail.bits);
         }
         let bits = bits.unwrap_or(total_bits);
-        let regs = registers;
+        let regs = registers.into_iter().map(Arc::new).collect();
         Ok(Self::wrap(AilExpression::new(
             idx,
             0,
@@ -2773,7 +2389,7 @@ impl Expression {
         operand: AilExpression,
         from_type: Option<ConvertType>,
         to_type: Option<ConvertType>,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        rounding_mode: Option<AilExpression>,
         vector_count: Option<u32>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
@@ -2791,7 +2407,7 @@ impl Expression {
                 is_signed,
                 from_type: from_type.unwrap_or(ConvertType::TypeInt),
                 to_type: to_type.unwrap_or(ConvertType::TypeInt),
-                rounding_mode,
+                rounding_mode: rounding_mode.map(Arc::new),
                 vector_count,
             },
         )))
@@ -2838,7 +2454,7 @@ impl Expression {
         operands: [AilExpression; 2],
         signed: bool,
         bits: Option<u32>,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        rounding_mode: Option<AilExpression>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
         kwargs: Option<Tags>,
@@ -2859,7 +2475,7 @@ impl Expression {
                 op,
                 operands: [Arc::new(lhs_ail), Arc::new(rhs_ail)],
                 signed,
-                rounding_mode,
+                rounding_mode: rounding_mode.map(Arc::new),
                 vector_count,
                 vector_size,
             },
@@ -2940,6 +2556,19 @@ impl Expression {
                 value: Arc::new(value),
                 endness,
             },
+        )))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (idx, name, **kwargs))]
+    fn _new_symbol(idx: i64, name: String, kwargs: Option<Tags>) -> PyResult<Self> {
+        let tags = kwargs.unwrap_or_default();
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            0,
+            tags,
+            ExprInner::Symbol { name },
         )))
     }
 
@@ -3037,30 +2666,25 @@ impl Expression {
     #[pyo3(signature = (idx, target, args=None, bits=None, arg_vvars=None, **kwargs))]
     fn _new_call(
         idx: i64,
-        target: CFGTarget,
+        target: AilExpression,
         args: Option<Vec<AilExpression>>,
         bits: Option<u32>,
         arg_vvars: Option<Vec<AilExpression>>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // target depth +1 -- for expression targets, use the operand's
-        // depth; for symbol targets (str), depth = 1.
-        let target_depth = match &target {
-            CFGTarget::Expr(e) => e.depth,
-            CFGTarget::Symbol(_) => 0,
-        };
-        let depth = target_depth + 1;
+        let depth = target.depth + 1;
         let bits = bits.unwrap_or(0);
-        let args_vec = args;
-        let arg_vvars_vec = arg_vvars;
+        let arcs = |v: Vec<AilExpression>| v.into_iter().map(Arc::new).collect();
+        let args_vec = args.map(arcs);
+        let arg_vvars_vec = arg_vvars.map(arcs);
         Ok(Self::wrap(AilExpression::new(
             idx,
             depth,
             bits,
             tags,
             ExprInner::Call {
-                target,
+                target: Arc::new(target),
                 args: args_vec,
                 arg_vvars: arg_vvars_vec,
             },
@@ -3090,7 +2714,7 @@ impl Expression {
             tags,
             ExprInner::DirtyExpression(Box::new(DirtyExpr {
                 callee,
-                operands: ops,
+                operands: ops.into_iter().map(Arc::new).collect(),
                 guard: guard.map(Arc::new),
                 mfx,
                 maddr: maddr.map(Arc::new),
@@ -3118,7 +2742,7 @@ impl Expression {
             tags,
             ExprInner::VEXCCallExpression {
                 callee,
-                operands: ops,
+                operands: ops.into_iter().map(Arc::new).collect(),
             },
         )))
     }
@@ -3551,9 +3175,11 @@ impl Expression {
 
     /// ComboRegister.registers -- list of Register Expression instances.
     #[getter]
-    fn registers(&self) -> PyResult<&[AilExpression]> {
+    fn registers(&self) -> PyResult<Vec<&AilExpression>> {
         match &self.expr.inner {
-            ExprInner::ComboRegister { registers, .. } => Ok(registers),
+            ExprInner::ComboRegister { registers, .. } => {
+                Ok(registers.iter().map(|r| &**r).collect())
+            }
             _ => Err(PyAttributeError::new_err(
                 "no 'registers' on this Expression",
             )),
@@ -3771,10 +3397,10 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::DirtyExpression(boxed_) => {
                 let DirtyExpr { operands, .. } = &**boxed_;
-                Ok(PyList::new(py, operands)?.into_any())
+                Ok(PyList::new(py, operands.iter().map(|o| &**o))?.into_any())
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
-                Ok(PyTuple::new(py, operands)?.into_any())
+                Ok(PyTuple::new(py, operands.iter().map(|o| &**o))?.into_any())
             }
             ExprInner::BinaryOp { operands, .. } => {
                 Ok(PyTuple::new(py, [&*operands[0], &*operands[1]])?.into_any())
@@ -3830,12 +3456,13 @@ impl Expression {
         }
     }
 
-    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name
+    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name / Symbol.name
     #[getter]
     fn name(&self) -> PyResult<String> {
         match &self.expr.inner {
             ExprInner::Struct(st) => Ok(st.name.clone()),
             ExprInner::RustEnum { name, .. }
+            | ExprInner::Symbol { name }
             | ExprInner::Macro { name, .. }
             | ExprInner::FunctionLikeMacro { name, .. } => Ok(name.clone()),
             _ => Err(PyAttributeError::new_err("no 'name' on this Expression")),
@@ -3978,7 +3605,7 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::Call { args, .. } => match args {
                 None => Ok(None),
-                Some(v) => Ok(Some(PyTuple::new(py, v)?.into_any())),
+                Some(v) => Ok(Some(PyTuple::new(py, v.iter().map(|a| &**a))?.into_any())),
             },
             ExprInner::FunctionLikeMacro { args, .. } => match args {
                 None => Ok(None),
@@ -3997,14 +3624,16 @@ impl Expression {
         }
     }
 
-    /// Call.target / Macro.target (legacy returns name as PyString -- analyses
-    /// that branch on ``isinstance(target, str)`` keep working).
+    /// Call.target / Macro.target. The ``Call`` marker class also matches
+    /// macros, whose target is a ``Symbol`` of the macro's name.
     #[getter]
-    fn target<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    fn target(&self) -> PyResult<AilExpression> {
         match &self.expr.inner {
-            ExprInner::Call { target, .. } => target.into_pyobject(py),
+            ExprInner::Call { target, .. } => Ok((**target).clone()),
             ExprInner::Macro { name, .. } | ExprInner::FunctionLikeMacro { name, .. } => {
-                Ok(pyo3::types::PyString::new(py, name).into_any())
+                // idx 0 is what Python's ``Symbol(None, name)`` gets
+                let inner = ExprInner::Symbol { name: name.clone() };
+                Ok(AilExpression::new(0, 0, 0, Tags::default(), inner))
             }
             _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
         }
@@ -4017,7 +3646,7 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::Call { arg_vvars, .. } => match arg_vvars {
                 None => Ok(None),
-                Some(v) => Ok(Some(PyTuple::new(py, v)?)),
+                Some(v) => Ok(Some(PyTuple::new(py, v.iter().map(|a| &**a))?)),
             },
             ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => Ok(None),
             _ => Err(PyAttributeError::new_err(
@@ -4096,14 +3725,17 @@ impl Expression {
         }
     }
 
-    /// Convert.rounding_mode / BinaryOp.rounding_mode -- a ``RoundingMode``
-    /// enum member, an ``Expression`` (unresolved, e.g. a VEX tmp rounding
-    /// mode before constant propagation), or ``None``.
+    /// Convert.rounding_mode / BinaryOp.rounding_mode -- an ``Expression``
+    /// evaluating to a VEX ``IRRoundingMode`` value (usually a ``Const``; a
+    /// VEX tmp rounding mode stays a tmp until constant propagation), or
+    /// ``None``.
     #[getter]
-    fn rounding_mode(&self) -> Option<&RoundingModeOrExpr> {
+    fn rounding_mode(&self) -> Option<AilExpression> {
         match &self.expr.inner {
             ExprInner::Convert { rounding_mode, .. }
-            | ExprInner::BinaryOp { rounding_mode, .. } => rounding_mode.as_ref(),
+            | ExprInner::BinaryOp { rounding_mode, .. } => {
+                rounding_mode.as_ref().map(|e| (**e).clone())
+            }
             _ => None,
         }
     }
@@ -4302,14 +3934,14 @@ impl Expression {
         if slf.get().expr.eq_ail(&old_expr.get().expr) {
             return Ok((true, new_expr.clone().into_any().unbind()));
         }
-        let (changed, rebuilt) = slf
+        match slf
             .get()
             .expr
-            .replace_ail(&old_expr.get().expr, &new_expr.get().expr);
-        if !changed {
-            return Ok((false, slf.clone().into_any().unbind()));
+            .replace_ail(&old_expr.get().expr, &new_expr.get().expr)
+        {
+            Some(rebuilt) => Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any())),
+            None => Ok((false, slf.clone().into_any().unbind())),
         }
-        Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any()))
     }
 
     /// ``has_atom(atom, identity=True)`` -- recursive subtree search.
@@ -4411,7 +4043,7 @@ impl Expression {
             ExprInner::ComboRegister { registers, .. } => {
                 let parts = registers
                     .iter()
-                    .map(|r| Expression::wrap(r.clone()).__str__(py))
+                    .map(|r| Expression::wrap((**r).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("ComboRegister({})", parts.join(", ")))
             }
@@ -4531,15 +4163,12 @@ impl Expression {
                     Some(v) => {
                         let parts = v
                             .iter()
-                            .map(|x| Expression::wrap(x.clone()).__str__(py))
+                            .map(|x| Expression::wrap((**x).clone()).__str__(py))
                             .collect::<PyResult<Vec<String>>>()?;
                         format!("({})", parts.join(", "))
                     }
                 };
-                let target_str = match target {
-                    CFGTarget::Expr(e) => Expression::wrap((**e).clone()).__str__(py)?,
-                    CFGTarget::Symbol(s) => s.clone(),
-                };
+                let target_str = Expression::wrap((**target).clone()).__str__(py)?;
                 Ok(format!("Call({}, {})", target_str, args_str))
             }
             ExprInner::ITE {
@@ -4570,6 +4199,7 @@ impl Expression {
                 Ok(format!("Insert({}, {}, {})", b, o, v))
             }
             ExprInner::StringLiteral { data } => Ok(format!("StringLiteral({:?})", data)),
+            ExprInner::Symbol { name } => Ok(name.clone()),
             ExprInner::BasePointerOffset { base, offset, .. } => {
                 Ok(format!("{}{:+}", base, offset))
             }
@@ -4580,14 +4210,14 @@ impl Expression {
                 } = &**boxed_;
                 let parts = operands
                     .iter()
-                    .map(|o| Expression::wrap(o.clone()).__str__(py))
+                    .map(|o| Expression::wrap((**o).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("[D] {}({})", callee, parts.join(", ")))
             }
             ExprInner::VEXCCallExpression { callee, operands } => {
                 let parts = operands
                     .iter()
-                    .map(|o| Expression::wrap(o.clone()).__str__(py))
+                    .map(|o| Expression::wrap((**o).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("{}({})", callee, parts.join(", ")))
             }

@@ -99,6 +99,20 @@ class TestResolvedTailJumps(unittest.TestCase):
         # The double argument in $f12 is not recovered yet
         assert "sub_44a268();" in dec.codegen.text
 
+    def test_conditional_jumps_to_other_functions_become_calls(self):
+        # 0x4d9028: bltzl $v0, 0x4d8fa4 jumps to the start of another function
+        proj, cfg = load_project_with_scoped_cfg(
+            os.path.join(bin_location, "tests", "mips64", "libc.so.6"),
+            0x4D9008,
+            extra_func_addrs=(0x4D8FA4,),
+            window=0x30,
+            expand_call_tree=False,
+            run_ccc=False,
+        )
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x4D9008], cfg=cfg)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        assert re.search(r"if \(.* < 0\)\s+\{?\s*sub_4d8fa4\(", dec.codegen.text) is not None
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,10 @@
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::ailment::ail_expr::{AilExpression, ExprInner, Expression};
+use crate::ailment::const_value::ConstValue;
+use crate::ailment::tags::Tags;
+
 /// Mirrors `angr.ailment.expression.VirtualVariableCategory` (IntEnum).
 #[pyclass(
     eq,
@@ -240,6 +244,7 @@ pub enum ExpressionKind {
     BasePointerOffset = 25,
     StackBaseOffset = 26,
     IRegister = 27,
+    Symbol = 28,
 }
 
 #[pymethods]
@@ -320,6 +325,7 @@ impl ExpressionKind {
             Self::BasePointerOffset => "BasePointerOffset",
             Self::StackBaseOffset => "StackBaseOffset",
             Self::IRegister => "IRegister",
+            Self::Symbol => "Symbol",
         }
     }
 
@@ -353,6 +359,7 @@ impl ExpressionKind {
             25 => Self::BasePointerOffset,
             26 => Self::StackBaseOffset,
             27 => Self::IRegister,
+            28 => Self::Symbol,
             _ => return None,
         })
     }
@@ -467,101 +474,59 @@ impl StatementKind {
     }
 }
 
-/// Mirrors VEX's IRRoundingMode numbering and covers every ``claripy.fp.RM``
-/// member: ``0 = NearestTiesEven``, ``1 = TowardsNegativeInf``,
-/// ``2 = TowardsPositiveInf``, ``3 = TowardsZero``,
-/// ``4 = NearestTiesAwayFromZero``.
-///
-/// Stored on ``ExprInner::Convert`` and ``ExprInner::BinaryOp`` as the
-/// typed replacement for what used to be an opaque ``Py<PyAny>`` (a
-/// ``Const`` AIL expression holding the integer). When the original
-/// VEX operand wasn't a concrete ``Const`` in 0..=4 (rare symbolic
-/// case), the converter logs a warning and stores ``None`` -- engine
-/// consumers already fall back to ``claripy.fp.RM.default()`` when
-/// the rounding mode is missing.
-#[pyclass(
-    eq,
-    eq_int,
-    module = "angr.rustylib.ailment",
-    name = "RoundingMode",
-    from_py_object
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum RoundingMode {
-    #[pyo3(name = "RM_NearestTiesEven")]
-    RmNearestTiesEven = 0,
-    #[pyo3(name = "RM_TowardsNegativeInf")]
-    RmTowardsNegativeInf = 1,
-    #[pyo3(name = "RM_TowardsPositiveInf")]
-    RmTowardsPositiveInf = 2,
-    #[pyo3(name = "RM_TowardsZero")]
-    RmTowardsZero = 3,
-    #[pyo3(name = "RM_NearestTiesAwayFromZero")]
-    RmNearestTiesAwayFromZero = 4,
+/// The built-in rounding mode constants. The rounding mode of a
+/// ``Convert`` / ``BinaryOp`` is an AIL expression; a constant one is a
+/// 32-bit ``Const`` holding one of these VEX ``IRRoundingMode`` values.
+#[pyclass(module = "angr.rustylib.ailment", frozen)]
+pub struct RoundingMode;
+
+impl RoundingMode {
+    pub const NEAREST_TIES_EVEN: i128 = 0;
+    pub const TOWARDS_NEGATIVE_INF: i128 = 1;
+    pub const TOWARDS_POSITIVE_INF: i128 = 2;
+    pub const TOWARDS_ZERO: i128 = 3;
+    pub const NEAREST_TIES_AWAY_FROM_ZERO: i128 = 4;
+
+    /// The ``Const`` holding the rounding mode `value`.
+    pub fn to_const(value: i128, idx: i64, tags: Tags) -> AilExpression {
+        let value = ConstValue::Int(value);
+        AilExpression::new(idx, 0, 32, tags, ExprInner::Const { value })
+    }
+
+    fn builtin(value: i128) -> Expression {
+        Expression::wrap(Self::to_const(value, 0, Tags::default()))
+    }
 }
 
 #[pymethods]
 impl RoundingMode {
-    #[getter]
-    fn value(&self) -> u8 {
-        *self as u8
+    #[classattr]
+    #[pyo3(name = "RM_NearestTiesEven")]
+    fn rm_nearest_ties_even() -> Expression {
+        Self::builtin(Self::NEAREST_TIES_EVEN)
     }
 
-    #[getter]
-    fn name(&self) -> &'static str {
-        match self {
-            Self::RmNearestTiesEven => "RM_NearestTiesEven",
-            Self::RmTowardsNegativeInf => "RM_TowardsNegativeInf",
-            Self::RmTowardsPositiveInf => "RM_TowardsPositiveInf",
-            Self::RmTowardsZero => "RM_TowardsZero",
-            Self::RmNearestTiesAwayFromZero => "RM_NearestTiesAwayFromZero",
-        }
+    #[classattr]
+    #[pyo3(name = "RM_TowardsNegativeInf")]
+    fn rm_towards_negative_inf() -> Expression {
+        Self::builtin(Self::TOWARDS_NEGATIVE_INF)
     }
 
-    fn __repr__(&self) -> String {
-        format!("<RoundingMode.{}: {}>", self.name(), *self as u8)
+    #[classattr]
+    #[pyo3(name = "RM_TowardsPositiveInf")]
+    fn rm_towards_positive_inf() -> Expression {
+        Self::builtin(Self::TOWARDS_POSITIVE_INF)
     }
 
-    fn __int__(&self) -> u8 {
-        *self as u8
+    #[classattr]
+    #[pyo3(name = "RM_TowardsZero")]
+    fn rm_towards_zero() -> Expression {
+        Self::builtin(Self::TOWARDS_ZERO)
     }
 
-    fn __hash__(&self) -> u64 {
-        *self as u64
-    }
-
-    #[staticmethod]
-    fn _from_int_py(v: i64) -> PyResult<RoundingMode> {
-        RoundingMode::from_int(v).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(format!("Unknown RoundingMode value: {}", v))
-        })
-    }
-
-    fn __reduce__<'py>(slf: Bound<'py, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let cls = py
-            .import("angr.rustylib.ailment")?
-            .getattr("RoundingMode")?;
-        let from_int = cls.getattr("_from_int_py")?;
-        let v = *slf.borrow() as u8;
-        let args = pyo3::types::PyTuple::new(py, [v.into_pyobject(py)?.into_any().unbind()])?;
-        let tup = pyo3::types::PyTuple::new(
-            py,
-            [from_int.unbind().into_any(), args.into_any().unbind()],
-        )?;
-        Ok(tup.into_any().unbind())
-    }
-}
-
-impl RoundingMode {
-    pub fn from_int(v: i64) -> Option<Self> {
-        Some(match v {
-            0 => Self::RmNearestTiesEven,
-            1 => Self::RmTowardsNegativeInf,
-            2 => Self::RmTowardsPositiveInf,
-            3 => Self::RmTowardsZero,
-            4 => Self::RmNearestTiesAwayFromZero,
-            _ => return None,
-        })
+    #[classattr]
+    #[pyo3(name = "RM_NearestTiesAwayFromZero")]
+    fn rm_nearest_ties_away_from_zero() -> Expression {
+        Self::builtin(Self::NEAREST_TIES_AWAY_FROM_ZERO)
     }
 }

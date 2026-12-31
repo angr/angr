@@ -23,7 +23,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from angr.ailment.expression import Call, Const
+from angr.ailment.expression import Call, Const, Symbol
 from angr.analyses.decompiler.known_patterns import dsl
 from angr.analyses.decompiler.known_patterns.dsl import MatchCtx, MatchState, iter_stmt_patterns
 from angr.analyses.decompiler.known_patterns.pattern import KnownPattern
@@ -501,8 +501,8 @@ def _callee_names_fn(kb: KnowledgeBase | None) -> Callable[[Call], frozenset[str
 
     def resolve(call: Call) -> frozenset[str]:
         target = call.target
-        if isinstance(target, str):
-            return frozenset((target,))
+        if isinstance(target, Symbol):
+            return frozenset((target.name,))
         if kb is None or not isinstance(target, Const) or not isinstance(target.value, int):
             return frozenset()
         addr = target.value

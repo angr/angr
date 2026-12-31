@@ -9,6 +9,7 @@ import re
 import time
 import unittest
 from functools import wraps
+from unittest import mock
 
 import archinfo
 import networkx
@@ -1072,6 +1073,22 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert _reg_names(func.calling_convention.arg_locs(func.prototype)) == ["rcx", "rdx"]
         assert isinstance(func.prototype.returnty, SimTypePointer)
 
+    def test_fp_return_hints_do_not_change_return_types(self):
+        for name in ("fp_basic_amd64_default_O1", "fp_basic_i386_O0"):
+            proj = angr.Project(os.path.join(test_location, "decompiler_fp", name), auto_load_libs=False)
+            cfg = proj.analyses.CFGFast(normalize=True)
+            fp_returns = 0
+            for func in cfg.kb.functions.values():
+                if func.is_simprocedure or func.is_plt or func.is_alignment:
+                    continue
+                cca = proj.analyses.CallingConvention(func, cfg=cfg.model, collect_facts=True)
+                with mock.patch.object(FactCollector, "fp_return_hints", return_value=None):
+                    cca_without_hints = proj.analyses.CallingConvention(func, cfg=cfg.model, collect_facts=True)
+                assert repr(cca.prototype) == repr(cca_without_hints.prototype), func.name
+                if cca.prototype is not None and isinstance(cca.prototype.returnty, (SimTypeFloat, SimTypeDouble)):
+                    fp_returns += 1
+            assert fp_returns > 10
+
     def test_callsite_register_used_in_arithmetic_is_not_an_argument(self):
         proj = angr.Project(os.path.join(test_location, "x86_64", "d_net.o"), auto_load_libs=False)
         cfg = proj.analyses.CFGFast(normalize=True)
@@ -1101,6 +1118,26 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         )
         assert cc.prototype is not None
         assert len(cc.prototype.args) == 1
+
+    def test_complete_calling_conventions_function_filters(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        max_size, max_blocks = 64, 6
+        ccc = proj.analyses.CompleteCallingConventions(
+            cfg=cfg.model, max_function_size=max_size, max_function_blocks=max_blocks, auto_start=False
+        )
+        expected = set()
+        skipped = 0
+        for func in cfg.kb.functions.values():
+            if func.is_alignment or (func.calling_convention is not None and func.prototype is not None):
+                continue
+            size = sum(block.size for block in func.blocks if block.size is not None)
+            if size > max_size or len(func.block_addrs_set) > max_blocks:
+                skipped += 1
+                continue
+            expected.add(func.addr)
+        assert skipped > 0
+        assert set(ccc._func_addrs) == expected
 
     def test_plt_stub_keeps_the_prototype_source_of_its_target(self):
         bin_path = os.path.join(test_location, "x86_64", "ALLSTAR_android-libzipfile-dev_liblog.so.0.21.0")
@@ -1172,6 +1209,34 @@ class TestCallingConventionAnalysis(unittest.TestCase):
         assert _callsite_arg_count(("mips64", "ld.so.1"), 0x402EA8, 0x405CB0, 0x405CB8, 0x3200) == 1
         # the delay slot stores the fifth argument with sw $v0, 0x10($sp)
         assert _callsite_arg_count(("mipsel", "busybox"), 0x462564, 0x4632E8, 0x46330C, 0x1000) == 5
+
+    def test_callsite_candidates_are_the_first_callers(self):
+        # three callers at 0x400000, 0x400010 and 0x400020, and the callee at 0x400030. the second caller calls twice
+        code = (
+            bytes.fromhex("e82b000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("e81b000000e816000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("e80b000000c3").ljust(0x10, b"\xcc")
+            + bytes.fromhex("c3")
+        )
+        base_addr = 0x400000
+        proj = angr.load_shellcode(code, arch="amd64", load_address=base_addr)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(base_addr, base_addr + len(code))],
+            function_starts=[base_addr, base_addr + 0x10, base_addr + 0x20],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        callee = cfg.kb.functions[base_addr + 0x30]
+        cca = proj.analyses.CallingConvention(callee, cfg=cfg.model, collect_facts=True)
+        node = cfg.model.get_any_node(callee.addr)
+        assert cca._callsite_candidates_of(node, 1) == [(0x400000, [(0x400000, 0x400000)])]
+        assert cca._callsite_candidates_of(node, 2) == [
+            (0x400000, [(0x400000, 0x400000)]),
+            (0x400010, [(0x400010, 0x400010), (0x400015, 0x400015)]),
+        ]
+        assert len(cca._callsite_candidates_of(node, 5)) == 3
 
     def test_callsite_arguments_are_not_inherited_from_the_preceding_call(self):
         # abort is called after a call with four arguments

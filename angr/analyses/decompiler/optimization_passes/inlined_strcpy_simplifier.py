@@ -13,6 +13,7 @@ from angr.ailment.expression import (
     Insert,
     Register,
     StackBaseOffset,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -291,7 +292,7 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
         else:
             # strncpy pads the rest of the destination with zeros
             name, args = "strncpy", [dst, str_const, Const(self.manager.next_atom(), len(data), self.project.arch.bits)]
-        call = Call(self.manager.next_atom(), name, args=args, bits=None, **tags)
+        call = Call(self.manager.next_atom(), Symbol(None, name), args=args, bits=None, **tags)
         variable_map_of(self.manager).set_prototype(
             call, SIM_LIBRARIES["libc.so"][0].get_prototype(name, arch=self.project.arch)
         )
@@ -383,11 +384,11 @@ class InlinedStrcpySimplifier(InlinedStringCopySimplifierBase):
     def is_inlined_strcpy(self, stmt):
         return (
             isinstance(stmt, SideEffectStatement)
-            and isinstance(stmt.expr.target, str)
+            and isinstance(stmt.expr.target, Symbol)
             and stmt.expr.args is not None
             and (
-                (stmt.expr.target == "strncpy" and len(stmt.expr.args) == 3)
-                or (stmt.expr.target == "strcpy" and len(stmt.expr.args) == 2)
+                (stmt.expr.target.name == "strncpy" and len(stmt.expr.args) == 3)
+                or (stmt.expr.target.name == "strcpy" and len(stmt.expr.args) == 2)
             )
             and isinstance(stmt.expr.args[1], Const)
             and variable_map_of(self.manager).custom_string(stmt.expr.args[1])

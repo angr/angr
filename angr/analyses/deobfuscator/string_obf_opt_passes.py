@@ -4,7 +4,7 @@ from __future__ import annotations
 import archinfo
 
 from angr.ailment import Block
-from angr.ailment.expression import Call, Const, Register, VirtualVariable
+from angr.ailment.expression import Call, Const, Register, Symbol, VirtualVariable
 from angr.ailment.statement import Assignment, SideEffectStatement, Statement
 from angr.analyses.decompiler.notes.deobfuscated_strings import DeobfuscatedStringsNote
 from angr.analyses.decompiler.optimization_passes import register_optimization_pass
@@ -82,7 +82,7 @@ class StringObfType3Rewriter(OptimizationPass):
         variable_map_of(self.manager).set_custom_string(str_const)
         new_call = Call(
             old_call_expr.idx,
-            "init_str",
+            Symbol(None, "init_str"),
             args=[
                 old_call_expr.args[0],
                 str_const,

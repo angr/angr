@@ -17,7 +17,18 @@ from typing import TYPE_CHECKING, cast
 import networkx
 
 from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind, UnaryOpKind
-from angr.ailment.expression import BinaryOp, Call, Const, Expression, Extract, Insert, Phi, UnaryOp, VirtualVariable
+from angr.ailment.expression import (
+    BinaryOp,
+    Call,
+    Const,
+    Expression,
+    Extract,
+    Insert,
+    Phi,
+    Symbol,
+    UnaryOp,
+    VirtualVariable,
+)
 from angr.ailment.expression import VirtualVariableCategory as VVC
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Store
 from angr.analyses.decompiler.mixins.cfg_transformation_mixin import CFGTransformationMixin
@@ -124,7 +135,7 @@ class _RefReplacer(AILBlockRewriter):
 
     def _handle_VirtualVariable(self, expr_idx, expr, stmt_idx, stmt, block):
         if expr.varid in self._len_ids:
-            return Call(expr.idx, "len", [self._new], bits=expr.bits, go_result_type="int", **expr.tags)
+            return Call(expr.idx, Symbol(None, "len"), [self._new], bits=expr.bits, go_result_type="int", **expr.tags)
         return expr
 
     def _handle_UnaryOp(self, expr_idx, expr, stmt_idx, stmt, block):
@@ -136,7 +147,7 @@ class _RefReplacer(AILBlockRewriter):
     def _handle_Extract(self, expr_idx, expr, stmt_idx, stmt, block):
         v = _first_word(expr)
         if v is not None and v.varid in self._len_ids:
-            return Call(expr.idx, "len", [self._new], bits=64, go_result_type="int", **expr.tags)
+            return Call(expr.idx, Symbol(None, "len"), [self._new], bits=64, go_result_type="int", **expr.tags)
         return super()._handle_Extract(expr_idx, expr, stmt_idx, stmt, block)
 
 
@@ -258,7 +269,12 @@ class _StackScan:
                     return None
                 covered.append((off, off + st.size))
                 continue
-            if isinstance(st, SideEffectStatement) and isinstance(st.expr, Call) and st.expr.target == "memset":
+            if (
+                isinstance(st, SideEffectStatement)
+                and isinstance(st.expr, Call)
+                and isinstance(st.expr.target, Symbol)
+                and st.expr.target.name == "memset"
+            ):
                 args = list(st.expr.args or [])
                 off = ptr_off(args[0]) if len(args) == 3 else None
                 if off is None or _value(args[1]) != 0 or (n := _value(args[2])) is None:
@@ -691,7 +707,7 @@ class SmallMapFolder(_StackScan):
         tags = {k: v for k, v in seed.src.tags.items() if not k.startswith("go_")}
         call = Call(
             seed.src.idx,
-            "make",
+            Symbol(None, "make"),
             [],
             bits=64,
             go_type_args=[map_name],
@@ -874,7 +890,7 @@ class StackClearFolder(_StackScan):
         p = self.p
         call = Call(
             p.manager.next_atom(),
-            "memset",
+            Symbol(None, "memset"),
             [
                 ptr_def.src,
                 Const(p.manager.next_atom(), 0, 8),
