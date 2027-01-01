@@ -612,6 +612,7 @@ impl AilStatement {
                 StmtInner::WeakAssignment { dst: b_d, src: b_s },
             ) => a_d.cmp_ail::<MODE>(b_d) && a_s.cmp_ail::<MODE>(b_s),
             (StmtInner::Label { name: a }, StmtInner::Label { name: b }) => a == b,
+            (StmtInner::NoOp, StmtInner::NoOp) => true,
             (
                 StmtInner::Store {
                     addr: a_a,
