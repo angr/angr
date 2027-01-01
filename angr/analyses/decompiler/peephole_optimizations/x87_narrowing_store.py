@@ -59,4 +59,6 @@ class X87NarrowingStore(PeepholeOptimizationStmtBase):
             return None
 
         narrowed = self._convert(data, 64)
-        return stmt.copy_with(data=narrowed) if isinstance(stmt, Store) else stmt.copy_with(src=narrowed)
+        if isinstance(stmt, Store):
+            return Store(stmt.idx, stmt.addr, narrowed, stmt.size, stmt.endness, guard=stmt.guard, **stmt.tags)
+        return Assignment(stmt.idx, stmt.dst, narrowed, **stmt.tags)

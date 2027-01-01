@@ -40,6 +40,8 @@ class TestX87Rounding(unittest.TestCase):
             with self.subTest(variant=variant):
                 text = self._decompile(f"fp_basic_{variant}", "mixed_f64_f64_f80")
                 self.assertRegex(text, r"(?m)^double mixed_f64_f64_f80\(double \w+, long double \w+\)$")
+                if variant.endswith("_O1"):
+                    self.assertRegex(text, r"\(double\)\(\w+ \+ \w+\)")
 
     def test_go_mixed_precision_sum(self):
         text = self._decompile("fp_basic_i386_O1", "mixed_f64_f64_f80", flavor="go")
