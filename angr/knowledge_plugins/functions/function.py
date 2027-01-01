@@ -273,6 +273,20 @@ _DEFAULT_PROTOTYPE_SOURCES: Mapping[str, PrototypeSource] = MappingProxyType(
     {Flavors.DEFAULT_FLAVOR: PrototypeSource.NONE}
 )
 _NO_INFO: Mapping[str, Any] = MappingProxyType({})
+# The prototype source maps of functions that only have a default-flavor prototype. Functions share these maps, so do not
+# modify them.
+_SHARED_PROTOTYPE_SOURCES: dict[PrototypeSource, dict[str, PrototypeSource]] = {
+    source: {Flavors.DEFAULT_FLAVOR: source} for source in PrototypeSource
+}
+
+
+def _share_prototype_sources(sources: dict[str, PrototypeSource]) -> dict[str, PrototypeSource]:
+    """Return the shared map that is equal to `sources`. Return `sources` if there is no such map."""
+    if len(sources) == 1:
+        shared = _SHARED_PROTOTYPE_SOURCES[next(iter(sources.values()))]
+        if shared == sources:
+            return shared
+    return sources
 
 
 # Fields that are pickled under their public names
@@ -584,7 +598,7 @@ class Function(FunctionCore, Serializable):
             self._prototype_sources = None
         else:
             self._prototypes = {Flavors.DEFAULT_FLAVOR: prototype}
-            self._prototype_sources = {Flavors.DEFAULT_FLAVOR: prototype_source}
+            self._prototype_sources = _SHARED_PROTOTYPE_SOURCES[prototype_source]
         self._prototypes_resolved = None
         self._prototype_ref_warned = None
 
@@ -765,11 +779,14 @@ class Function(FunctionCore, Serializable):
         return _DEFAULT_PROTOTYPE_SOURCES if sources is None else sources
 
     def _writable_prototype_maps(self) -> tuple[dict[str, SimTypeFunction | None], dict[str, PrototypeSource]]:
+        """
+        Return the prototype map and a copy of the prototype source map. The caller must store the copy after changing it.
+        """
         protos, sources = self._prototypes, self._prototype_sources
         if protos is None or sources is None:
             protos = self._prototypes = {Flavors.DEFAULT_FLAVOR: None}
-            sources = self._prototype_sources = {Flavors.DEFAULT_FLAVOR: PrototypeSource.NONE}
-        return protos, sources
+            sources = self._prototype_sources = _SHARED_PROTOTYPE_SOURCES[PrototypeSource.NONE]
+        return protos, dict(sources)
 
     def _copy_prototypes_from(self, other: Function) -> None:
         """Copy the prototype and source maps of another function (shallow)."""
@@ -777,7 +794,7 @@ class Function(FunctionCore, Serializable):
             self._prototypes = self._prototype_sources = None
         else:
             self._prototypes = dict(other._prototypes)
-            self._prototype_sources = dict(other._prototype_sources)
+            self._prototype_sources = _share_prototype_sources(dict(other._prototype_sources))
 
     def _discard_prototype_flags(self, key: str) -> None:
         if self._prototypes_resolved is not None:
@@ -870,6 +887,7 @@ class Function(FunctionCore, Serializable):
         self._discard_prototype_flags(key)
         if source is not None:
             sources[key] = source
+        self._prototype_sources = _share_prototype_sources(sources)
 
     def set_prototype_source(self, flavor: str | None, source: PrototypeSource) -> None:
         """Set the source of a flavor's prototype; a flavor without an entry gets one that falls back to C's."""
@@ -882,21 +900,24 @@ class Function(FunctionCore, Serializable):
             protos[key] = c_proto.copy() if c_proto is not None else None
         if self._prototype_source_map().get(key) == source:
             return
-        self._writable_prototype_maps()[1][key] = source
+        _, sources = self._writable_prototype_maps()
+        sources[key] = source
+        self._prototype_sources = _share_prototype_sources(sources)
         self.mark_dirty()
 
     @dirty_func
     def clear_prototype(self, flavor: str | None) -> None:
         """Drop a flavor's own entry so that it falls back to the C prototype; clearing C sets it to None."""
         key = _flavor_key(flavor)
-        protos, sources = self._prototypes, self._prototype_sources
-        if protos is not None and sources is not None:
+        if self._prototypes is not None and self._prototype_sources is not None:
+            protos, sources = self._writable_prototype_maps()
             if key == Flavors.DEFAULT_FLAVOR:
                 protos[key] = None
                 sources[key] = PrototypeSource.NONE
             else:
                 protos.pop(key, None)
                 sources.pop(key, None)
+            self._prototype_sources = _share_prototype_sources(sources)
         self._discard_prototype_flags(key)
 
     def _resolved_prototype(self, key: str) -> SimTypeFunction | None:
@@ -2755,6 +2776,11 @@ class Function(FunctionCore, Serializable):
     def clear_cache(self) -> None:
         self._transition_graph = None
         self._local_transition_graph = None
+        # We keep the nodes with user-supplied bytes, because the bytes may only exist on the nodes
+        if self._node_objs is not None and not any(
+            isinstance(node, BlockNode) and node._bytestr is not None for node in self._node_objs.values()
+        ):
+            self._node_objs = None
         self._block_addrs_cache = None
         self._block_ranges = None
 
@@ -3097,7 +3123,8 @@ class Function(FunctionCore, Serializable):
         func._graph = graph
         func.normalized = self.normalized
         func._project = self._project
-        func.previous_names = list(self.previous_names)
+        if self._has_previous_names:
+            func.previous_names = list(self.previous_names)
         func._is_plt = self.is_plt
         func._is_simprocedure = self.is_simprocedure
         func.binary_name = self.binary_name
@@ -3109,7 +3136,7 @@ class Function(FunctionCore, Serializable):
             func._prototypes = func._prototype_sources = None
         else:
             func._prototypes = {flavor: self._resolved_prototype(flavor) for flavor in self._prototypes}
-            func._prototype_sources = dict(self._prototype_sources)
+            func._prototype_sources = _share_prototype_sources(dict(self._prototype_sources))
         func._prototypes_resolved = None if self._prototypes_resolved is None else set(self._prototypes_resolved)
         func._prototype_libname = self._prototype_libname
         func._returning = self._returning
@@ -3144,7 +3171,8 @@ class Function(FunctionCore, Serializable):
         func._is_plt = self._is_plt
         func._name = self._name
         func._is_default_name = self._is_default_name
-        func.previous_names = list(self.previous_names)
+        if self._has_previous_names:
+            func.previous_names = list(self.previous_names)
         func._from_signature = self._from_signature
         func._binary_name = self._binary_name
         func.bp_on_stack = self.bp_on_stack
@@ -3152,7 +3180,7 @@ class Function(FunctionCore, Serializable):
         func._sp_delta = self._sp_delta
         if self._prototypes is not None and self._prototype_sources is not None:
             func._prototypes = dict(self._prototypes)
-            func._prototype_sources = dict(self._prototype_sources)
+            func._prototype_sources = _share_prototype_sources(dict(self._prototype_sources))
         if self._prototypes_resolved is not None:
             func._prototypes_resolved = set(self._prototypes_resolved)
         func._returning = self._returning

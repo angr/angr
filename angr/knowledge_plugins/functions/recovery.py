@@ -251,6 +251,10 @@ class RecoveryFunction(Function):
         self._store.set_is_default_name(self.addr, v)
 
     @property
+    def _has_previous_names(self) -> bool:  # type: ignore[override]
+        return bool(self._store.previous_names(self.addr))
+
+    @property
     def previous_names(self) -> list[str]:  # type: ignore[override]
         return self._store.previous_names(self.addr)
 

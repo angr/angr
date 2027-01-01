@@ -123,7 +123,8 @@ class FunctionParser:
         info = function._info_data()
         obj.info = json.dumps(info).encode("utf-8") if info else b""
         obj.ran_cca = function.ran_cca
-        obj.previous_names.extend(function.previous_names)
+        if function._has_previous_names:
+            obj.previous_names.extend(function.previous_names)
 
         # signature matched?
         if not function.from_signature:
@@ -288,7 +289,8 @@ class FunctionParser:
                         function_manager.add_key_func_addr(key[3:], cmsg.ea)
         obj._is_default_name = cmsg.is_default_name
         obj._ran_cca = cmsg.ran_cca
-        obj.previous_names = list(cmsg.previous_names)
+        if cmsg.previous_names:
+            obj.previous_names = list(cmsg.previous_names)
 
         # signature matched?
         # set the backing slot directly so that loading a function from LMDB does not mark it dirty or

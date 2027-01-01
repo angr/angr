@@ -69,6 +69,9 @@ _missing = object()
 # 5-13% on binaries with 13k-20k functions without lowering its peak RSS: the scan-time store holds every function.
 DEFAULT_FUNCTION_CACHE_LIMIT = 50_000
 
+# The maximum number of meta-only copies of spilled functions in memory
+META_FUNCTION_CACHE_LIMIT = 2_000
+
 # a global flag to disable SpillingFunctionDict usage; mainly for testing purposes
 USE_SPILLING_FUNCTION_DICT = lmdb_available and os.environ.get("USE_SPILLING_FUNCTION_DICT", "True").lower() not in (
     "0",
@@ -322,7 +325,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._spilled_keys: set[K] = set()
 
         self._meta_func_cache: LRUCache[K, Function] = SmartLRUCache(
-            maxsize=cache_limit, evict=self._meta_func_cache_evicted
+            maxsize=min(cache_limit, META_FUNCTION_CACHE_LIMIT), evict=self._meta_func_cache_evicted
         )
         self._funcsdb: str | None = None
         self._db_batch_size: int = db_batch_size
@@ -391,7 +394,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             make_function_index_for_keys(state["items"]) if state["items"] else make_function_index(self._key_types)
         )
 
-        self._meta_func_cache = SmartLRUCache(maxsize=self._cache_limit, evict=self._meta_func_cache_evicted)
+        self._meta_func_cache = SmartLRUCache(
+            maxsize=min(self._cache_limit, META_FUNCTION_CACHE_LIMIT), evict=self._meta_func_cache_evicted
+        )
         self._funcsdb = None
         self._eviction_enabled = True
         self._loading_from_lmdb = False

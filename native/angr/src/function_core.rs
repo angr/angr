@@ -280,6 +280,13 @@ impl FunctionCore {
     }
 
     #[getter]
+    fn _has_previous_names(&self, py: Python<'_>) -> bool {
+        self.previous_names
+            .as_ref()
+            .is_some_and(|l| !l.bind(py).is_empty())
+    }
+
+    #[getter]
     fn previous_names<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyList> {
         self.previous_names
             .get_or_insert_with(|| PyList::empty(py).unbind())
