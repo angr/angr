@@ -70,6 +70,7 @@ from angr.analyses.typehoon.variance import Variance
 from angr.enums import Flavors
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
+    SimCppClass,
     SimStruct,
     SimTypeArray,
     SimTypeBottom,
@@ -1239,6 +1240,37 @@ class TestSimpleSolverPointerPropagation(unittest.TestCase):
 
 
 class TestTypeTranslator(unittest.TestCase):
+    def test_recovered_member_offsets(self):
+        tx = TypeTranslator(archinfo.ArchAMD64())
+        struct, _ = tx.tc2simtype(Struct(fields={0: Int32(), 5: Int32(), 12: Int8()}))
+        assert isinstance(struct, SimStruct)
+        assert struct.offsets == {"field_0": 0, "padding_4": 4, "field_5": 5, "padding_9": 9, "field_c": 12}
+        assert struct.size == 13 * 8
+
+        aligned, _ = tx.tc2simtype(Struct(fields={0: Int32(), 4: Int8()}))
+        assert isinstance(aligned, SimStruct)
+        assert aligned.alignment == 4
+        assert aligned.size == 8 * 8
+
+    def test_equal_size_arrays_need_different_packing(self):
+        tx = TypeTranslator(archinfo.ArchAMD64())
+        chars, _ = tx.tc2simtype(Struct(fields={1: Array(Int8(), count=4)}))
+        shorts, _ = tx.tc2simtype(Struct(fields={1: Array(UInt16(), count=2)}))
+        assert isinstance(chars, SimStruct) and isinstance(shorts, SimStruct)
+        assert not chars.packed
+        assert shorts.packed
+        assert shorts.offsets["field_1"] == 1
+
+    def test_recovered_offset_of_opaque_member(self):
+        arch = archinfo.ArchAMD64()
+        tx = TypeTranslator(arch)
+        opaque = SimCppClass(name="Opaque", size=32).with_arch(arch)
+        struct, _ = tx.tc2simtype(Struct(fields={1: tx.simtype2tc(opaque), 5: Int8()}))
+        assert isinstance(struct, SimStruct)
+        assert struct.fields["field_1"] is opaque
+        assert struct.offsets["field_1"] == 1
+        assert struct.offsets["field_5"] == 5
+
     def test_tc2simtype(self):
         tx = TypeTranslator(archinfo.arch_from_id("x86"))
         tc = Float32()

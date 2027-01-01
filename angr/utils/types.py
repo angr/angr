@@ -24,6 +24,12 @@ if TYPE_CHECKING:
     from angr.procedures.definitions import SimTypeCollection
 
 
+def field_needs_packing(ty: SimType, offset: int) -> bool:
+    """Return whether natural alignment cannot guarantee the recovered byte offset."""
+    alignment = ty.alignment
+    return alignment is NotImplemented or offset % alignment != 0
+
+
 def unpack_typeref(ty):
     if isinstance(ty, TypeRef):
         return ty.type

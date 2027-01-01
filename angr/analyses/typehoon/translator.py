@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from angr import sim_type
 from angr.sim_type import SimType, TypeRef
-from angr.utils.types import type_collections_for_lib
+from angr.utils.types import field_needs_packing, type_collections_for_lib
 
 from . import typeconsts
 from .typeconsts import TypeConstant
@@ -207,8 +207,12 @@ class TypeTranslator:
         self.structs[tc] = s
 
         next_offset = 0
+        overlaps = False
+        needs_packing = False
         for offset, typ in sorted(tc.fields.items(), key=lambda item: item[0]):
-            if offset > next_offset:
+            if offset < next_offset:
+                overlaps = True
+            elif offset > next_offset:
                 # we need padding!
                 padding_size = offset - next_offset
                 s.fields[f"padding_{next_offset:x}"] = sim_type.SimTypeFixedSizeArray(
@@ -227,14 +231,21 @@ class TypeTranslator:
             if isinstance(translated_type, SimTypeTempRef):
                 next_offset = self.arch.bytes + offset
             else:
-                next_offset = translated_type.size // self.arch.byte_width + offset
+                size = translated_type.size // self.arch.byte_width
+                if size and field_needs_packing(translated_type, offset):
+                    needs_packing = True
+                next_offset = offset + size
+
+        # Explicit gaps plus packing can reproduce unaligned offsets only if the fields fit sequentially.
+        s._pack = needs_packing and not overlaps
 
         # Structurally deduplicate structuring-generated (unnamed) structs.
         if tc.name is None:
-            sig = tuple(
+            fields = tuple(
                 (field_name, type(field_type).__name__, getattr(field_type, "size", None))
                 for field_name, field_type in s.fields.items()
             )
+            sig = s.packed, fields
             canon = self._struct_sig_cache.get(sig)
             if canon is not None:
                 self.structs[tc] = canon

@@ -57,6 +57,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         # the union struct must have all four fields of struct A { int x@0; int y@4; long z@8; int w@16; }
         offsets = sorted(union.offsets.values())
         assert offsets == [0, 4, 8, 16], (offsets, union.fields)
+        assert union.size == 24 * 8
 
     def test_union_propagated_back_to_callees(self):
         proj, cfg = self._project()
@@ -113,6 +114,7 @@ class TestCrossFunctionArgTypes(unittest.TestCase):
         node = _pointee_struct(proto.args[0])
         assert node is not None, proto
         assert {16, 24, 32} <= _real_offsets(node), node.fields
+        assert node.size == 40 * 8
 
         # starts_with_dashes reads s[0] and s[1], which is a string and not a struct of two chars
         proto = cfg.functions["starts_with_dashes"].prototype

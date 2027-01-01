@@ -469,6 +469,17 @@ class TestAnonymousAggregateRendering(unittest.TestCase):
     def _render(ty) -> str:
         return "".join(text for text, _ in type_to_c_repr_chunks(ty, full=True))
 
+    def test_packed_inline_member_and_aligned_outer_struct(self):
+        inner = SimStruct({"x": SimTypeInt()}, pack=True)
+        outer = SimStruct({"member": inner}, name="outer", pack=True, align=4)
+        assert self._render(outer) == (
+            "typedef struct outer {\n"
+            "    struct {\n"
+            "        int x;\n"
+            "    } __attribute__((packed)) member;\n"
+            "} __attribute__((packed, aligned(4))) outer;\n\n"
+        )
+
     def test_nested_anonymous_structs_are_rendered_inline(self):
         inner = SimStruct({"x": SimTypeInt()}, name="<anon>")
         middle = SimStruct({"deep": inner}, name="<anon>")

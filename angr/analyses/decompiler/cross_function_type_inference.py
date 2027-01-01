@@ -567,7 +567,7 @@ class CrossFunctionTypeInference:
             # a struct with only one scalar field is a scalar
             memo[key] = fields[0]
             return fields[0]
-        member = SimStruct({}, name=None, pack=True).with_arch(arch)
+        member = SimStruct({}, name=None).with_arch(arch)
         memo[key] = member
         self._member_evidence[id(member)] = member, expanded
         fill_struct(member, fields, arch)

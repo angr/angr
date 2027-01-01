@@ -5,10 +5,25 @@ import unittest
 from archinfo import ArchAMD64
 
 from angr.analyses.decompiler.struct_union import pointer_to_layout, union_pointer_struct_types
-from angr.sim_type import SimStruct, SimTypeInt
+from angr.sim_type import SimStruct, SimTypeChar, SimTypeInt, SimTypeNum, SimTypePointer
 
 
 class TestStructUnion(unittest.TestCase):
+    def test_field_alignment_uses_layout_arch(self):
+        arch = ArchAMD64()
+        word = SimTypeNum(32)
+        unaligned = pointer_to_layout({1: word}, arch).pts_to
+        assert isinstance(unaligned, SimStruct)
+        assert unaligned.offsets["field_1"] == 1
+
+        tail = pointer_to_layout({8: SimTypeChar()}, arch)
+        union = union_pointer_struct_types([SimTypePointer(word), tail], arch)
+        assert union is not None
+        aligned = union.pts_to
+        assert isinstance(aligned, SimStruct)
+        assert aligned.offsets["field_8"] == 8
+        assert aligned.size == 12 * 8
+
     def test_unaligned_offsets_survive_layout_construction_and_union(self):
         arch = ArchAMD64()
         int_ty = SimTypeInt().with_arch(arch)
