@@ -23,7 +23,14 @@ from angr.calling_conventions import (
     default_cc,
 )
 from angr.knowledge_plugins.functions.function import PrototypeSource
-from angr.sim_type import SimTypeBottom, SimTypeFunction, SimTypeInt, SimTypeLongLong
+from angr.sim_type import (
+    SimTypeBottom,
+    SimTypeChar,
+    SimTypeFunction,
+    SimTypeInt,
+    SimTypeLongLong,
+    SimTypePointer,
+)
 from angr.utils.ssa import get_reg_offset_base
 from tests.common import bin_location
 
@@ -365,6 +372,59 @@ class TestFactCollector(unittest.TestCase):
         facts = proj.analyses.FunctionFactCollector(cfg.kb.functions[atan2.rebased_addr])
 
         self.assertEqual(facts.retval_size, 8)
+
+    def test_setcc_over_a_leftover_register_returns_one_byte(self):
+        # Both functions return a Go bool. One path ends `xor eax, eax; ret`, another `sete al; ret` or
+        # `seta al; ret` with rax still holding the first argument. The 4-byte write must not make the
+        # result an int, or the decompiler returns the argument's upper bytes with the flag.
+        binary_path = os.path.join(test_location, "x86_64", "go", "go1.27.1", "iface")
+        proj = angr.Project(binary_path, auto_load_libs=False)
+        for name in ("type:.eq.M4K4M8", "runtime.timerWhen.less"):
+            with self.subTest(name=name):
+                symbol = proj.loader.find_symbol(name)
+                assert symbol is not None
+                cfg = proj.analyses.CFGFast(
+                    normalize=True,
+                    regions=[(symbol.rebased_addr, symbol.rebased_addr + symbol.size)],
+                    function_starts=[symbol.rebased_addr],
+                    start_at_entry=False,
+                    symbols=False,
+                    force_smart_scan=False,
+                )
+                facts = proj.analyses.FunctionFactCollector(cfg.kb.functions[symbol.rebased_addr])
+                self.assertEqual(facts.retval_size, 1)
+
+    def test_low_byte_write_after_a_call_keeps_the_callee_width(self):
+        # One path of this function is `call 0x5117e0; test eax, eax; je L; ... L: mov al, 3; ret`. eax is 0 there,
+        # so the path returns the int 3: the call writes as many bytes of eax as its callee returns.
+        proj = angr.Project(os.path.join(test_location, "i386", "libc.so.6"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x512D90, 0x513100)],
+            function_starts=[0x512D90],
+            start_at_entry=False,
+            symbols=False,
+            force_smart_scan=False,
+        )
+        func = cfg.kb.functions[0x512D90]
+        # a callee we know nothing about may write all of eax
+        self.assertEqual(proj.analyses.FunctionFactCollector(func).retval_size, 4)
+        callee = cfg.kb.functions[0x5117E0]
+        callee.calling_convention = SimCCCdecl(proj.arch)
+        for ret_type, size in ((SimTypeInt(), 4), (SimTypeChar(), 1)):
+            with self.subTest(ret_type=ret_type):
+                callee.prototype = SimTypeFunction([SimTypePointer(SimTypeBottom())], ret_type).with_arch(proj.arch)
+                self.assertEqual(proj.analyses.FunctionFactCollector(func).retval_size, size)
+
+    def test_low_byte_write_before_a_jump_out_keeps_its_width(self):
+        # angr makes .L149, a case of the switch in quotearg_buffer_restyled, a function of its own. It has no ret:
+        # every path jumps back into the switch, and its `setne al` sets a flag that the switch tests with
+        # `test al, al`. Only a ret returns the register, so that write says nothing about the return value.
+        proj = angr.Project(os.path.join(test_location, "i386", "nl"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        func = cfg.kb.functions[0x4029C0]
+        assert func.endpoints_with_type["transition"] and not func.endpoints_with_type["return"]
+        self.assertEqual(proj.analyses.FunctionFactCollector(func).retval_size, 4)
 
     def test_overlapping_subregister_reads_are_one_input_arg(self):
         # mov al, ch; mov bx, cx; ret

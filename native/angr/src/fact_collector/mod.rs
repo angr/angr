@@ -59,6 +59,8 @@ pub struct FactCollectorConfig {
     canary_tls: Option<(i64, u128)>,
     opt_level: i32,
     strict_block_end: bool,
+    /// Whether the low bytes of a register sit at its offset
+    registers_le: bool,
 }
 
 // SAFETY: the raw pointers of `LiftTarget` point into the permanently loaded libpyvex.
@@ -119,6 +121,7 @@ impl FactCollectorConfig {
             canary_tls,
             opt_level,
             strict_block_end,
+            registers_le: arch.getattr("register_endness")?.extract::<String>()? == "Iend_LE",
         })
     }
 }
@@ -912,6 +915,12 @@ impl FactCollectorCore {
         let mut retval_sizes: Vec<u32> = Vec::new();
         let mut propagated_retval_sizes: Vec<u32> = Vec::new();
         let mut overflow_retval_sizes: Vec<u32> = Vec::new();
+        // Upper bounds from return paths that write only the low bytes of the return register
+        let mut retval_caps: Vec<u32> = Vec::new();
+        let mut retreg_widths: Option<FxHashMap<u32, u32>> = None;
+        // Only a `ret` hands the register to the caller. Code past a jump out of the function may still write it.
+        let return_endpoints: FxHashSet<u32> =
+            graph.endpoints(EndpointKind::Return).into_iter().collect();
         let mut incidental_flags: Vec<bool> = Vec::new();
         for endpoint in endpoint_nodes(&graph) {
             let mut traversed: FxHashSet<u32> = FxHashSet::default();
@@ -994,6 +1003,8 @@ impl FactCollectorCore {
 
                 // We scan the statements backwards and keep the size of the first write to the return register
                 let mut block_retval: Option<(u32, usize)> = None;
+                // Whether every write to the return register in this block is narrower than the register
+                let mut partial_writes_only = true;
                 let mut stack_canary_barrier = false;
                 for (stmt_idx, stmt) in block.stmts.iter().enumerate().rev() {
                     let Stmt::Put { offset, data } = stmt else {
@@ -1030,6 +1041,7 @@ impl FactCollectorCore {
                             break;
                         }
                         block_retval = Some((put_size.max(1), stmt_idx));
+                        partial_writes_only &= block.bits_of(*data) < config.bytes * 8;
                     }
                     if Some(*offset) == config.overflow_retreg_offset {
                         overflow_retval_sizes.push(put_size.max(1));
@@ -1049,6 +1061,23 @@ impl FactCollectorCore {
                             block_retval_size,
                         )?;
                     incidental_flags.push(incidental);
+                    // `setne al; ret` returns only the low byte. Unless every path to this block wrote more of the
+                    // register first, the rest of it is a leftover, so the return value is no wider than that.
+                    if partial_writes_only
+                        && config.registers_le
+                        && !incidental
+                        && !stack_canary_barrier
+                        && return_endpoints.contains(&endpoint)
+                    {
+                        if retreg_widths.is_none() {
+                            retreg_widths = Some(self.reg_written_widths(py, retreg_offset)?);
+                        }
+                        if let Some(width) =
+                            retreg_widths.as_ref().and_then(|widths| widths.get(&node))
+                        {
+                            retval_caps.push((*width).max(1));
+                        }
+                    }
                     continue;
                 }
                 if stack_canary_barrier {
@@ -1084,7 +1113,11 @@ impl FactCollectorCore {
         }
 
         self.retval = RetvalFacts {
-            retval_size: retval_sizes.iter().copied().max(),
+            retval_size: retval_sizes
+                .iter()
+                .copied()
+                .max()
+                .map(|size| retval_caps.iter().fold(size, |size, cap| size.min(*cap))),
             propagated_retval_size: propagated_retval_sizes.iter().copied().max(),
             overflow_retval_size: overflow_retval_sizes.iter().copied().max().unwrap_or(0),
             incidental: !incidental_flags.is_empty() && incidental_flags.iter().all(|f| *f),
@@ -1676,6 +1709,120 @@ impl FactCollectorCore {
 }
 
 impl FactCollectorCore {
+    /// For each local block, how many low bytes of the register every path from the entry through the end of the
+    /// block writes. A call writes as many as its callee returns.
+    fn reg_written_widths(
+        &mut self,
+        py: Python<'_>,
+        reg_offset: i64,
+    ) -> PyResult<FxHashMap<u32, u32>> {
+        let graph = Arc::clone(&self.graph);
+        let config = self.config.clone_ref(py);
+        let config = config.get();
+        let Some(startpoint) = graph.get_startpoint() else {
+            return Ok(FxHashMap::default());
+        };
+        let start_addr = graph.node(startpoint)?.1;
+
+        // the local graph
+        let mut nodes: IndexSet<u32> = IndexSet::new();
+        nodes.insert(startpoint);
+        nodes.extend(graph.local_items().into_iter().map(|(_, idx)| idx));
+        let mut preds: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut succs: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for (src, dst) in graph.local_edges() {
+            nodes.insert(src);
+            nodes.insert(dst);
+            preds.entry(dst).or_default().push(src);
+            succs.entry(src).or_default().push(dst);
+        }
+
+        // the widest write to the register in each block
+        let mut writes: FxHashMap<u32, u32> = FxHashMap::default();
+        for &idx in &nodes {
+            let (kind, addr, size, _) = graph.node(idx)?;
+            if kind != NodeKind::Block || size == 0 {
+                continue;
+            }
+            let block = self.lift(py, addr, size, false)?;
+            let written = block
+                .stmts
+                .iter()
+                .filter_map(|stmt| match stmt {
+                    Stmt::Put { offset, data } if *offset == reg_offset => {
+                        Some(block.bits_of(*data) / 8)
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            writes.insert(idx, written.min(config.bytes));
+        }
+
+        // We start with every block writing the whole register, and narrow blocks until nothing changes. The entry
+        // writes nothing. A block we know nothing about writes everything, so it never narrows a return value.
+        let mut call_widths: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut out: FxHashMap<u32, u32> = writes.keys().map(|idx| (*idx, config.bytes)).collect();
+        let mut worklist: Vec<u32> = out.keys().copied().collect();
+        while let Some(node) = worklist.pop() {
+            let mut width = config.bytes;
+            if graph.node(node)?.1 == start_addr {
+                width = 0;
+            } else {
+                for &pred in preds.get(&node).map(Vec::as_slice).unwrap_or(&[]) {
+                    let pred_width = if graph.edge_kind(pred, node) == Some(EdgeKind::FakeReturn) {
+                        if let Some(w) = call_widths.get(&pred) {
+                            *w
+                        } else {
+                            let w =
+                                self.call_ret_width(py, &graph, graph.node(pred)?.1, config.bytes)?;
+                            call_widths.insert(pred, w);
+                            w
+                        }
+                    } else {
+                        out.get(&pred).copied().unwrap_or(config.bytes)
+                    };
+                    width = width.min(pred_width);
+                }
+            }
+            let width = width.max(writes[&node]);
+            if width >= out[&node] {
+                continue;
+            }
+            out.insert(node, width);
+            for succ in succs.get(&node).map(Vec::as_slice).unwrap_or(&[]) {
+                if out.contains_key(succ) {
+                    worklist.push(*succ);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// How many low bytes of the return register the call at the end of the block at `block_addr` writes: as many
+    /// as the callee returns, none if it is known to return nothing or a float, and all of them if we cannot tell.
+    fn call_ret_width(
+        &mut self,
+        py: Python<'_>,
+        graph: &FunctionGraph,
+        block_addr: u64,
+        bytes: u32,
+    ) -> PyResult<u32> {
+        let Some((Some(target), _)) = graph.call_site(block_addr) else {
+            return Ok(bytes);
+        };
+        let Some(callee) = self.callee(py, target)? else {
+            return Ok(bytes);
+        };
+        Ok(match callee.ret_kind {
+            RetKind::Other => self
+                .callee_ret_bits(py, target, false)?
+                .map_or(bytes, |bits| (bits / 8).clamp(1, bytes)),
+            RetKind::Void | RetKind::Float if !callee.proto_guessed => 0,
+            _ => bytes,
+        })
+    }
+
     /// Whether the call at the end of the block at `block_addr` returns a value wider than a word.
     fn ret64_callee(
         &mut self,
