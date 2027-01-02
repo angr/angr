@@ -124,6 +124,7 @@ class VariableManagerInternal(Serializable):
         self._atom_to_variable: dict[
             tuple[int, int] | tuple[int, int, int], dict[int, set[tuple[SimVariable, int | None]]]
         ] = defaultdict(_defaultdict_set)
+        # a variable without an ident (Clinic's global for a symbol, a DWARF import) is never a key here
         self._ident_to_variable: dict[str, SimVariable] = {}
         self._vvarid_to_variable: dict[int, SimVariable] = {}
         self._variable_to_vvarids: dict[SimVariable, set[int]] = defaultdict(set)
@@ -489,7 +490,8 @@ class VariableManagerInternal(Serializable):
                 model._phi_variables[var] = set()
             else:
                 model._variables.add(var)
-                model._ident_to_variable[var.ident] = var
+                if var.ident is not None:
+                    model._ident_to_variable[var.ident] = var
 
         # variable accesses
         for varaccess_pb2 in cmsg.accesses:
@@ -839,12 +841,15 @@ class VariableManagerInternal(Serializable):
         :param atom_hash:   The lower 32 bits of the hash of the atom that the variable is recorded for.
         :param vvar_id:     The ID of the atom if the atom is a virtual variable.
         """
-        existing = self._ident_to_variable.get(variable.ident)
-        if existing is None or existing != variable:
-            if existing is not None:
-                self._supersede_variable(variable)
-            self._ident_to_variable[variable.ident] = variable
+        if variable.ident is None:
             self._variables.add(variable)
+        else:
+            existing = self._ident_to_variable.get(variable.ident)
+            if existing is None or existing != variable:
+                if existing is not None:
+                    self._supersede_variable(variable)
+                self._ident_to_variable[variable.ident] = variable
+                self._variables.add(variable)
         var_and_offset = variable, offset
         key = (
             (

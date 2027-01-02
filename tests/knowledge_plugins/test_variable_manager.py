@@ -258,6 +258,48 @@ class TestVariableManager(unittest.TestCase):
         check_supersede(vmi)
         check_supersede(vmi2)
 
+    def test_record_distinct_globals_without_idents(self):
+        # Clinic links a constant that equals a symbol's address to a new global variable without an ident, and the
+        # next variable recovery that sees the address records that variable in the global manager. Two such
+        # variables must not share the None key of the ident index, or recording the second one supersedes the first.
+        p = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        dvm = p.kb.dec_variables
+        gm = dvm.global_manager
+
+        def symbol(name: str):
+            sym = p.loader.find_symbol(name)
+            assert sym is not None
+            return sym
+
+        main_addr = symbol("main").rebased_addr
+
+        def symbol_global(name: str) -> SimMemoryVariable:
+            sym = symbol(name)
+            var = SimMemoryVariable(sym.rebased_addr, sym.size, name=sym.name)
+            var.renamed = True
+            gm.add_variable("global", var.addr, var)
+            return var
+
+        accepted = symbol_global("accepted")
+        rejected = symbol_global("rejected")
+        for stmt_idx, var in enumerate((accepted, rejected)):
+            gm.read_from(var, None, CodeLocation(main_addr, stmt_idx, ins_addr=main_addr))
+
+        assert None not in gm._ident_to_variable
+        assert {v.name for v in gm.get_variables()} == {"accepted", "rejected"}
+        for stmt_idx, var in enumerate((accepted, rejected)):
+            assert gm.find_variables_by_stmt(main_addr, stmt_idx, "memory") == [(var, None)]
+            assert len(gm.get_variable_accesses(var)) == 1
+
+        # a manager loaded from its serialized form does not index them either
+        vmi = variable_manager_mod.VariableManagerInternal(dvm)
+        sneaky = SimMemoryVariable(symbol("sneaky").rebased_addr, 8, ident="ig_0", name="sneaky")
+        for var in (SimMemoryVariable(accepted.addr, accepted.size, name="accepted"), sneaky):
+            vmi.add_variable("global", var.addr, var)
+        parsed = variable_manager_mod.VariableManagerInternal.parse(vmi.serialize(), variable_manager=dvm)
+        assert set(parsed._ident_to_variable) == {"ig_0"}
+        assert {v.name for v in parsed.get_variables()} == {"accepted", "sneaky"}
+
     def test_flavor_roundtrip(self):
         p = angr.load_shellcode(b"\x90", arch="AMD64")
         dvm = p.kb.dec_variables
