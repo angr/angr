@@ -1404,6 +1404,7 @@ def _parse_cfunction(pb, ctx):
     # refresh() once codegen + variable_manager are wired up.
     obj.variable_manager = None
     obj.unified_local_vars = {}
+    obj.variable_types = {}
     return obj
 
 

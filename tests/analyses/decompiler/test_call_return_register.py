@@ -58,7 +58,7 @@ class TestCallReturnRegister(unittest.TestCase):
         assert dec.codegen is not None and dec.codegen.text is not None
         print_decompilation_result(dec)
         text = dec.codegen.text
-        assert re.search(r"= \*\([^;]*\)sub_400c20\(\);", text) is not None
+        assert re.search(r"= (?:\([^()]+\))?\*\([^;]*\)sub_400c20\(\);", text) is not None
         assert re.search(r"^\s*sub_400c20\(\);$", text, re.MULTILINE) is None
 
     def test_riscv64_caller_returns_the_call_result(self):

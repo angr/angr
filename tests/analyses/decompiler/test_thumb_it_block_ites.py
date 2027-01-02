@@ -56,7 +56,7 @@ class TestThumbITBlockITEs(unittest.TestCase):
     def test_conditional_store(self):
         # uxListRemove in FreeRTOS: cmp r4, r3; it eq; streq r1, [r2, #4]
         text = decompile(FREERTOS, 0x18F5)
-        assert re.search(r"if \(v\d+ == a0\)\n\s+v\d+->field_4 = v\d+;", text) is not None
+        assert re.search(r"if \(v\d+ == a0\)\n\s+v\d+->field_4 = (?:\(struct \w+ \*\))?v\d+;", text) is not None
 
     def test_conditional_store_of_conditional_value(self):
         # usb_standard_get_configuration in libopencm3: ldrh r1, [r3]; cmp r1, #1; itt hi; movhi r1, #1; strhhi r1, [r3]

@@ -16,12 +16,14 @@ import archinfo
 import angr
 from angr.ailment import Expr, Stmt
 from angr.analyses.decompiler.optimization_passes import LoopConditionMSERewriter
+from angr.analyses.decompiler.structured_codegen import c
 from angr.analyses.decompiler.structured_codegen.c import (
     CITE,
     CAssignment,
     CBinaryOp,
     CConstant,
     CExpression,
+    CFunctionCall,
     CGoto,
     CReturn,
     CStructField,
@@ -651,6 +653,69 @@ class TestMultiRegisterReturnEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPointerAssignmentCasts(unittest.TestCase):
+    @staticmethod
+    def _decompile(binary: str, addr: int) -> str:
+        proj = angr.Project(os.path.join(test_location, "x86_64", binary), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True, show_progressbar=not WORKER)
+        proj.analyses.CompleteCallingConventions(recover_variables=True, cfg=cfg.model)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(cfg.functions[addr], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        return dec.codegen.text
+
+    def test_pointer_integer_assignments(self):
+        # add_fs_type recovers xmalloc's result and fs_select_list as integers.
+        text = self._decompile("decompiler/df.o", 0x4002E0)
+        assert "unsigned long long *ptr;" in text
+        assert "ptr = (unsigned long long *)xmalloc(16);" in text
+        assert "fs_select_list = (unsigned long long)ptr;" in text
+
+    def test_incompatible_pointer_assignments(self):
+        # vec_push reads and writes a vector field through unsigned int pointers.
+        text = self._decompile("decompiler/known_patterns_stl5", 0x401570)
+        assert "v2 = (unsigned int *)a0[1];" in text
+        assert "a0[1] = (struct st_401570_0 *)v3;" in text
+        assert "v3 = v2 + 1;" in text
+
+    def test_declared_type_controls_pointer_conversions(self):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        codegen = proj.analyses.Decompiler(cfg.functions["main"], cfg=cfg.model).codegen
+        assert isinstance(codegen, CStructuredCodeGenerator) and codegen.cfunc is not None
+        func = codegen.cfunc
+        word = SimTypeLongLong(signed=False).with_arch(proj.arch)
+        pointer = SimTypePointer(SimTypeChar()).with_arch(proj.arch)
+        # The assignment accesses the parameter as a word, but C declares it as a pointer.
+        arg = func.arg_list[0]
+        param = CVariable(arg.variable, arg.unified_variable, variable_type=word, codegen=codegen)
+        func.functy = SimTypeFunction([pointer], word).with_arch(proj.arch)
+        func.refresh()
+        one = CConstant(1, word, codegen=codegen)
+        zero = CConstant(0, word, codegen=codegen)
+        assert CAssignment(param, one, codegen=codegen).c_repr() == f"{param.name} = (char *)1;\n"
+        assert CAssignment(param, zero, codegen=codegen).c_repr() == f"{param.name} = 0;\n"
+        assert CReturn(param, codegen=codegen).c_repr() == f"return (unsigned long long){param.name};\n"
+
+        # Only the fixed argument converts to the declared parameter type.
+        proto = SimTypeFunction([pointer], word, variadic=True).with_arch(proj.arch)
+        callee = cfg.functions["main"]
+        callee.prototype = proto
+        callee.prototype_source = PrototypeSource.USER
+        call = CFunctionCall("main", callee, [one, one], codegen=codegen)
+        assert call.c_repr() == "main((char *)1, 1)"
+        callee.prototype_source = PrototypeSource.GUESSED
+        assert call.c_repr() == "main(1, 1)"
+
+        # Indexing the address of a local uses the element width of the access, even for a wider declaration.
+        byte = CVariable(arg.variable, arg.unified_variable, variable_type=SimTypeChar(), codegen=codegen)
+        address = CUnaryOp("Reference", byte, codegen=codegen)
+        indexed = c.CIndexedVariable(address, one, codegen=codegen)
+        c.PointerArithmeticFixer().handle(indexed)
+        c.MakeTypecastsImplicit().handle(indexed)
+        assert indexed.c_repr() == f"((char *)&{param.name})[1]"
 
 
 class TestSimpleCastQualification(unittest.TestCase):
