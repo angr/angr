@@ -10,7 +10,8 @@ import re
 import unittest
 
 import angr
-from tests.common import WORKER, bin_location, print_decompilation_result
+from angr.analyses import Decompiler
+from tests.common import WORKER, bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -133,6 +134,31 @@ class TestExpressionOverfolding(unittest.TestCase):
         m = re.search(r"while \(.*\b(v\d+) \+ 1\)", t)
         assert m is not None
         assert f"return {m.group(1)} + 1;" in t
+
+    def test_call_folded_inside_loop_condition_is_not_duplicated(self):
+        bin_path = os.path.join(test_location, "x86_64", "decbench_grep_O0_stripped")
+        proj, cfg = load_project_with_scoped_cfg(
+            bin_path, 0x40E78B, include_plt=True, expand_call_tree=False, run_ccc=False
+        )
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[0x40E78B], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+
+        # Each of the two loops compares a pair of bytes, and two more calls sit outside the loops.
+        # The decompiler can move the first call of a pair from the condition into the loop body.
+        assert str(dec.codegen.text).count("sub_40c863(") == 6
+
+    def test_latch_call_is_not_folded_into_return(self):
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "muraster_O0")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x405A61, include_plt=True, expand_call_tree=False)
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions[0x405A61], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+
+        # worker_thread signals the semaphore on every iteration, including the last one.
+        text = str(dec.codegen.text)
+        assert text.count("mu_trigger_semaphore(") == 1
+        assert text.index("do\n") < text.index("mu_trigger_semaphore(") < text.index(";", text.index("} while ("))
 
 
 if __name__ == "__main__":
