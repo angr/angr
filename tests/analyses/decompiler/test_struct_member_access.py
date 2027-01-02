@@ -160,7 +160,7 @@ class TestStructMemberAccess(unittest.TestCase):
     def test_write_leading_member_of_stack_struct_narrow(self):
         # the function stores a 1-byte zero to the 8-byte leading member of a stack struct
         proj, dec = self._decompile_dec("zero_stack_struct_byte", "init_record")
-        assert re.search(r"^\s+\*\(char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
+        assert re.search(r"^\s+\*\(unsigned char \*\)&v\d+\.field_0 = 0;", dec.codegen.text, re.MULTILINE) is not None
         # one byte is written when the constant is typed as a struct of another size
         pair = SimStruct({"x": SimTypeInt(), "y": SimTypeInt()}, name="P")
         typed = self._store_of_typed_zero(proj, dec, pair)
@@ -260,7 +260,7 @@ class TestStructMemberAccess(unittest.TestCase):
         # the function reads the leading 4 bytes of a stack struct with 2 bytes of padding and returns the third byte
         _, dec = self._decompile_dec("read_byte_past_stack_struct_padding", "init_padded_record")
         text = dec.codegen.text
-        assert re.search(r"^\s+char padding_0\[2\];", text, re.MULTILINE) is not None, text
+        assert re.search(r"^\s+unsigned char padding_0\[2\];", text, re.MULTILINE) is not None, text
         ret = next(
             stmt
             for block in dec.clinic.graph.nodes
