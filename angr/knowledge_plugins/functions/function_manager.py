@@ -42,7 +42,7 @@ from .function_index import (
     make_function_index,
     make_function_index_for_keys,
 )
-from .function_parser import FunctionParser
+from .function_parser import FunctionParser, reused_function_messages
 from .soot_function import SootFunction
 
 if TYPE_CHECKING:
@@ -631,6 +631,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         spilled function is read from LMDB without being loaded into the cache, and the LRU order is left alone.
         """
         out: list[tuple[FunctionGraph, bool] | None] = []
+        messages = reused_function_messages()
         with self._lock, contextlib.ExitStack() as stack:
             txn = None if self._funcsdb is None else stack.enter_context(self.rtdb.begin_txn(self._funcsdb))
             for addr in addrs:
@@ -642,7 +643,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if value is None:
                     out.append(None)
                     continue
-                cmsg = function_pb2.Function()  # type: ignore  # pylint:disable=no-member
+                cmsg = next(messages)
                 cmsg.ParseFromString(value)
                 if not cmsg.graph_blob:
                     out.append(None)
@@ -677,6 +678,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 self[addr].is_alignment = True
         if not spilled:
             return
+        messages = reused_function_messages()
         while True:
             missing = []
             try:
@@ -687,7 +689,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                         if value is None:
                             missing.append(addr)
                         else:
-                            cmsg = function_pb2.Function()
+                            cmsg = next(messages)
                             cmsg.ParseFromString(value)
                             cmsg.alignment = True
                             txn.put(key, cmsg.SerializeToString())
