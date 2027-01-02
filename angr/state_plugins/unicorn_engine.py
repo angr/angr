@@ -728,7 +728,7 @@ class Unicorn(SimStatePlugin, SupportsMerge):
         if not bitmap:
             raise SimMemoryError("No bytes available in memory? when would this happen...")
 
-        if bitmap.readonly:
+        if bitmap.readonly or data.readonly or (perm & 2) == 0:
             # old-style mapping, do it via copy
             self.uc.mem_map(addr, 0x1000, perm)
             # unicorn's own mem_write only takes bytes, which would be another copy of the page
