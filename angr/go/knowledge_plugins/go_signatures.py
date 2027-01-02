@@ -39,6 +39,13 @@ _LINKNAME_ALIASES = {
 }
 
 
+def _parameter_name(name: str) -> str:
+    # Leave compiler names like ~p0 and .dict unnamed so Function.set_prototype can supply a default.
+    if all(c == "_" or c.isalpha() or (i > 0 and c.isdecimal()) for i, c in enumerate(name)):
+        return name
+    return ""
+
+
 def _words(d) -> dict[int, tuple[str, int]]:
     """Normalize a word table that may have been through JSON (string keys, list values)."""
     return {int(k): (str(v[0]), int(v[1])) for k, v in (d or {}).items()}
@@ -763,8 +770,9 @@ class GoSignatures(KnowledgeBasePlugin):
             returnty = results[0]
         else:
             returnty = GoSimTypeTuple(results, [r.name for r in sig.results])
+        arg_names = [_parameter_name(p.name) for p in params]
         arch = self._kb.project.arch
-        return GoSimTypeFunction(args, returnty, arg_names=[p.name for p in params], variadic=variadic).with_arch(arch)
+        return GoSimTypeFunction(args, returnty, arg_names=arg_names, variadic=variadic).with_arch(arch)
 
     def copy(self):
         o = GoSignatures(self._kb)
