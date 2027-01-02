@@ -61,9 +61,8 @@ from angr.sim_type import (
     SimTypePointer,
     SimTypeReg,
     SimTypeShort,
-    cpp_decl_specifies_return_type,
+    cpp_function_prototype,
     mangled_long_double_as_double,
-    parse_cpp_file,
 )
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from angr.utils.constants import DEFAULT_STATEMENT
@@ -232,9 +231,10 @@ class CallingConventionAnalysis(Analysis):
         assert self._function is not None
 
         cpp_symbol_result: tuple[SimCC, SimTypeFunction, str | None] | None = None
+        cpp_ret_specified = False
         demangled_name = self._function.demangled_name
         if demangled_name != self._function.name:
-            r_demangled = self._analyze_demangled_name(demangled_name)
+            r_demangled = self._analyze_cpp_symbol(self._function.name, demangled_name)
             if r_demangled is not None:
                 # Itanium names usually omit the return type, and a qualified name does
                 # not distinguish a namespace/static function from a non-static member.
@@ -242,15 +242,15 @@ class CallingConventionAnalysis(Analysis):
                 # Do not let that incomplete declaration bypass callee/callsite analysis;
                 # refine it with machine facts below. Declarations that encode an explicit
                 # calling convention (such as Microsoft C++ symbols) remain authoritative.
-                demangled_cc, demangled_proto, demangled_libname = r_demangled
+                demangled_cc, demangled_proto, demangled_libname, cpp_ret_specified = r_demangled
                 if isinstance(demangled_proto, SimTypeCppFunction) and demangled_proto.convention is None:
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
-                elif not cpp_decl_specifies_return_type(demangled_name):
+                elif not cpp_ret_specified:
                     # the demangled function name does not contain a return type, so CCA should analyze this
                     # function to determine its return type.
                     cpp_symbol_result = demangled_cc, demangled_proto, demangled_libname
                 else:
-                    self.cc, self.prototype, self.prototype_libname = r_demangled
+                    self.cc, self.prototype, self.prototype_libname = demangled_cc, demangled_proto, demangled_libname
                     self.proto_from_symbol = True
                     return
 
@@ -369,9 +369,7 @@ class CallingConventionAnalysis(Analysis):
                 self.cc, self.prototype, self.prototype_libname = cpp_symbol_result
                 # The placeholder return type makes the prototype of a function that is not a member a guess, and its
                 # arguments stay declared
-                self.proto_from_symbol = isinstance(
-                    cpp_symbol_result[1], SimTypeCppFunction
-                ) or cpp_decl_specifies_return_type(demangled_name)
+                self.proto_from_symbol = isinstance(cpp_symbol_result[1], SimTypeCppFunction) or cpp_ret_specified
         else:
             # adjust prototype if needed
             cc, prototype = r
@@ -559,17 +557,21 @@ class CallingConventionAnalysis(Analysis):
 
         return None
 
-    def _analyze_demangled_name(self, name: str) -> tuple[SimCC, SimTypeFunction, str | None] | None:
+    def _analyze_cpp_symbol(
+        self, name: str, demangled_name: str
+    ) -> tuple[SimCC, SimTypeFunction, str | None, bool] | None:
         """
-        Analyze a function with a demangled name. Only C++ names are supported for now.
+        Analyze a function with a mangled C++ name.
 
-        :param name:    The demangled name of the function.
-        :return:        A tuple of the calling convention, the function type, and the library name if available.
+        :param name:            The mangled name of the function.
+        :param demangled_name:  The demangled name of the function.
+        :return:                A tuple of the calling convention, the function type, the library name if available,
+                                and whether the name specifies the return type.
         """
-        parsed, _ = parse_cpp_file(name)
-        if not parsed or len(parsed) != 1:
+        parsed = cpp_function_prototype(name, demangled_name)
+        if parsed is None:
             return None
-        proto = mangled_long_double_as_double(next(iter(parsed.values())), self.project.arch)
+        proto = mangled_long_double_as_double(parsed[1], self.project.arch)
         if (
             isinstance(proto, SimTypeCppFunction)
             and self.project.simos.name == "Win32"
@@ -581,7 +583,7 @@ class CallingConventionAnalysis(Analysis):
             cc_cls = default_cc_for_project(self.project)
             assert cc_cls is not None
         cc = cc_cls(self.project.arch)
-        return cc, proto, None
+        return cc, proto, None, parsed[2]
 
     def _forced_cc_cls(self) -> type[SimCC] | None:
         """

@@ -97,7 +97,7 @@ class TestCppPlaceholderReturnType(unittest.TestCase):
     def test_operator_without_a_return_value_is_void(self):
         bin_path = os.path.join(test_location, "armel", "Nucleo_read_hyperterminal.elf")
         # operator delete(void*) jumps to operator delete[](void*), which calls free() when the pointer is not NULL. The
-        # name gives both the placeholder return type int, and mbed::FileLike::~FileLike() does not use the result.
+        # name gives both the placeholder return type void, and mbed::FileLike::~FileLike() does not use the result.
         delete_array, delete_one, dtor = 0x8000A0D, 0x8000A15, 0x800266D
         proj, cfg = load_project_with_scoped_cfg(
             bin_path,
@@ -118,7 +118,7 @@ class TestCppPlaceholderReturnType(unittest.TestCase):
         dec = proj.analyses.Decompiler(func, cfg=cfg.model, update_cache=False)
         assert dec.codegen is not None
         text = dec.codegen.text
-        assert re.search(r"^void operatordelete\[\]\(", text, re.MULTILINE) is not None
+        assert re.search(r"^void operator delete\[\]\(", text, re.MULTILINE) is not None
         assert re.search(r"\breturn \w", text) is None
 
     def test_declared_arguments_survive_decompilation(self):

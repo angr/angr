@@ -8,6 +8,7 @@ from angr.sim_type import (
     SimTypeFd,
     normalize_cpp_function_name,
     parse_cpp_file,
+    parse_cpp_symbol,
     parse_file,
     parse_types,
     register_types,
@@ -196,24 +197,33 @@ def cprotos2py(cprotos: list[str], fd_spots=frozenset(), remove_sys_prefix=False
 
 
 @lru_cache(maxsize=32768)
-def _cpp_function_name_and_metadata(demangled_name: str) -> tuple[str, bool, bool]:
+def _cpp_function_name_and_metadata(demangled_name: str, mangled_name: str | None) -> tuple[str, bool, bool]:
     """
     The memoizable core of :func:`get_cpp_function_name_and_metadata`.
     """
-    func_decls, _ = parse_cpp_file(demangled_name)
-    if func_decls and len(func_decls) == 1:
-        key = next(iter(func_decls))
-        decl = func_decls[key]
-        if isinstance(decl, SimTypeCppFunction):
-            if decl.ctor:
-                return key, True, False
-            if decl.dtor:
-                return key, False, True
-        return key, False, False
-    return normalize_cpp_function_name(demangled_name), False, False
+    decl: SimTypeFunction | None = None
+    key = None
+    if mangled_name is not None:
+        sym = parse_cpp_symbol(mangled_name)
+        if sym is not None:
+            key, decl, _ = sym
+    if decl is None:
+        func_decls, _ = parse_cpp_file(demangled_name)
+        if func_decls and len(func_decls) == 1:
+            key, decl = next(iter(func_decls.items()))
+    if decl is None or key is None:
+        return normalize_cpp_function_name(demangled_name), False, False
+    if isinstance(decl, SimTypeCppFunction):
+        if decl.ctor:
+            return key, True, False
+        if decl.dtor:
+            return key, False, True
+    return key, False, False
 
 
-def get_cpp_function_name_and_metadata(demangled_name: str) -> tuple[str, dict[str, bool]]:
+def get_cpp_function_name_and_metadata(
+    demangled_name: str, mangled_name: str | None = None
+) -> tuple[str, dict[str, bool]]:
     """
     Parse a demangled C++ declaration into a function name.
 
@@ -222,15 +232,17 @@ def get_cpp_function_name_and_metadata(demangled_name: str) -> tuple[str, dict[s
         example_func<int>
 
     :param demangled_name: The demangled C++ function name.
+    :param mangled_name:   The mangled name of the function if it is known. We do not parse the demangled name when
+                           the mangled name gives the function name.
     :return:               The qualified function name, excluding return type and parameters, and a dictionary with
                            keys indicating if the function is a constructor or a destructor.
     """
-    name, ctor, dtor = _cpp_function_name_and_metadata(demangled_name.strip())
+    name, ctor, dtor = _cpp_function_name_and_metadata(demangled_name.strip(), mangled_name)
     # always hand out a fresh dict: callers are free to mutate it
     return name, {"ctor": ctor, "dtor": dtor}
 
 
-def get_cpp_function_name(demangled_name: str) -> str:
+def get_cpp_function_name(demangled_name: str, mangled_name: str | None = None) -> str:
     """
     Parse a demangled C++ declaration into a function name.
 
@@ -239,9 +251,10 @@ def get_cpp_function_name(demangled_name: str) -> str:
         example_func<int>
 
     :param demangled_name: The demangled C++ function name.
+    :param mangled_name:   The mangled name of the function if it is known.
     :return:               The qualified function name, excluding return type and parameters.
     """
-    return get_cpp_function_name_and_metadata(demangled_name)[0]
+    return get_cpp_function_name_and_metadata(demangled_name, mangled_name)[0]
 
 
 def get_rust_function_name(demangled_name):
