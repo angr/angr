@@ -10,6 +10,7 @@ from collections import OrderedDict
 
 import angr
 from angr import default_cc
+from angr.analyses import Decompiler
 from angr.sim_type import (
     PointerDisposition,
     SimStruct,
@@ -191,6 +192,27 @@ class TestDecompilerTypes(unittest.TestCase):
         dec = proj.analyses.Decompiler(top, cfg=cfg.model, fail_fast=True)
         assert dec.codegen is not None and dec.codegen.text is not None
         assert "caller(a0 + 1)" in dec.codegen.text
+
+    def test_a_struct_held_by_value_is_defined_before_its_holder(self):
+        # S holds an L by value, so C needs L defined first; the layout order alone puts S, the larger, first
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "struct_ref_first_member")
+        proj = angr.Project(bin_path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        proj.analyses.CompleteCallingConventions(recover_variables=False)
+        arch = proj.arch
+        link = SimStruct({"x": SimTypeLongLong()}, name="L")
+        struct = SimStruct(
+            {"a": link, "b": SimTypeLongLong(), "c": SimTypeLongLong(), "d": SimTypeLongLong()}, name="S"
+        ).with_arch(arch)
+        callee = proj.kb.functions["callee"]
+        callee.prototype = SimTypeFunction([SimTypePointer(struct)], SimTypeLongLong()).with_arch(arch)
+
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(proj.kb.functions["caller"], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        text = dec.codegen.text
+        assert re.search(r"^    L a;$", text, re.MULTILINE) is not None, text
+        assert re.findall(r"^typedef struct (\w+) \{", text, re.MULTILINE) == ["L", "S"], text
 
     def test_struct_first_member_accessed_around_call_stays_scalar(self):
         # reread() reads s.a back after callee(&s); loop() writes s.a before callee(&s) in a loop
