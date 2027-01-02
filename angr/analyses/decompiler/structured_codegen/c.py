@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 from archinfo import Endness
 
 from angr.ailment import BinaryOpKind, Block, Expr, Stmt, Tmp, UnaryOpKind
-from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.constant import UNDETERMINED_SIZE
 from angr.ailment.expression import BinaryOp, StackBaseOffset
 from angr.ailment.statement import IncompleteSwitchCaseHeadStatement
@@ -4818,7 +4817,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if key in self.ailexpr2cnode:
             return self.ailexpr2cnode[key]
 
-        handler: Callable | None = self._handlers.get(_dispatch_key(node), None)
+        handler: Callable | None = self._handlers.get(type(node), None)
         if handler is not None:
             # special case for Call
             converted = (

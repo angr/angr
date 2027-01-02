@@ -6,15 +6,11 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, ClassVar, cast
 
-from angr.rustylib.ailment import Expression as _RustExpression  # pylint:disable=import-error
-from angr.rustylib.ailment import Statement as _RustStatement  # pylint:disable=import-error
-
 from . import Block
 from .expression import (
     ITE,
     Array,
     Atom,
-    BasePointerOffset,
     BinaryOp,
     Call,
     ComboRegister,
@@ -26,15 +22,12 @@ from .expression import (
     FunctionLikeMacro,
     Insert,
     IRegister,
-    Let,
     Load,
-    Macro,
     MultiStatementExpression,
     Phi,
     Register,
     Reinterpret,
     RustEnum,
-    StackBaseOffset,
     StringLiteral,
     Struct,
     Symbol,
@@ -50,8 +43,6 @@ from .statement import (
     DirtyStatement,
     IncompleteSwitchCaseHeadStatement,
     Jump,
-    Label,
-    NoOp,
     Return,
     SideEffectStatement,
     Statement,
@@ -100,86 +91,6 @@ _DEFAULT_EXPR_HANDLER_TYPES = {
 }
 
 
-def _dispatch_key(obj):
-    """Resolve a handler-dict key for ``obj``."""
-    # Fast path: fat-enum instances are the overwhelming majority of dispatches (e.g., ~4M on ``doit``).
-    t = type(obj)
-    if t is _RustExpression:
-        return _EXPR_KIND_TO_MARKER.get(obj.kind, _RustExpression)
-    if t is _RustStatement:
-        return _STMT_KIND_TO_MARKER.get(obj.kind, _RustStatement)
-    # Slow path: pure-Python instances may not expose ``kind``.
-    kind = getattr(obj, "kind", None)
-    if kind is None:
-        return type(obj)
-    return _KIND_TO_MARKER.get(kind, type(obj))
-
-
-_EXPR_MARKERS = (
-    Const,
-    Tmp,
-    Register,
-    ComboRegister,
-    IRegister,
-    VirtualVariable,
-    Phi,
-    UnaryOp,
-    BinaryOp,
-    Convert,
-    Reinterpret,
-    Load,
-    ITE,
-    Extract,
-    Insert,
-    Call,
-    DirtyExpression,
-    VEXCCallExpression,
-    MultiStatementExpression,
-    StringLiteral,
-    Struct,
-    RustEnum,
-    Array,
-    Let,
-    Macro,
-    FunctionLikeMacro,
-    BasePointerOffset,
-    StackBaseOffset,
-    Symbol,
-)
-_STMT_MARKERS = (
-    Assignment,
-    WeakAssignment,
-    Store,
-    Jump,
-    ConditionalJump,
-    SideEffectStatement,
-    Return,
-    CAS,
-    DirtyStatement,
-    Label,
-    NoOp,
-    IncompleteSwitchCaseHeadStatement,
-)
-_EXPR_KIND_TO_MARKER: dict = {}
-_STMT_KIND_TO_MARKER: dict = {}
-_KIND_TO_MARKER: dict = {}
-_marker = None
-_kind_attr = None
-for _marker in _EXPR_MARKERS:
-    _kind_attr = _marker.__dict__.get("_kind")
-    if _kind_attr is not None:
-        _EXPR_KIND_TO_MARKER.setdefault(_kind_attr, _marker)
-        _KIND_TO_MARKER.setdefault(_kind_attr, _marker)
-for _marker in _STMT_MARKERS:
-    _kind_attr = _marker.__dict__.get("_kind")
-    if _kind_attr is not None:
-        _STMT_KIND_TO_MARKER.setdefault(_kind_attr, _marker)
-        # _KIND_TO_MARKER may have an EK collision here -- skip if so.
-        if _kind_attr not in _KIND_TO_MARKER:
-            _KIND_TO_MARKER.setdefault(_kind_attr, _marker)
-del _marker, _kind_attr
-
-
 class AILBlockWalker[ExprType, StmtType, BlockType]:
     """
     Walks all statements and expressions of an AIL node and construct arbitrary values based on them.
@@ -192,10 +103,6 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
 
     _default_stmt_funcs: dict[type, Callable]
     _default_expr_funcs: dict[type, Callable]
-    # kind -> handler shadows of the default tables, for zero-frame
-    # single-lookup dispatch of Rust nodes that use the default handler set.
-    _default_stmt_funcs_by_kind: dict
-    _default_expr_funcs_by_kind: dict
     # Expression types that a subclass handles in addition to `_DEFAULT_EXPR_HANDLER_TYPES`
     _extra_expr_handler_types: ClassVar[tuple[type, ...]] = ()
 
@@ -220,12 +127,6 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         cls._default_expr_funcs = {
             t: getattr(cls, f"_handle_{t.__name__}")
             for t in (*_DEFAULT_EXPR_HANDLER_TYPES, *cls._extra_expr_handler_types)
-        }
-        cls._default_stmt_funcs_by_kind = {
-            k: f for t, f in cls._default_stmt_funcs.items() if (k := t.__dict__.get("_kind")) is not None
-        }
-        cls._default_expr_funcs_by_kind = {
-            k: f for t, f in cls._default_expr_funcs.items() if (k := t.__dict__.get("_kind")) is not None
         }
 
     @property
@@ -284,20 +185,20 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
         return self._handle_expr(0, expr, stmt_idx or 0, stmt, block)
 
     def _handle_stmt(self, stmt_idx: int, stmt: Statement, block: Block | None) -> StmtType:
-        # Inline the stmt-side dispatch (~1M/decompile): skip the ``_dispatch_key`` frame and dispatch on ``kind``
-        # directly.
+        # Hot (~1M/decompile): dispatch on the statement's class with a single dict lookup.
+        key = type(stmt)
         handlers = self._stmt_handlers
         if handlers is None:
             overrides = self._stmt_overrides
             if overrides:
-                handler = overrides.get(_STMT_KIND_TO_MARKER.get(stmt.kind, _RustStatement))
+                handler = overrides.get(key)
                 if handler is not None:
                     return handler(stmt_idx, stmt, block)
-            func = self._default_stmt_funcs_by_kind.get(stmt.kind)
+            func = self._default_stmt_funcs.get(key)
             if func is None:
                 return self._stmt_top(stmt_idx, stmt, block)
             return func(self, stmt_idx, stmt, block)
-        handler = handlers.get(_STMT_KIND_TO_MARKER.get(stmt.kind, _RustStatement))
+        handler = handlers.get(key)
         if handler is None:
             return self._stmt_top(stmt_idx, stmt, block)
         return handler(stmt_idx, stmt, block)
@@ -305,30 +206,19 @@ class AILBlockWalker[ExprType, StmtType, BlockType]:
     def _handle_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
     ) -> ExprType:
-        # Inline the expr-side dispatch: a Rust expression (the common case) dispatches on ``kind``
-        # with no ``_dispatch_key`` frame and no redundant stmt-side check.
+        # Hot: dispatch on the expression's class with a single dict lookup.
+        key = type(expr)
         handlers = self._expr_handlers
         if handlers is None:
             overrides = self._expr_overrides
             if overrides:
-                handler = overrides.get(
-                    _EXPR_KIND_TO_MARKER.get(expr.kind, _RustExpression)
-                    if type(expr) is _RustExpression
-                    else _dispatch_key(expr)
-                )
+                handler = overrides.get(key)
                 if handler is not None:
                     return handler(expr_idx, expr, stmt_idx, stmt, block)
-            if type(expr) is _RustExpression:
-                func = self._default_expr_funcs_by_kind.get(expr.kind)
-            else:
-                func = self._default_expr_funcs.get(_dispatch_key(expr))
+            func = self._default_expr_funcs.get(key)
             if func is None:
                 return self._top(expr_idx, expr, stmt_idx, stmt, block)
             return func(self, expr_idx, expr, stmt_idx, stmt, block)
-        if type(expr) is _RustExpression:
-            key = _EXPR_KIND_TO_MARKER.get(expr.kind, _RustExpression)
-        else:
-            key = _dispatch_key(expr)
         handler = handlers.get(key)
         if handler is None:
             return self._top(expr_idx, expr, stmt_idx, stmt, block)

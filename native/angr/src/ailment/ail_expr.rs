@@ -11,19 +11,17 @@
 //! * [`Expression`] is the single ``#[pyclass]`` exposed to Python. It
 //!   wraps an [`AilExpression`] and provides getters that dispatch on
 //!   the variant. It is immutable from Python: ``with_tags`` makes a
-//!   copy with different tags. Python-side marker classes
-//!   (``Const``, ``BinaryOp``, ``Load``, ...) override ``__new__`` to
-//!   call one of the per-variant ``_new_*`` factories below, and use a
-//!   metaclass to make ``isinstance(load, Load)`` work. The markers
-//!   live in ``angr/ailment/expression.py``.
+//!   copy with different tags. The per-variant classes (``Const``,
+//!   ``BinaryOp``, ``Load``, ...) are data-less subclasses of it, declared
+//!   next to it.
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
+use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyList, PyNone, PyTuple};
+use pyo3::{IntoPyObjectExt, PyClassInitializer};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
@@ -79,7 +77,7 @@ pub enum ExprInner {
     },
     ComboRegister {
         /// Each element must be an AIL ``Register``. The variant invariant
-        /// is enforced by ``_new_combo_register`` at construction time.
+        /// is enforced by ``ComboRegister::new`` at construction time.
         registers: Vec<Arc<AilExpression>>,
     },
     /// SSA phi node. ``src_and_vvars`` is a list of
@@ -258,8 +256,7 @@ pub enum ExprInner {
 }
 
 impl ExprInner {
-    /// Variant tag used for ``isinstance`` dispatch on the Python side.
-    /// Keep in sync with the marker classes' ``_kind`` attribute.
+    /// Variant tag; the Python class of an expression is the one named after it.
     pub fn kind(&self) -> ExpressionKind {
         match self {
             ExprInner::Const { .. } => ExpressionKind::Const,
@@ -815,7 +812,7 @@ impl AilExpression {
     }
 
     /// Depth of this node recomputed from its *current* children, using
-    /// the same per-variant formulas as the ``_new_*`` factories (which
+    /// the same per-variant formulas as the per-variant constructors (which
     /// in turn mirror the legacy Python constructors -- including their
     /// quirks: ``Call`` counts only the target, ``Insert`` ignores
     /// ``value``, ``VEXCCallExpression`` has no ``+1``). Every code path
@@ -2152,7 +2149,9 @@ impl AilExpression {
 // Expression pyclass -- the only Python-facing class
 // ---------------------------------------------------------------------------
 
-#[pyclass(name = "Expression", module = "angr.rustylib.ailment", frozen)]
+// Naming a base stops ``#[pyclass]`` from generating an ``IntoPyObject`` that
+// would make plain ``Expression`` objects; see its ``IntoPyObject``.
+#[pyclass(name = "Expression", module = "angr.rustylib.ailment", frozen, subclass, extends = PyAny)]
 #[derive(Clone, Debug)]
 pub struct Expression {
     pub expr: AilExpression,
@@ -2164,51 +2163,83 @@ impl Expression {
     }
 }
 
+// --- Per-variant classes and their constructors --------------------
+
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct Const;
+
 #[pymethods]
-impl Expression {
-    // --- Per-variant constructor factories ----------------------------
-    //
-    // Each marker class's ``__new__`` calls one of these. Keeping them
-    // as staticmethods makes the field/type contract explicit per
-    // variant rather than going through a tagged ``__new__`` shape.
-
-    #[staticmethod]
+impl Const {
+    #[new]
     #[pyo3(signature = (idx, value, bits, **kwargs))]
-    fn _new_const(idx: i64, value: ConstValue, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
+    fn new(
+        idx: Option<i64>,
+        value: ConstValue,
+        bits: u32,
+        kwargs: Option<Tags>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::Const { value },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::Const { value },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(Const),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct Tmp;
+
+#[pymethods]
+impl Tmp {
+    #[new]
     #[pyo3(signature = (idx, tmp_idx, bits, **kwargs))]
-    fn _new_tmp(idx: i64, tmp_idx: i64, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
+    fn new(
+        idx: Option<i64>,
+        tmp_idx: i64,
+        bits: u32,
+        kwargs: Option<Tags>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::Tmp { tmp_idx },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::Tmp { tmp_idx },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(Tmp),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct VirtualVariable;
+
+#[pymethods]
+impl VirtualVariable {
+    #[new]
     #[pyo3(signature = (idx, varid, bits, category, oident=None, reg_vvars=None, **kwargs))]
-    fn _new_virtual_variable(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         varid: i64,
         bits: u32,
         category: VirtualVariableCategory,
         oident: Option<Bound<'_, PyAny>>,
         reg_vvars: Option<Vec<AilExpression>>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let oident = match oident {
             Some(o) if !o.is_none() => OIdent::from_py(&o, category)?,
@@ -2236,50 +2267,72 @@ impl Expression {
             (VirtualVariableCategory::ComboRegister, None) => Some(Vec::new()),
             (_, v) => v,
         };
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::VirtualVariable {
-                varid,
-                category,
-                oident,
-                reg_vvars,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::VirtualVariable {
+                    varid,
+                    category,
+                    oident,
+                    reg_vvars,
+                },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(VirtualVariable),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct Phi;
+
+#[pymethods]
+impl Phi {
+    #[new]
     #[pyo3(signature = (idx, bits, src_and_vvars, **kwargs))]
-    fn _new_phi(
+    fn new(
         py: Python<'_>,
-        idx: i64,
+        idx: Option<i64>,
         bits: u32,
         src_and_vvars: Bound<'_, PyAny>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let entries = extract_phi_entries(py, &src_and_vvars)?;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::Phi {
-                src_and_vvars: entries,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::Phi {
+                    src_and_vvars: entries,
+                },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(Phi),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct ComboRegister;
+
+#[pymethods]
+impl ComboRegister {
+    #[new]
     #[pyo3(signature = (idx, registers, *, bits=None, **kwargs))]
-    fn _new_combo_register(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         registers: Vec<AilExpression>,
         bits: Option<u32>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         // Each element must be an AIL Register Expression. ``bits`` defaults to their total width.
         let mut total_bits: u32 = 0;
@@ -2293,33 +2346,59 @@ impl Expression {
         }
         let bits = bits.unwrap_or(total_bits);
         let regs = registers.into_iter().map(Arc::new).collect();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::ComboRegister { registers: regs },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::ComboRegister { registers: regs },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(ComboRegister),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct Register;
+
+#[pymethods]
+impl Register {
+    #[new]
     #[pyo3(signature = (idx, reg_offset, bits, **kwargs))]
-    fn _new_register(idx: i64, reg_offset: i64, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
+    fn new(
+        idx: Option<i64>,
+        reg_offset: i64,
+        bits: u32,
+        kwargs: Option<Tags>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::Register { reg_offset },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::Register { reg_offset },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(Register),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Atom, frozen)]
+pub struct IRegister;
+
+#[pymethods]
+impl IRegister {
+    #[new]
     #[pyo3(signature = (idx, reg_offset, bits, *, array_base=0, array_bias=0, array_nElems=1, array_shift=0, **kwargs))]
     #[expect(non_snake_case, clippy::too_many_arguments)]
-    fn _new_iregister(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         reg_offset: AilExpression,
         bits: u32,
         array_base: i64,
@@ -2327,62 +2406,84 @@ impl Expression {
         array_nElems: i64,
         array_shift: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
         if array_nElems <= 0 {
             return Err(PyValueError::new_err(
                 "IRegister array_nElems must be positive",
             ));
         }
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = reg_offset.depth + 1;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::IRegister {
-                reg_offset: Arc::new(reg_offset),
-                array_base,
-                array_bias,
-                array_n_elems: array_nElems,
-                array_shift,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::IRegister {
+                    reg_offset: Arc::new(reg_offset),
+                    array_base,
+                    array_bias,
+                    array_n_elems: array_nElems,
+                    array_shift,
+                },
+            )))
+            .add_subclass(Atom)
+            .add_subclass(IRegister),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Op, frozen)]
+pub struct UnaryOp;
+
+#[pymethods]
+impl UnaryOp {
+    #[new]
     #[pyo3(signature = (idx, op, operand, *, bits=None, **kwargs))]
-    fn _new_unary_op(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         op: AilUnaryOp,
         operand: AilExpression,
         bits: Option<u32>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = operand.depth + 1;
         let final_bits = bits.unwrap_or(operand.bits);
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            final_bits,
-            tags,
-            ExprInner::UnaryOp {
-                op,
-                operand: Arc::new(operand),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                final_bits,
+                tags,
+                ExprInner::UnaryOp {
+                    op,
+                    operand: Arc::new(operand),
+                },
+            )))
+            .add_subclass(Op)
+            .add_subclass(UnaryOp),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Op, frozen)]
+pub struct Convert;
+
+#[pymethods]
+impl Convert {
+    #[new]
     #[pyo3(signature = (
         idx, from_bits, to_bits, is_signed, operand,
         from_type=None, to_type=None, rounding_mode=None, vector_count=None,
         **kwargs
     ))]
     #[expect(clippy::too_many_arguments)]
-    fn _new_convert(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         from_bits: u32,
         to_bits: u32,
         is_signed: bool,
@@ -2392,64 +2493,91 @@ impl Expression {
         rounding_mode: Option<AilExpression>,
         vector_count: Option<u32>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = operand.depth + 1;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            to_bits,
-            tags,
-            ExprInner::Convert {
-                operand: Arc::new(operand),
-                from_bits,
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
                 to_bits,
-                is_signed,
-                from_type: from_type.unwrap_or(ConvertType::TypeInt),
-                to_type: to_type.unwrap_or(ConvertType::TypeInt),
-                rounding_mode: rounding_mode.map(Arc::new),
-                vector_count,
-            },
-        )))
+                tags,
+                ExprInner::Convert {
+                    operand: Arc::new(operand),
+                    from_bits,
+                    to_bits,
+                    is_signed,
+                    from_type: from_type.unwrap_or(ConvertType::TypeInt),
+                    to_type: to_type.unwrap_or(ConvertType::TypeInt),
+                    rounding_mode: rounding_mode.map(Arc::new),
+                    vector_count,
+                },
+            )))
+            .add_subclass(Op)
+            .add_subclass(Convert),
+        )
     }
 
-    #[staticmethod]
+    #[classattr]
+    const TYPE_INT: ConvertType = ConvertType::TypeInt;
+    #[classattr]
+    const TYPE_FP: ConvertType = ConvertType::TypeFp;
+}
+
+#[pyclass(module = "angr.rustylib.ailment", extends = Op, frozen)]
+pub struct Reinterpret;
+
+#[pymethods]
+impl Reinterpret {
+    #[new]
     #[pyo3(signature = (idx, from_bits, from_type, to_bits, to_type, operand, **kwargs))]
-    fn _new_reinterpret(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         from_bits: u32,
         from_type: String,
         to_bits: u32,
         to_type: String,
         operand: AilExpression,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = operand.depth + 1;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            to_bits,
-            tags,
-            ExprInner::Reinterpret {
-                operand: Arc::new(operand),
-                from_bits,
-                from_type,
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
                 to_bits,
-                to_type,
-            },
-        )))
+                tags,
+                ExprInner::Reinterpret {
+                    operand: Arc::new(operand),
+                    from_bits,
+                    from_type,
+                    to_bits,
+                    to_type,
+                },
+            )))
+            .add_subclass(Op)
+            .add_subclass(Reinterpret),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Op, frozen)]
+pub struct BinaryOp;
+
+#[pymethods]
+impl BinaryOp {
+    #[new]
     #[pyo3(signature = (
         idx, op, operands, signed=false, *,
         bits=None, rounding_mode=None,
         vector_count=None, vector_size=None, **kwargs
     ))]
     #[expect(clippy::too_many_arguments)]
-    fn _new_binary_op(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         op: AilBinaryOp,
         operands: [AilExpression; 2],
         signed: bool,
@@ -2458,244 +2586,365 @@ impl Expression {
         vector_count: Option<i64>,
         vector_size: Option<i64>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
 
         let [lhs_ail, rhs_ail] = operands;
 
         let depth = lhs_ail.depth.max(rhs_ail.depth) + 1;
-        let final_bits = bits.unwrap_or(lhs_ail.bits);
+        let final_bits = bits.unwrap_or(match op {
+            AilBinaryOp::CmpF => 32,
+            AilBinaryOp::Carry | AilBinaryOp::SCarry | AilBinaryOp::SBorrow => 8,
+            AilBinaryOp::Concat => lhs_ail.bits + rhs_ail.bits,
+            AilBinaryOp::Mull => lhs_ail.bits * 2,
+            op if COMPARISON_NEGATION.iter().any(|&(a, b)| op == a || op == b) => 1,
+            AilBinaryOp::CmpUN | AilBinaryOp::ExpCmpNE => 1,
+            _ => lhs_ail.bits,
+        });
 
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            final_bits,
-            tags,
-            ExprInner::BinaryOp {
-                op,
-                operands: [Arc::new(lhs_ail), Arc::new(rhs_ail)],
-                signed,
-                rounding_mode: rounding_mode.map(Arc::new),
-                vector_count,
-                vector_size,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                final_bits,
+                tags,
+                ExprInner::BinaryOp {
+                    op,
+                    operands: [Arc::new(lhs_ail), Arc::new(rhs_ail)],
+                    signed,
+                    rounding_mode: rounding_mode.map(Arc::new),
+                    vector_count,
+                    vector_size,
+                },
+            )))
+            .add_subclass(Op)
+            .add_subclass(BinaryOp),
+        )
     }
 
-    #[staticmethod]
+    #[classattr]
+    #[expect(non_snake_case)]
+    fn COMPARISON_NEGATION(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+        let pairs = COMPARISON_NEGATION.iter();
+        pairs.flat_map(|&(a, b)| [(a, b), (b, a)]).into_py_dict(py)
+    }
+}
+
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct ITE;
+
+#[pymethods]
+impl ITE {
+    #[new]
     #[pyo3(signature = (idx, cond, iftrue, iffalse, **kwargs))]
-    fn _new_ite(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         cond: AilExpression,
         iftrue: AilExpression,
         iffalse: AilExpression,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = cond.depth.max(iftrue.depth).max(iffalse.depth) + 1;
         let bits = iftrue.bits;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::ITE {
-                cond: Arc::new(cond),
-                iffalse: Arc::new(iffalse),
-                iftrue: Arc::new(iftrue),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::ITE {
+                    cond: Arc::new(cond),
+                    iffalse: Arc::new(iffalse),
+                    iftrue: Arc::new(iftrue),
+                },
+            )))
+            .add_subclass(ITE),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Extract;
+
+#[pymethods]
+impl Extract {
+    #[new]
     #[pyo3(signature = (idx, bits, base, offset, endness, **kwargs))]
-    fn _new_extract(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         bits: u32,
         base: AilExpression,
         offset: AilExpression,
         endness: String,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = base.depth.max(offset.depth) + 1;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Extract {
-                base: Arc::new(base),
-                offset: Arc::new(offset),
-                endness,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Extract {
+                    base: Arc::new(base),
+                    offset: Arc::new(offset),
+                    endness,
+                },
+            )))
+            .add_subclass(Extract),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Insert;
+
+#[pymethods]
+impl Insert {
+    #[new]
     #[pyo3(signature = (idx, base, offset, value, endness, **kwargs))]
-    fn _new_insert(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         base: AilExpression,
         offset: AilExpression,
         value: AilExpression,
         endness: String,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = base.depth.max(offset.depth) + 1;
         let bits = base.bits;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Insert {
-                base: Arc::new(base),
-                offset: Arc::new(offset),
-                value: Arc::new(value),
-                endness,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Insert {
+                    base: Arc::new(base),
+                    offset: Arc::new(offset),
+                    value: Arc::new(value),
+                    endness,
+                },
+            )))
+            .add_subclass(Insert),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Symbol;
+
+#[pymethods]
+impl Symbol {
+    #[new]
     #[pyo3(signature = (idx, name, **kwargs))]
-    fn _new_symbol(idx: i64, name: String, kwargs: Option<Tags>) -> PyResult<Self> {
+    fn new(
+        idx: Option<i64>,
+        name: String,
+        kwargs: Option<Tags>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            0,
-            tags,
-            ExprInner::Symbol { name },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                0,
+                tags,
+                ExprInner::Symbol { name },
+            )))
+            .add_subclass(Symbol),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct StringLiteral;
+
+#[pymethods]
+impl StringLiteral {
+    #[new]
     #[pyo3(signature = (idx, data, bits, **kwargs))]
-    fn _new_string_literal(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         data: String,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            0,
-            bits,
-            tags,
-            ExprInner::StringLiteral { data },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                0,
+                bits,
+                tags,
+                ExprInner::StringLiteral { data },
+            )))
+            .add_subclass(StringLiteral),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen, subclass)]
+pub struct BasePointerOffset;
+
+#[pymethods]
+impl BasePointerOffset {
+    #[new]
     #[pyo3(signature = (idx, bits, base, offset, **kwargs))]
-    fn _new_base_pointer_offset(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         bits: u8,
         base: String,
         offset: i64,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let off = crate::ailment::to_signed_i(offset as i128, bits as u32);
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            1,
-            bits as u32,
-            tags,
-            ExprInner::BasePointerOffset {
-                base,
-                offset: off as i64,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                1,
+                bits as u32,
+                tags,
+                ExprInner::BasePointerOffset {
+                    base,
+                    offset: off as i64,
+                },
+            )))
+            .add_subclass(BasePointerOffset),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = BasePointerOffset, frozen)]
+pub struct StackBaseOffset;
+
+#[pymethods]
+impl StackBaseOffset {
+    #[new]
     #[pyo3(signature = (idx, bits, offset, **kwargs))]
-    fn _new_stack_base_offset(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         bits: u8,
         offset: i128,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let off = crate::ailment::to_signed_i(offset, bits as u32);
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            1,
-            bits as u32,
-            tags,
-            ExprInner::StackBaseOffset { offset: off as i64 },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                1,
+                bits as u32,
+                tags,
+                ExprInner::StackBaseOffset { offset: off as i64 },
+            )))
+            .add_subclass(BasePointerOffset)
+            .add_subclass(StackBaseOffset),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Load;
+
+#[pymethods]
+impl Load {
+    #[new]
     #[pyo3(signature = (idx, addr, size, endness, *, guard=None, alt=None, **kwargs))]
-    fn _new_load(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         addr: AilExpression,
         size: i32,
         endness: String,
         guard: Option<AilExpression>,
         alt: Option<AilExpression>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = addr.depth + 1;
         // the size is kept as a bit width in an unsigned 32-bit field, so sizes outside [0, 2**32 / 8) do not
         // round-trip through the ``size`` getter -- see ``angr.ailment.constant.UNDETERMINED_SIZE``
         let bits = (size.wrapping_mul(8)) as u32;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Load {
-                addr: Arc::new(addr),
-                endness,
-                guard: guard.map(Arc::new),
-                alt: alt.map(Arc::new),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Load {
+                    addr: Arc::new(addr),
+                    endness,
+                    guard: guard.map(Arc::new),
+                    alt: alt.map(Arc::new),
+                },
+            )))
+            .add_subclass(Load),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen, subclass)]
+pub struct Call;
+
+#[pymethods]
+impl Call {
+    #[new]
     #[pyo3(signature = (idx, target, args=None, bits=None, arg_vvars=None, **kwargs))]
-    fn _new_call(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         target: AilExpression,
         args: Option<Vec<AilExpression>>,
         bits: Option<u32>,
         arg_vvars: Option<Vec<AilExpression>>,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = target.depth + 1;
         let bits = bits.unwrap_or(0);
         let arcs = |v: Vec<AilExpression>| v.into_iter().map(Arc::new).collect();
         let args_vec = args.map(arcs);
         let arg_vvars_vec = arg_vvars.map(arcs);
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Call {
-                target: Arc::new(target),
-                args: args_vec,
-                arg_vvars: arg_vvars_vec,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Call {
+                    target: Arc::new(target),
+                    args: args_vec,
+                    arg_vvars: arg_vvars_vec,
+                },
+            )))
+            .add_subclass(Call),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct DirtyExpression;
+
+#[pymethods]
+impl DirtyExpression {
+    #[new]
     #[pyo3(signature = (idx, callee, operands, *, guard=None, mfx=None, maddr=None, msize=None, bits, **kwargs))]
     #[expect(clippy::too_many_arguments)]
-    fn _new_dirty_expression(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         callee: String,
         operands: Vec<AilExpression>,
         guard: Option<AilExpression>,
@@ -2704,83 +2953,114 @@ impl Expression {
         msize: Option<i64>,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let ops = operands;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            1,
-            bits,
-            tags,
-            ExprInner::DirtyExpression(Box::new(DirtyExpr {
-                callee,
-                operands: ops.into_iter().map(Arc::new).collect(),
-                guard: guard.map(Arc::new),
-                mfx,
-                maddr: maddr.map(Arc::new),
-                msize,
-            })),
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                1,
+                bits,
+                tags,
+                ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                    callee,
+                    operands: ops.into_iter().map(Arc::new).collect(),
+                    guard: guard.map(Arc::new),
+                    mfx,
+                    maddr: maddr.map(Arc::new),
+                    msize,
+                })),
+            )))
+            .add_subclass(DirtyExpression),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct VEXCCallExpression;
+
+#[pymethods]
+impl VEXCCallExpression {
+    #[new]
     #[pyo3(signature = (idx, callee, operands, bits, **kwargs))]
-    fn _new_vex_ccall_expression(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         callee: String,
         operands: Vec<AilExpression>,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = operands.iter().map(|o| o.depth).max().unwrap_or(0);
         let ops = operands;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::VEXCCallExpression {
-                callee,
-                operands: ops.into_iter().map(Arc::new).collect(),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::VEXCCallExpression {
+                    callee,
+                    operands: ops.into_iter().map(Arc::new).collect(),
+                },
+            )))
+            .add_subclass(VEXCCallExpression),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct MultiStatementExpression;
+
+#[pymethods]
+impl MultiStatementExpression {
+    #[new]
     #[pyo3(signature = (idx, stmts, expr, **kwargs))]
-    fn _new_multi_statement_expression(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         stmts: Vec<AilStatement>,
         expr: AilExpression,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let stmt_vec = stmts;
         let depth = expr.depth + 1;
         let bits = expr.bits;
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::MultiStatementExpression {
-                stmts: stmt_vec,
-                expr: Arc::new(expr),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::MultiStatementExpression {
+                    stmts: stmt_vec,
+                    expr: Arc::new(expr),
+                },
+            )))
+            .add_subclass(MultiStatementExpression),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Struct;
+
+#[pymethods]
+impl Struct {
+    #[new]
     #[pyo3(signature = (idx, name, fields, field_offsets, bits, **kwargs))]
-    fn _new_struct(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         name: String,
         fields: IndexMap<i64, AilExpression>,
         field_offsets: IndexMap<String, i64>,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = fields.values().map(|f| f.depth).max().unwrap_or(0) + 1;
         let decoded_fields: IndexMap<i64, Arc<AilExpression>> =
@@ -2789,116 +3069,168 @@ impl Expression {
             .iter()
             .map(|(name, off)| (*off, name.clone()))
             .collect();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Struct(Box::new(StructExpr {
-                name,
-                fields: decoded_fields,
-                field_offsets,
-                field_names: decoded_names,
-            })),
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Struct(Box::new(StructExpr {
+                    name,
+                    fields: decoded_fields,
+                    field_offsets,
+                    field_names: decoded_names,
+                })),
+            )))
+            .add_subclass(Struct),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct RustEnum;
+
+#[pymethods]
+impl RustEnum {
+    #[new]
     #[pyo3(signature = (idx, name, fields, bits, **kwargs))]
-    fn _new_rust_enum(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         name: String,
         fields: Vec<AilExpression>,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = fields.iter().map(|f| f.depth).max().unwrap_or(0) + 1;
         let decoded: Vec<Arc<AilExpression>> = fields.into_iter().map(Arc::new).collect();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::RustEnum {
-                name,
-                fields: decoded,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::RustEnum {
+                    name,
+                    fields: decoded,
+                },
+            )))
+            .add_subclass(RustEnum),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen)]
+pub struct Array;
+
+#[pymethods]
+impl Array {
+    #[new]
     #[pyo3(signature = (idx, elements, bits, **kwargs))]
-    fn _new_array(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         elements: Vec<AilExpression>,
         bits: u32,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = elements.iter().map(|e| e.depth).max().unwrap_or(0) + 1;
         let decoded: Vec<Arc<AilExpression>> = elements.into_iter().map(Arc::new).collect();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Array { elements: decoded },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Array { elements: decoded },
+            )))
+            .add_subclass(Array),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Op, frozen)]
+pub struct Let;
+
+#[pymethods]
+impl Let {
+    #[new]
     #[pyo3(signature = (idx, defs, src, **kwargs))]
-    fn _new_let(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         defs: Vec<AilStatement>,
         src: AilExpression,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let depth = src.depth + 1;
         let bits = src.bits;
         let decoded_defs: Vec<Box<AilStatement>> = defs.into_iter().map(Box::new).collect();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            depth,
-            bits,
-            tags,
-            ExprInner::Let {
-                defs: decoded_defs,
-                src: Arc::new(src),
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                depth,
+                bits,
+                tags,
+                ExprInner::Let {
+                    defs: decoded_defs,
+                    src: Arc::new(src),
+                },
+            )))
+            .add_subclass(Op)
+            .add_subclass(Let),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Call, frozen, subclass)]
+pub struct Macro;
+
+#[pymethods]
+impl Macro {
+    #[new]
     #[pyo3(signature = (idx, name, delimiter=String::from("()"), **kwargs))]
-    fn _new_macro(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         name: String,
         delimiter: String,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            1,
-            0,
-            tags,
-            ExprInner::Macro { name, delimiter },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                1,
+                0,
+                tags,
+                ExprInner::Macro { name, delimiter },
+            )))
+            .add_subclass(Call)
+            .add_subclass(Macro),
+        )
     }
+}
 
-    #[staticmethod]
+#[pyclass(module = "angr.rustylib.ailment", extends = Macro, frozen)]
+pub struct FunctionLikeMacro;
+
+#[pymethods]
+impl FunctionLikeMacro {
+    #[new]
     #[pyo3(signature = (idx, name, args, bits=None, delimiter=String::from("()"), **kwargs))]
-    fn _new_function_like_macro(
-        idx: i64,
+    fn new(
+        idx: Option<i64>,
         name: String,
         args: Option<Vec<AilExpression>>,
         bits: Option<u32>,
         delimiter: String,
         kwargs: Option<Tags>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let idx = idx.unwrap_or(0);
         let tags = kwargs.unwrap_or_default();
         let bits = bits.unwrap_or(0);
         let args_decoded = args.map(|a| {
@@ -2906,19 +3238,27 @@ impl Expression {
                 .map(Arc::new)
                 .collect::<Vec<Arc<AilExpression>>>()
         });
-        Ok(Self::wrap(AilExpression::new(
-            idx,
-            1,
-            bits,
-            tags,
-            ExprInner::FunctionLikeMacro {
-                name,
-                delimiter,
-                args: args_decoded,
-            },
-        )))
+        Ok(
+            PyClassInitializer::from(Expression::wrap(AilExpression::new(
+                idx,
+                1,
+                bits,
+                tags,
+                ExprInner::FunctionLikeMacro {
+                    name,
+                    delimiter,
+                    args: args_decoded,
+                },
+            )))
+            .add_subclass(Call)
+            .add_subclass(Macro)
+            .add_subclass(FunctionLikeMacro),
+        )
     }
+}
 
+#[pymethods]
+impl Expression {
     // --- Universal field accessors -----------------------------------
 
     #[getter]
@@ -2957,20 +3297,17 @@ impl Expression {
     // --- Per-variant accessors ----------------------------------------
     //
     // Each returns ``AttributeError`` when called on the wrong variant.
-    // The Python markers don't enforce this (they trust the caller to
-    // only read fields appropriate to the marker), but a stray read on
-    // an unrelated Expression instance gets a clear error.
+    // Every class inherits all of these getters, so a stray read on the
+    // wrong variant gets a clear error.
 
     /// Const.value (literal) / Insert.value (Expression operand).
     #[getter]
     fn value<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match &self.expr.inner {
             ExprInner::Const { value, .. } => value.into_pyobject(py),
-            ExprInner::Insert { value, .. } => {
-                Ok(Py::new(py, Expression::wrap((**value).clone()))?
-                    .into_bound(py)
-                    .into_any())
-            }
+            ExprInner::Insert { value, .. } => Ok(Expression::wrap((**value).clone())
+                .into_pyobject(py)?
+                .into_any()),
             _ => Err(PyAttributeError::new_err("no 'value' on this Expression")),
         }
     }
@@ -3828,7 +4165,10 @@ impl Expression {
     fn base(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.expr.inner {
             ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. } => {
-                Ok(Py::new(py, Expression::wrap((**base).clone()))?.into_any())
+                Ok(Expression::wrap((**base).clone())
+                    .into_pyobject(py)?
+                    .unbind()
+                    .into_any())
             }
             ExprInner::BasePointerOffset { base, .. } => {
                 Ok(pyo3::types::PyString::new(py, base).into_any().unbind())
@@ -3847,7 +4187,10 @@ impl Expression {
     fn offset(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.expr.inner {
             ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. } => {
-                Ok(Py::new(py, Expression::wrap((**offset).clone()))?.into_any())
+                Ok(Expression::wrap((**offset).clone())
+                    .into_pyobject(py)?
+                    .unbind()
+                    .into_any())
             }
             ExprInner::BasePointerOffset { offset, .. } => {
                 let i = (*offset).into_bound_py_any(py)?;
@@ -3931,7 +4274,13 @@ impl Expression {
             .expr
             .replace_ail(&old_expr.get().expr, &new_expr.get().expr)
         {
-            Some(rebuilt) => Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any())),
+            Some(rebuilt) => Ok((
+                true,
+                Expression::wrap(rebuilt)
+                    .into_pyobject(py)?
+                    .unbind()
+                    .into_any(),
+            )),
             None => Ok((false, slf.clone().into_any().unbind())),
         }
     }
@@ -4003,7 +4352,9 @@ impl Expression {
                         let parts = v
                             .iter()
                             .map(|a| {
-                                Py::new(py, Expression::wrap((**a).clone()))
+                                Expression::wrap((**a).clone())
+                                    .into_pyobject(py)
+                                    .map(Bound::unbind)
                                     .and_then(|p| Ok(p.bind(py).repr()?.to_string()))
                             })
                             .collect::<PyResult<Vec<String>>>()?;
@@ -4470,7 +4821,7 @@ impl<'py> IntoPyObject<'py> for AilExpression {
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        Bound::new(py, Expression::wrap(self))
+        Expression::wrap(self).into_pyobject(py)
     }
 }
 
@@ -4480,7 +4831,7 @@ impl<'py> IntoPyObject<'py> for &AilExpression {
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        Bound::new(py, Expression::wrap(self.clone()))
+        Expression::wrap(self.clone()).into_pyobject(py)
     }
 }
 
@@ -4491,5 +4842,158 @@ impl<'py> IntoPyObject<'py> for &PhiEntry {
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
         (self.src, self.vvar.as_deref()).into_pyobject(py)
+    }
+}
+
+/// Each comparison and its negation.
+const COMPARISON_NEGATION: [(AilBinaryOp, AilBinaryOp); 6] = [
+    (AilBinaryOp::CmpEQ, AilBinaryOp::CmpNE),
+    (AilBinaryOp::CmpLT, AilBinaryOp::CmpGE),
+    (AilBinaryOp::CmpLE, AilBinaryOp::CmpGT),
+    (AilBinaryOp::CmpEQF, AilBinaryOp::CmpNEF),
+    (AilBinaryOp::CmpLTF, AilBinaryOp::CmpGEF),
+    (AilBinaryOp::CmpLEF, AilBinaryOp::CmpGTF),
+];
+
+/// Abstract base of the atoms.
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen, subclass)]
+pub struct Atom;
+/// Abstract base of the operations.
+#[pyclass(module = "angr.rustylib.ailment", extends = Expression, frozen, subclass)]
+pub struct Op;
+
+impl Expression {
+    /// Add the class and its per-variant subclasses to the module.
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_class::<Expression>()?;
+        m.add_class::<Atom>()?;
+        m.add_class::<Op>()?;
+        m.add_class::<Const>()?;
+        m.add_class::<Tmp>()?;
+        m.add_class::<Register>()?;
+        m.add_class::<ComboRegister>()?;
+        m.add_class::<IRegister>()?;
+        m.add_class::<Phi>()?;
+        m.add_class::<VirtualVariable>()?;
+        m.add_class::<UnaryOp>()?;
+        m.add_class::<BinaryOp>()?;
+        m.add_class::<Convert>()?;
+        m.add_class::<Reinterpret>()?;
+        m.add_class::<Let>()?;
+        m.add_class::<Load>()?;
+        m.add_class::<ITE>()?;
+        m.add_class::<Extract>()?;
+        m.add_class::<Insert>()?;
+        m.add_class::<StringLiteral>()?;
+        m.add_class::<Symbol>()?;
+        m.add_class::<BasePointerOffset>()?;
+        m.add_class::<StackBaseOffset>()?;
+        m.add_class::<Call>()?;
+        m.add_class::<Macro>()?;
+        m.add_class::<FunctionLikeMacro>()?;
+        m.add_class::<DirtyExpression>()?;
+        m.add_class::<VEXCCallExpression>()?;
+        m.add_class::<MultiStatementExpression>()?;
+        m.add_class::<Struct>()?;
+        m.add_class::<RustEnum>()?;
+        m.add_class::<Array>()?;
+        // `_kind` on a variant's class is the variant
+        for kind in (0..).map_while(ExpressionKind::from_int) {
+            m.getattr(kind.as_str())?.setattr("_kind", kind)?;
+        }
+        Ok(())
+    }
+}
+
+impl<'py> IntoPyObject<'py> for Expression {
+    type Target = Self;
+    type Output = Bound<'py, Self>;
+    type Error = PyErr;
+
+    /// Hand to Python as an instance of the class for the variant. A node's
+    /// variant never changes, so the class stays right.
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        let kind = self.expr.kind();
+        let init = PyClassInitializer::from(self);
+        let obj = match kind {
+            ExpressionKind::Const => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(Const))?.into_any()
+            }
+            ExpressionKind::Tmp => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(Tmp))?.into_any()
+            }
+            ExpressionKind::Register => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(Register))?.into_any()
+            }
+            ExpressionKind::ComboRegister => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(ComboRegister))?.into_any()
+            }
+            ExpressionKind::IRegister => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(IRegister))?.into_any()
+            }
+            ExpressionKind::Phi => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(Phi))?.into_any()
+            }
+            ExpressionKind::VirtualVariable => {
+                Bound::new(py, init.add_subclass(Atom).add_subclass(VirtualVariable))?.into_any()
+            }
+            ExpressionKind::UnaryOp => {
+                Bound::new(py, init.add_subclass(Op).add_subclass(UnaryOp))?.into_any()
+            }
+            ExpressionKind::BinaryOp => {
+                Bound::new(py, init.add_subclass(Op).add_subclass(BinaryOp))?.into_any()
+            }
+            ExpressionKind::Convert => {
+                Bound::new(py, init.add_subclass(Op).add_subclass(Convert))?.into_any()
+            }
+            ExpressionKind::Reinterpret => {
+                Bound::new(py, init.add_subclass(Op).add_subclass(Reinterpret))?.into_any()
+            }
+            ExpressionKind::Let => {
+                Bound::new(py, init.add_subclass(Op).add_subclass(Let))?.into_any()
+            }
+            ExpressionKind::Load => Bound::new(py, init.add_subclass(Load))?.into_any(),
+            ExpressionKind::ITE => Bound::new(py, init.add_subclass(ITE))?.into_any(),
+            ExpressionKind::Extract => Bound::new(py, init.add_subclass(Extract))?.into_any(),
+            ExpressionKind::Insert => Bound::new(py, init.add_subclass(Insert))?.into_any(),
+            ExpressionKind::StringLiteral => {
+                Bound::new(py, init.add_subclass(StringLiteral))?.into_any()
+            }
+            ExpressionKind::Symbol => Bound::new(py, init.add_subclass(Symbol))?.into_any(),
+            ExpressionKind::BasePointerOffset => {
+                Bound::new(py, init.add_subclass(BasePointerOffset))?.into_any()
+            }
+            ExpressionKind::StackBaseOffset => Bound::new(
+                py,
+                init.add_subclass(BasePointerOffset)
+                    .add_subclass(StackBaseOffset),
+            )?
+            .into_any(),
+            ExpressionKind::Call => Bound::new(py, init.add_subclass(Call))?.into_any(),
+            ExpressionKind::Macro => {
+                Bound::new(py, init.add_subclass(Call).add_subclass(Macro))?.into_any()
+            }
+            ExpressionKind::FunctionLikeMacro => Bound::new(
+                py,
+                init.add_subclass(Call)
+                    .add_subclass(Macro)
+                    .add_subclass(FunctionLikeMacro),
+            )?
+            .into_any(),
+            ExpressionKind::DirtyExpression => {
+                Bound::new(py, init.add_subclass(DirtyExpression))?.into_any()
+            }
+            ExpressionKind::VEXCCallExpression => {
+                Bound::new(py, init.add_subclass(VEXCCallExpression))?.into_any()
+            }
+            ExpressionKind::MultiStatementExpression => {
+                Bound::new(py, init.add_subclass(MultiStatementExpression))?.into_any()
+            }
+            ExpressionKind::Struct => Bound::new(py, init.add_subclass(Struct))?.into_any(),
+            ExpressionKind::RustEnum => Bound::new(py, init.add_subclass(RustEnum))?.into_any(),
+            ExpressionKind::Array => Bound::new(py, init.add_subclass(Array))?.into_any(),
+        };
+        // SAFETY: every arm makes an instance of a subclass of `Expression`.
+        Ok(unsafe { obj.cast_into_unchecked() })
     }
 }

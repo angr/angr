@@ -357,7 +357,7 @@ impl<'py> ArchCtx<'py> {
 // constructor calls; each statement is wrapped into a `Statement` pyclass
 // object exactly once, when the final `Block` is assembled.
 //
-// Field defaults (depth, bits, tags) mirror the `_new_*` factories in
+// Field defaults (depth, bits, tags) mirror the per-variant constructors in
 // `ail_expr.rs` / `ail_stmt.rs` exactly, and atom idx allocation follows the
 // deleted Python converter's left-to-right argument evaluation order, so the
 // output stays idx-identical to the factory-calling implementation.
@@ -2332,10 +2332,10 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
 }
 
 // ---------------------------------------------------------------------------
-// Native node constructors -- mirror the `_new_*` factory defaults exactly.
+// Native node constructors -- mirror the per-variant constructor defaults exactly.
 // ---------------------------------------------------------------------------
 
-/// `_new_binary_op`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
+/// `BinaryOp::new`: depth = max(lhs, rhs) + 1; bits defaults to lhs bits.
 /// The scalar AIL op name for a VEX scalar-in-vector ("F0x") generic name, if it is one we lower.
 fn scalar_in_vector_op_name(generic: Option<&str>) -> Option<AilBinaryOp> {
     match generic {
@@ -2380,7 +2380,7 @@ fn new_binop(
     )
 }
 
-/// `_new_convert`: depth = operand + 1; header bits = to_bits.
+/// `Convert::new`: depth = operand + 1; header bits = to_bits.
 #[expect(clippy::too_many_arguments)]
 fn new_convert(
     idx: i64,
@@ -2467,7 +2467,7 @@ fn cmpun_vector_shape(label: &str) -> Option<(i64, i64)> {
     Some((count.parse().ok()?, size.parse().ok()?))
 }
 
-/// `_new_dirty_expression` with no operands: depth is a constant 1.
+/// `DirtyExpression::new` with no operands: depth is a constant 1.
 fn new_dirty_expr(idx: i64, callee: String, bits: u32, tags: Tags) -> AilExpression {
     new_dirty_expr_with_operands(idx, callee, Vec::new(), bits, tags)
 }

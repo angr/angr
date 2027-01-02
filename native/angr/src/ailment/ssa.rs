@@ -1169,7 +1169,7 @@ impl<'a, 'py> Locs<'a, 'py> {
     fn entry(&mut self, site: &VVarSite) -> PyResult<Bound<'py, PyTuple>> {
         let loc = self.get(site.stmt_idx)?;
         let py = loc.py();
-        let vvar = Bound::new(py, Expression::wrap(site.expr.clone()))?;
+        let vvar = Expression::wrap(site.expr.clone()).into_pyobject(py)?;
         PyTuple::new(py, [vvar.into_any(), loc])
     }
 }
@@ -1471,7 +1471,7 @@ pub fn collect_uses_defs<'py>(
 pub(crate) fn tmp_use_set<'py>(py: Python<'py>, sites: &[TmpSite]) -> PyResult<Bound<'py, PySet>> {
     let s = PySet::empty(py)?;
     for site in sites {
-        let tmp = Bound::new(py, Expression::wrap(site.expr()))?;
+        let tmp = Expression::wrap(site.expr()).into_pyobject(py)?;
         s.add((tmp, site.stmt_idx))?;
     }
     Ok(s)
@@ -1539,7 +1539,7 @@ impl UsesDefs {
             &du.vvar_uses[at.1 as usize]
         };
         let loc = self.loc(py, at.0, site.stmt_idx)?;
-        let vvar = Bound::new(py, Expression::wrap(site.expr.clone()))?;
+        let vvar = Expression::wrap(site.expr.clone()).into_pyobject(py)?;
         PyTuple::new(py, [vvar.into_any(), loc])
     }
 
@@ -2028,7 +2028,9 @@ impl UsesDefs {
             return Ok(None);
         };
         let site = &self.blocks[at.0 as usize].vvar_defs[at.1 as usize];
-        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+        Expression::wrap(site.expr.clone())
+            .into_pyobject(py)
+            .map(Some)
     }
 
     /// ``VirtualVariable`` at the first use of one vvar. None if no block uses it.
@@ -2041,7 +2043,9 @@ impl UsesDefs {
             return Ok(None);
         };
         let site = &self.blocks[at.0 as usize].vvar_uses[at.1 as usize];
-        Bound::new(py, Expression::wrap(site.expr.clone())).map(Some)
+        Expression::wrap(site.expr.clone())
+            .into_pyobject(py)
+            .map(Some)
     }
 
     /// ``(VirtualVariable, AILCodeLocation)`` of the definition of one vvar. None if no block defines it.

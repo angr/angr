@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import angr
 from angr.ailment.block import Block
-from angr.ailment.expression import BinaryOp, Phi, UnaryOp, VirtualVariable
+from angr.ailment.expression import Phi, VirtualVariable
 from angr.ailment.statement import Assignment
 from angr.analyses.analysis import register_analysis
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
@@ -67,16 +67,9 @@ class SeqNodeRewriter(SequenceWalker):
         kb: KnowledgeBase | None = None,
         variable_map: VariableMap | None = None,
     ):
-        super().__init__(
-            handlers={
-                Block: self._handle_Block,
-                # statement handlers
-                Assignment: self._handle_Assignment,
-                # expression handlers
-                BinaryOp: self._handle_BinaryOp,
-                UnaryOp: self._handle_UnaryOp,
-            }
-        )
+        # Only blocks are rewritten. Statements and expressions that structured nodes hold directly (a loop's
+        # initializer, iterator and condition, ...) are left as they are.
+        super().__init__(handlers={Block: self._handle_Block})
 
         self.vvar_to_vvar = vvar_to_vvar
         self.variable_map = variable_map
@@ -88,15 +81,6 @@ class SeqNodeRewriter(SequenceWalker):
         if self.output is None:
             # nothing is changed during rewriting
             self.output = seq_node
-
-    def _handle_Assignment(self, stmt: Assignment, **kwargs) -> Assignment:  # pylint:disable=unused-argument
-        return self.engine._handle_stmt_Assignment(stmt)
-
-    def _handle_BinaryOp(self, expr, **kwargs):  # pylint:disable=unused-argument
-        return self.engine._handle_expr_BinaryOp(expr)
-
-    def _handle_UnaryOp(self, expr, **kwargs):  # pylint:disable=unused-argument
-        return self.engine._handle_expr_UnaryOp(expr)
 
     def _handle_Block(self, block: Block, **kwargs) -> Block | None:  # pylint:disable=unused-argument
         self.engine.out_block = None
