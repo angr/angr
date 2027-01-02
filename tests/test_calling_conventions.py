@@ -27,6 +27,7 @@ from angr.calling_conventions import (
     SimCCN32LinuxSyscall,
     SimCCN64,
     SimCCN64LinuxSyscall,
+    SimCCO32,
     SimCCRISCV64,
     SimCCS390X,
     SimCCStdcall,
@@ -175,6 +176,24 @@ class TestCallingConvention(TestCase):
         assert isinstance(proto, SimTypeFunction)
         assert isinstance(proto.args[2], SimCppClass)
         assert cc.arg_locs(proto) == [SimRegArg("x0", 8), SimRegArg("x1", 8), SimRegArg("x2", 4)]
+
+    def test_o32_opaque_cpp_class_arguments(self):
+        for arch in (archinfo.ArchMIPS32(archinfo.Endness.BE), archinfo.ArchMIPS32(archinfo.Endness.LE)):
+            cc = SimCCO32(arch)
+            opaque = SimCppClass(unique_name="Opaque", name="Opaque", members={}, size=32)
+            proto = SimTypeFunction([SimTypeInt(), opaque, TypeRef("Opaque", opaque)], SimTypeInt()).with_arch(arch)
+            assert cc.arg_locs(proto) == [SimRegArg("a0", 4), SimRegArg("a1", 4), SimRegArg("a2", 4)]
+
+            # past the four argument registers it takes a stack slot, like an int
+            proto = SimTypeFunction([SimTypeInt()] * 4 + [opaque], SimTypeInt()).with_arch(arch)
+            ints = SimTypeFunction([SimTypeInt()] * 4 + [SimTypeNum(32, signed=False)], SimTypeInt()).with_arch(arch)
+            assert cc.arg_locs(proto) == cc.arg_locs(ints)
+
+            # operator new(unsigned int, std::align_val_t)
+            proto = SIM_LIBRARIES["libstdc++.so"][0].get_stub("_ZnwjSt11align_val_t", arch).prototype
+            assert isinstance(proto, SimTypeFunction)
+            assert isinstance(proto.args[1], SimCppClass)
+            assert cc.arg_locs(proto) == [SimRegArg("a0", 4), SimRegArg("a1", 4)]
 
     def test_aarch64_composite_returns(self):
         arch = archinfo.ArchAArch64()
