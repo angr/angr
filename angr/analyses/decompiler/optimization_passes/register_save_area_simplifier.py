@@ -12,6 +12,7 @@ from angr import ailment
 from angr.analyses.decompiler.stack_item import StackItem, StackItemType
 from angr.calling_conventions import SimRegArg
 from angr.code_location import CodeLocation
+from angr.utils.ssa import get_vvar_uselocs, is_stack_slot_loaded
 
 from .optimization_pass import OptimizationPass, OptimizationPassStage
 
@@ -144,6 +145,11 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
 
     def _find_registers_restored_from_stack(self) -> list[list[tuple[int, int, CodeLocation]]]:
         all_results = []
+        # A restore puts back the value the caller had, so nothing in the function reads it. A stack load whose value
+        # the function goes on to use is not a restore: MSVC makes room for a small frame with `push ecx`, stores the
+        # stack cookie into the pushed slot, and loads ecx back from that slot to check the cookie. Taking that load for
+        # a restore of ecx deletes it, and WinStackCanarySimplifier no longer finds the check.
+        vvar_uses = get_vvar_uselocs(list(self._graph.nodes()))
         for ret_site in self._func.ret_sites + self._func.jumpout_sites:
             ret_blocks = list(self._get_blocks(ret_site.addr))
             if len(ret_blocks) == 1 and self.project.simos is not None and self.project.simos.name == "Win32":
@@ -185,7 +191,7 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
                             stack_offset = stmt.src.value.addr.offset
                             reg_offset += stmt.src.offset.value
 
-                        if stack_offset is not None:
+                        if stack_offset is not None and stmt.dst.varid not in vvar_uses:
                             codeloc = CodeLocation(
                                 block.addr, idx, block_idx=block.idx, ins_addr=stmt.tags.get("ins_addr", None)
                             )
@@ -217,8 +223,9 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
         # remove registers that are
         # (a) stored but not restored
         # (b) restored but not stored
-        # (c) from different offsets
+        # (c) never restored from a stack offset they were stored at
         # (d) the same as the return value register
+        # (e) stored or restored at more than one offset, and saved in a slot the function also reads
 
         cc = self._func.calling_convention
         if cc is not None and isinstance(cc.RETURN_VAL, SimRegArg):
@@ -257,13 +264,41 @@ class RegisterSaveAreaSimplifier(OptimizationPass):
                 del result[reg]
                 continue
 
-            stack_offsets = {stack_offset for stack_offset, _ in info["stored"]} | {
-                stack_offset for stack_offset, _ in info["restored"]
-            }
+            # (c) A register can be stored at more than one offset: a syscall wrapper that pushes a register again
+            # around the trap stores it twice, and only the prologue save is restored at a return site. And a stack load
+            # in a block that returns or jumps out is not always a restore; an argument load can look like one. So match
+            # stores to restores by offset, and ignore any offset that appears on only one side.
+            stored_offsets = {stack_offset for stack_offset, _ in info["stored"]}
+            restored_offsets = {stack_offset for stack_offset, _ in info["restored"]}
+            matched = stored_offsets & restored_offsets
 
-            if len(stack_offsets) != 1:
+            if not matched:
                 # (c)
                 del result[reg]
                 continue
 
+            if len(stored_offsets | restored_offsets) > 1:
+                # (e) With more than one offset, this is not the plain save area the pass expects, so remove a paired
+                # save only if nothing else reads its slot. angr sometimes gives a callee a stack argument where a
+                # register is saved; on the machine that argument reads the saved value, and removing the save would
+                # leave it reading a slot nothing writes. The restores do not count, since nothing uses what they load.
+                matched = {offset for offset in matched if not self._is_save_slot_loaded(offset, info["stored"])}
+                if not matched:
+                    del result[reg]
+                    continue
+
+            info["stored"] = [item for item in info["stored"] if item[0] in matched]
+            info["restored"] = [item for item in info["restored"] if item[0] in matched]
+
         return result
+
+    def _is_save_slot_loaded(self, stack_offset: int, stored: list[tuple[int, CodeLocation]]) -> bool:
+        for offset, codeloc in stored:
+            if offset != stack_offset:
+                continue
+            block = self._get_block(codeloc.block_addr, idx=codeloc.block_idx)
+            assert block is not None and codeloc.stmt_idx is not None
+            size = block.statements[codeloc.stmt_idx].size
+            if is_stack_slot_loaded(self._graph, block, codeloc.stmt_idx, stack_offset, size):
+                return True
+        return False
