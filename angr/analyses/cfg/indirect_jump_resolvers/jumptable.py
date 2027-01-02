@@ -1147,7 +1147,14 @@ class JumpTableResolver(IndirectJumpResolver):
         # blocks lifted for one slice are reused by the deeper slices and by the precheck
         block_cache: dict[int, Block] = {}
 
-        for slice_steps in range(1, 5):
+        # A bit mask in the block of the indirect jump also bounds the index, but the only predecessor may check the
+        # index against a smaller bound. In this case, we include the predecessor first.
+        # We do not do so on ARM, where the block of the indirect jump can check the index itself, e.g.,
+        # `cmp r3, #5; addls pc, pc, r3, lsl #2`.
+        check_pred_first = (
+            func_graph_complete and not is_arm_arch(self.project.arch) and self._predecessor_may_check_index(func, addr)
+        )
+        for slice_steps in (2, 1, 3, 4) if check_pred_first else (1, 2, 3, 4):
             # Perform a backward slicing from the jump target
             # Important: Do not go across function call boundaries
             b = Blade(
@@ -1202,6 +1209,21 @@ class JumpTableResolver(IndirectJumpResolver):
     #
     # Private methods
     #
+
+    @staticmethod
+    def _predecessor_may_check_index(func: Function, addr: int) -> bool:
+        """
+        Test if the block of an indirect jump has only one predecessor, and the predecessor also goes to another block.
+
+        :param func:    The function that has the indirect jump.
+        :param addr:    Address of the block where the indirect jump is.
+        :return:        True if the predecessor may check the index of a jump table. False otherwise.
+        """
+        node = func.get_node(addr)
+        if node is None or not func.has_node(node):
+            return False
+        preds = node.predecessors()
+        return len(preds) == 1 and preds[0].addr != addr and len(preds[0].successors()) == 2
 
     def _resolve(
         self,
@@ -1338,6 +1360,9 @@ class JumpTableResolver(IndirectJumpResolver):
 
         # Well, we have a real jump table to resolve!
 
+        # We get the sources first because a statement that only follows a removed statement is not a source
+        sources = [n_ for n_ in b.slice.nodes() if b.slice.in_degree(n_) == 0]
+
         # skip all statements after the load statement
         # We want to leave the final loaded value as symbolic, so we can
         # get the full range of possibilities
@@ -1382,8 +1407,7 @@ class JumpTableResolver(IndirectJumpResolver):
         if l.level == logging.DEBUG:
             self._dbg_repr_slice(b)
 
-        # Get all sources
-        sources = [n_ for n_ in b.slice.nodes() if b.slice.in_degree(n_) == 0]
+        sources = [n_ for n_ in sources if n_ in b.slice]
         bit_counts = BitCountHook(b)
 
         # pylint: disable=too-many-nested-blocks

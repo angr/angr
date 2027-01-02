@@ -3598,6 +3598,24 @@ class TestJumpTableResolverTruncatedBounds(unittest.TestCase):
         assert len(ij.resolved_targets) == 276
 
 
+class TestJumpTableResolverMaskedIndexes(unittest.TestCase):
+    def test_masked_index_that_is_computed_again_after_the_bounds_check(self):
+        # `mov eax, r14d; and al, 0xf; cmp al, 0xc; ja default; mov eax, r14d; and eax, 0xf` goes before the table load.
+        # The three entries after the table belong to the next table.
+        # test_ijr.py has the test for the Rust resolver
+        proj = angr.Project(os.path.join(test_location, "x86_64", "langdetect_rust"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(
+            normalize=True,
+            regions=[(0x432550, 0x433200)],
+            function_starts=[0x432550],
+            start_at_entry=False,
+            indirect_jump_resolvers=python_indirect_jump_resolvers(proj, JumpTableResolver),
+        )
+        jump = cfg.indirect_jumps[0x43264B]
+        assert jump.jumptable_addr == 0x4EBEA8
+        assert len(jump.jumptable_entries) == 13
+
+
 class TestJumpTableResolverMovedBounds(unittest.TestCase):
     def test_index_that_is_one_less_than_the_checked_value(self):
         # The code is `addiu v1, v0, -1; sltiu v0, v1, 0x28; beqz v0, default`, and v1 indexes a table of 40 entries

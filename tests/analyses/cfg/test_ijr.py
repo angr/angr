@@ -64,6 +64,19 @@ class TestResolverChain(unittest.TestCase):
         # inc esi; xor eax, eax; cmp esi, [esp+0xc]; setb al; jmp [eax*4+0x441a70]
         assert set(cfg.indirect_jumps[0x4144B0].resolved_targets) == {0x414265, 0x4144C1}
 
+    def test_jumptable_masked_index_with_a_check_in_the_predecessor(self):
+        # `mov eax, r14d; and al, 0xf; cmp al, 0xc; ja default; mov eax, r14d; and eax, 0xf` goes before the table load
+        proj = angr.Project(os.path.join(test_location, "x86_64", "langdetect_rust"), auto_load_libs=False)
+        ijr.jt_trace_addr(0x43264B)
+        try:
+            cfg = _cfg(proj, function_starts=[0x432550], regions=[(0x432550, 0x433200)], start_at_entry=False)
+        finally:
+            lines = ijr.jt_trace_take()
+            ijr.jt_trace_addr()
+        verdicts = [json.loads(line.removeprefix("verdict ")) for line in lines if line.startswith("verdict ")]
+        assert [(v["cls"], v.get("n")) for v in verdicts] == [("resolved", 13)]
+        assert len(cfg.indirect_jumps[0x43264B].jumptable_entries) == 13
+
     def test_python_resolvers_keep_working(self):
         """
         Subclasses, opted-out instances and user resolvers run in Python, in their list positions.
