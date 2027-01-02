@@ -34,11 +34,14 @@ class gets(angr.SimProcedure):
             while count < max_size - 1:
                 data, real_size = simfd.read_data(1)
                 if self.state.solver.is_true(real_size == 0):
+                    if count == 0:
+                        return 0
+                    break
+                # unlike fgets, the newline is not stored
+                if self.state.solver.is_true(data == b"\n"):
                     break
                 self.state.memory.store(dst + count, data)
                 count += 1
-                if self.state.solver.is_true(data == b"\n"):
-                    break
             self.state.memory.store(dst + count, b"\0")
             return dst
 
@@ -48,7 +51,8 @@ class gets(angr.SimProcedure):
         # caveat: there could also be no newline and the file could EOF.
         data, real_size = simfd.read_data(max_size - 1)
 
-        for i, byte in enumerate(data.chop(8)):
+        chars = data.chop(8)
+        for i, byte in enumerate(chars):
             self.state.add_constraints(
                 claripy.If(
                     i + 1 != real_size,
@@ -60,9 +64,15 @@ class gets(angr.SimProcedure):
                     ),
                 )
             )
+        # the newline is not stored, the NUL takes its place
+        if chars:
+            data = claripy.Concat(*(claripy.If(byte == b"\n", claripy.BVV(0, 8), byte) for byte in chars))
         self.state.memory.store(dst, data, size=real_size)
+        no_newline = claripy.And(
+            real_size != 0, *(claripy.Or(i >= real_size, byte != b"\n") for i, byte in enumerate(chars))
+        )
         end_address = dst + real_size
         end_address = end_address.annotate(MultiwriteAnnotation())
-        self.state.memory.store(end_address, b"\0")
+        self.state.memory.store(end_address, b"\0", condition=no_newline)
 
-        return dst
+        return claripy.If(real_size != 0, dst, 0)
