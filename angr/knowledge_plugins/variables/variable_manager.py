@@ -8,7 +8,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterator
 from itertools import chain, count
-from typing import TYPE_CHECKING, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import cle
 import networkx
@@ -146,6 +146,11 @@ class VariableManagerInternal(Serializable):
         self.types = TypesStore(self.manager.kb)
         self.variable_to_types: dict[SimVariable, SimType] = {}
         self.variables_with_manual_types = set()
+        # The names and manual types the decompiler's own stages gave variables in its last variable recovery (e.g., the
+        # Go closure context and g register names, the Go parameter types and typed stack regions), by variable ident. A
+        # name or manual type that still equals one of these is not a user edit.
+        self.analysis_names: dict[str, str] = {}
+        self.analysis_manual_types: dict[str, SimType] = {}
 
         # dimension expressions for variable-length arrays (VLAs). Maps a (unified) variable typed as a
         # length-less SimTypeArray to the ailment expression giving its runtime length, e.g. ``e->bs``.
@@ -171,6 +176,8 @@ class VariableManagerInternal(Serializable):
         self.flavor = None
         self._data_symbol_tables = {}
         self._stored_struct_layouts = {}
+        self.analysis_names = {}
+        self.analysis_manual_types = {}
         self.__dict__.update(state)
 
     def __getstate__(self):
@@ -199,6 +206,8 @@ class VariableManagerInternal(Serializable):
             "types",
             "variable_to_types",
             "variables_with_manual_types",
+            "analysis_names",
+            "analysis_manual_types",
             "_variables_without_writes",
             "ret_val_size",
         ]
@@ -268,10 +277,53 @@ class VariableManagerInternal(Serializable):
         new._stored_struct_layouts = dict(self._stored_struct_layouts)
         new.variable_to_types = {var(v): t for v, t in self.variable_to_types.items()}
         new.variables_with_manual_types = {var(v) for v in self.variables_with_manual_types}
+        new.analysis_names = dict(self.analysis_names)
+        new.analysis_manual_types = dict(self.analysis_manual_types)
         new.array_length_exprs = {var(v): e for v, e in self.array_length_exprs.items()}
         new._variables_without_writes = {var(v) for v in self._variables_without_writes}
         new.ret_val_size = self.ret_val_size
         return new
+
+    @property
+    def has_recovered_variables(self) -> bool:
+        """
+        Whether a variable recovery recorded variables, accesses or unified variables in this manager.
+        """
+        return bool(
+            self._variable_accesses
+            or self._stmt_to_variable
+            or self._atom_to_variable
+            or self._insn_to_variable
+            or self._unified_variables
+        )
+
+    def clear_recovered_variables(self) -> dict[str, Any]:
+        """
+        Forget every variable, record and variable type, so that the next variable recovery starts from nothing.
+        Records are keyed by the statements and atoms of the graph they were recovered on, and that recovery would take
+        them for its own graph's. The flavor, the types store and the stored struct layouts, which tell user-edited
+        structs apart, are kept, and so is this object, which callers may hold.
+
+        :return:    What was cleared, for :meth:`restore_recovered_variables`.
+        """
+        cleared = dict(self.__dict__)
+        kept = {
+            "flavor": self.flavor,
+            "types": self.types,
+            "_stored_struct_layouts": self._stored_struct_layouts,
+        }
+        self.__dict__.update(VariableManagerInternal(self.manager, func_addr=self.func_addr).__dict__)
+        self.__dict__.update(kept)
+        return cleared
+
+    def restore_recovered_variables(self, cleared: dict[str, Any]) -> None:
+        """
+        Undo :meth:`clear_recovered_variables`, dropping whatever was recorded since.
+
+        :param cleared: What :meth:`clear_recovered_variables` returned.
+        """
+        self.__dict__.clear()
+        self.__dict__.update(cleared)
 
     def set_manager(self, manager: VariableManager):
         self.manager = manager
@@ -425,6 +477,29 @@ class VariableManagerInternal(Serializable):
             entry.type_ref = ref
             local_type_entries.append(entry)
         cmsg.local_types.extend(local_type_entries)
+
+        # What the decompiler's own stages named and typed, so that a loaded manager still tells them from user edits
+        name_entries = []
+        for ident, name in self.analysis_names.items():
+            entry = variables_pb2.AnalysisName()  # type: ignore[reportAttributeAccessIssue]
+            entry.ident = ident
+            entry.name = name
+            name_entries.append(entry)
+        cmsg.analysis_names.extend(name_entries)
+        analysis_type_entries = []
+        for ident, var_type in self.analysis_manual_types.items():
+            type_json = json.dumps(var_type.to_json())
+            ref = type_ref_by_json.get(type_json)
+            if ref is None:
+                type_pool.append(type_json)
+                ref = len(type_pool)
+                type_ref_by_json[type_json] = ref
+            entry = variables_pb2.AnalysisType()  # type: ignore[reportAttributeAccessIssue]
+            entry.ident = ident
+            entry.type_ref = ref
+            analysis_type_entries.append(entry)
+        cmsg.analysis_manual_types.extend(analysis_type_entries)
+
         cmsg.type_pool.extend(type_pool)
         if self.flavor is not None:
             cmsg.flavor = self.flavor
@@ -594,6 +669,12 @@ class VariableManagerInternal(Serializable):
             model.variable_to_types[var] = var_type
             if type_pb2.manual:
                 model.variables_with_manual_types.add(var)
+
+        model.analysis_names = {entry.ident: entry.name for entry in cmsg.analysis_names}
+        for entry in cmsg.analysis_manual_types:
+            var_type = type_by_ref.get(entry.type_ref)
+            if var_type is not None:
+                model.analysis_manual_types[entry.ident] = var_type
 
         for var in model._variables:
             if isinstance(var, SimStackVariable):
