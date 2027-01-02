@@ -2,7 +2,7 @@
 //!
 //! Every concrete Expression variant lives behind a single
 //! ``Expression`` pyclass with an inline ``ExprInner`` enum. The
-//! ``ConstValue`` data type captures the int/float/big-int
+//! ``ConstValue`` data type captures the int/float
 //! distinction in a serde-friendly shape that the in-memory
 //! ``ExprInner::Const`` arm stores and serializes directly.
 
@@ -13,48 +13,33 @@ use pyo3::Borrowed;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyFloat, PyInt};
+use pyo3::types::PyFloat;
 use serde::{Deserialize, Serialize};
 
-/// Value of a `Const`. Python's `int` is unbounded: values that fit in
-/// `i128` are stored inline; anything larger is kept as an arbitrary-
-/// precision [`num_bigint::BigInt`].
+/// Value of a `Const`. Python's `int` is unbounded, so integers are always
+/// kept as an arbitrary-precision [`num_bigint::BigInt`].
 ///
 /// Serde representation: default external tagging. ``postcard`` is not
 /// self-describing, so adjacently-tagged variants (``#[serde(tag, content)]``)
-/// can't round-trip through it. ``i128`` and ``num_bigint::BigInt``
-/// (sign + ``u32`` digit sequence) both serialize natively.
+/// can't round-trip through it. ``num_bigint::BigInt`` (sign + ``u32`` digit
+/// sequence) serializes natively.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum ConstValue {
-    Int(i128),
+    Int(BigInt),
     Float(f64),
-    /// Arbitrary-precision integer for values outside the `i128` range.
-    BigInt(BigInt),
 }
 
 impl<'py> FromPyObject<'_, 'py> for ConstValue {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        // Accept Python booleans as int 0/1 -- callers (e.g.
-        // ``condition_processor`` building ``Const(idx, True, 1)``) rely
-        // on the implicit ``bool -> int`` coercion that Python itself
-        // performs at the Python layer.
-        if obj.is_instance_of::<pyo3::types::PyBool>() {
-            let b: bool = obj.extract::<bool>()?;
-            return Ok(Self::Int(if b { 1 } else { 0 }));
-        }
         if let Ok(f) = obj.cast::<PyFloat>() {
             return Ok(Self::Float(f.value()));
         }
-        if let Ok(_i) = obj.cast::<PyInt>() {
-            if let Ok(v) = obj.extract::<i128>() {
-                return Ok(Self::Int(v));
-            }
-            // Outside i128 range: pyo3's ``num-bigint`` feature converts
-            // the unbounded Python ``int`` directly, no hex-string dance.
-            let big: BigInt = obj.extract()?;
-            return Ok(Self::BigInt(big));
+        // Python booleans are ints and come out as 0/1 -- callers (e.g.
+        // ``condition_processor`` building ``Const(idx, True, 1)``) rely on it.
+        if let Ok(v) = obj.extract::<BigInt>() {
+            return Ok(Self::Int(v));
         }
         Err(PyTypeError::new_err(format!(
             "Const value must be int or float, got {}",
@@ -72,7 +57,6 @@ impl<'py> IntoPyObject<'py> for &ConstValue {
         match self {
             ConstValue::Int(v) => v.into_bound_py_any(py),
             ConstValue::Float(f) => f.into_bound_py_any(py),
-            ConstValue::BigInt(b) => b.into_bound_py_any(py),
         }
     }
 }
@@ -87,13 +71,9 @@ impl<'py> IntoPyObject<'py> for ConstValue {
     }
 }
 
-/// An integer value, stored inline when it fits in `i128`.
 impl From<BigInt> for ConstValue {
     fn from(big: BigInt) -> Self {
-        match i128::try_from(&big) {
-            Ok(v) => Self::Int(v),
-            Err(_) => Self::BigInt(big),
-        }
+        Self::Int(big)
     }
 }
 
@@ -122,9 +102,7 @@ impl ConstValue {
         }
         let top = (bits - 1) as u64;
         match self {
-            Self::Int(v) if bits <= 128 => (*v >> top) & 1 != 0,
-            Self::Int(v) => BigInt::from(*v).bit(top),
-            Self::BigInt(b) => b.bit(top),
+            Self::Int(v) => v.bit(top),
             Self::Float(_) => false,
         }
     }
@@ -135,19 +113,20 @@ impl ConstValue {
     /// On a float value.
     pub fn negated(&self, bits: u32) -> Self {
         match self {
-            Self::Int(v) if bits < 127 => Self::Int((1i128 << bits) - v),
-            Self::Int(v) => ((BigInt::from(1) << bits) - BigInt::from(*v)).into(),
-            Self::BigInt(b) => ((BigInt::from(1) << bits) - b).into(),
+            Self::Int(v) => Self::Int((BigInt::from(1) << bits) - v),
             Self::Float(_) => unreachable!("negating a float const"),
         }
     }
 
     pub fn fmt_value(&self) -> String {
         match self {
-            Self::Int(v) => format!("{v:#x}"),
-            // ``{:#x}`` on a BigInt is sign-magnitude (``-0x..`` / ``0x..``),
-            // matching the legacy hex-string rendering.
-            Self::BigInt(b) => format!("{b:#x}"),
+            // Values in the `i128` range render as their 128-bit two's-complement
+            // pattern; ``{:#x}`` on a wider BigInt is sign-magnitude
+            // (``-0x..`` / ``0x..``).
+            Self::Int(v) => match i128::try_from(v) {
+                Ok(v) => format!("{v:#x}"),
+                Err(_) => format!("{v:#x}"),
+            },
             Self::Float(v) => format!("{}", v),
         }
     }
@@ -186,10 +165,6 @@ impl Hash for ConstValue {
                     v.to_bits()
                 };
                 bits.hash(h);
-            }
-            Self::BigInt(b) => {
-                2u8.hash(h);
-                b.hash(h);
             }
         }
     }
