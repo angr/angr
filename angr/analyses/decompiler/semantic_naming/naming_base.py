@@ -10,6 +10,7 @@ This module provides two base classes for semantic naming:
 from __future__ import annotations
 
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
@@ -26,6 +27,25 @@ if TYPE_CHECKING:
     from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal
 
 l = logging.getLogger(name=__name__)
+
+# The positional names angr gives an argument it has no name for: ``a<i>`` (Function.set_prototype, Clinic), ``arg_<i>``
+# (the C++ declaration parser) and ``p<i>`` (Go DWARF signatures). They carry no information, so semantic naming may
+# replace them. A Go receiver known only from its type's method table is named ``recv``, which says what the argument
+# is, so it is kept.
+_PLACEHOLDER_ARG_NAME = re.compile(r"(?:a|arg_|p)\d+")
+
+
+def get_prototype_arg_names(variable_manager: VariableManagerInternal, functions: FunctionManager) -> dict[str, str]:
+    """Map Clinic argument identifiers to non-placeholder names in this flavor's prototype."""
+    func = functions.function(addr=variable_manager.func_addr)
+    proto = func.get_prototype(variable_manager.flavor) if func is not None else None
+    if proto is None or not proto.arg_names:
+        return {}
+    return {
+        f"arg_{idx}": name
+        for idx, name in enumerate(proto.arg_names)
+        if name and not _PLACEHOLDER_ARG_NAME.fullmatch(name)
+    }
 
 
 class SemanticNamingBase(ABC):
@@ -63,23 +83,28 @@ class SemanticNamingBase(ABC):
         """
         raise NotImplementedError
 
-    def apply_names(self, exclude_vars: set[SimVariable] | None = None) -> set[SimVariable]:
+    def apply_names(
+        self, exclude_vars: set[SimVariable] | None = None, prototype_arg_names: dict[str, str] | None = None
+    ) -> set[SimVariable]:
         """
         Apply the computed names to the variables.
 
         :param exclude_vars: Variables to skip (already named by higher priority patterns)
+        :param prototype_arg_names: Argument names reserved across patterns, keyed by Clinic identifier.
         :return: Set of variables that were renamed
         """
         exclude_vars = exclude_vars or set()
         renamed_vars: set[SimVariable] = set()
+        if prototype_arg_names is None:
+            prototype_arg_names = get_prototype_arg_names(self._variable_manager, self._functions)
+        argument_names = set(prototype_arg_names.values())
 
         for var, new_name in self._var_to_new_name.items():
             # Skip if already named by another pattern
             if var in exclude_vars:
                 continue
 
-            # Check if variable already has a meaningful name (user-given, or from an earlier pattern)
-            if var.renamed or var.auto_renamed:
+            if new_name in argument_names or self._has_meaningful_name(var, prototype_arg_names):
                 continue
 
             # Find the unified variable and rename it
@@ -93,7 +118,7 @@ class SemanticNamingBase(ABC):
             if unified_var in renamed_vars:
                 continue
 
-            if target_var.renamed or target_var.auto_renamed:
+            if self._has_meaningful_name(target_var, prototype_arg_names):
                 continue
 
             l.debug("Renaming %s -> %s (pattern: %s)", target_var.name, new_name, self.__class__.__name__)
@@ -106,6 +131,16 @@ class SemanticNamingBase(ABC):
                 renamed_vars.add(unified_var)
 
         return renamed_vars
+
+    @staticmethod
+    def _has_meaningful_name(var: SimVariable, prototype_arg_names: dict[str, str]) -> bool:
+        """
+        Whether ``var`` already has a name that a pattern must not replace: one the user gave, one an earlier pattern
+        gave, or, for a function argument, the name its prototype gives it unless that name is a placeholder.
+        """
+        if var.renamed or var.auto_renamed:
+            return True
+        return var.ident is not None and var.name is not None and prototype_arg_names.get(var.ident) == var.name
 
     # --- Helper methods for subclasses ---
 
