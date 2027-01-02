@@ -931,9 +931,11 @@ class SimpleSolver:
         stackvar_max_sizes: dict[TypeVariable, int] | None = None,
         tv_manager: TypeVariableManager | None = None,
         global_object_sizes: dict[TypeVariable, int] | None = None,
+        variable_sizes: dict[TypeVariable, set[int]] | None = None,
     ):
         """
         :param global_object_sizes: Bytes of the global objects to which the type variables are related.
+        :param variable_sizes:      Bytes of the variables each type variable stands for.
         """
         if bits not in (32, 64):
             raise ValueError(f"Pointer size {bits} is not supported. Expect 32 or 64.")
@@ -944,6 +946,7 @@ class SimpleSolver:
         self.tv_manager = tv_manager if tv_manager is not None else TypeVariableManager(0x1337)
         self.stackvar_max_sizes = stackvar_max_sizes if stackvar_max_sizes is not None else {}
         self.global_object_sizes = global_object_sizes if global_object_sizes is not None else {}
+        self.variable_sizes = variable_sizes if variable_sizes is not None else {}
         self._constraint_set_degradation_threshold = constraint_set_degradation_threshold
         self._base_lattice = BASE_LATTICES[bits]
         self._base_lattice_inverted = BASE_LATTICES_INVERTED[bits]
@@ -984,6 +987,36 @@ class SimpleSolver:
                 self.solution[tv] = self.solution[tv_eq]
         # The sketches refer to this solver.
         self._mirrored_node_groups_cache.clear()
+
+    def _member_solution(self, reptv: TypeVariable, solution: TypeConstant, tv) -> TypeConstant | None:
+        """
+        The solution of `tv`, a member of the shape class whose representative `reptv` was solved to `solution`, or
+        None for no solution. A stack object can be typed as an array that fills its stack slot. A member that has no
+        stack slot size of its own holds one value of the object, so it takes the element when the element is as wide
+        as that value. A member that is a variable of another width (a register or a parameter) keeps the class
+        solution, because the element does not describe it either. A member with no variable of its own (the return
+        value) is as wide as the object; when the element is not, it gets no solution rather than an array. An element
+        with no width of its own (the join of element types of different widths) counts as another width.
+        """
+        if (
+            isinstance(solution, Array)
+            and (elem := solution.element) is not None
+            and type(tv) is TypeVariable
+            and self.get_tv_max_stack_size(reptv) is not None
+            and self.get_tv_max_stack_size(tv) is None
+        ):
+            own = self.variable_sizes.get(tv)
+            widths = own or self.variable_sizes.get(reptv)
+            if not widths:
+                return elem
+            try:
+                elem_size = elem.size
+            except NotImplementedError:
+                elem_size = None
+            if elem_size in widths:
+                return elem
+            return solution if own else None
+        return solution
 
     def get_tv_max_stack_size(self, tv: TypeVariable) -> int | None:
         """
@@ -1261,7 +1294,9 @@ class SimpleSolver:
         # set solutions for non-representative type variables
         for tv, reptv in equiv_classes.items():
             if reptv in self.solution and tv not in self.solution:
-                self.solution[tv] = self.solution[reptv]
+                sol = self._member_solution(reptv, self.solution[reptv], tv)
+                if sol is not None:
+                    self.solution[tv] = sol
         for tv, rebuilt in rebased.items():
             if rebuilt in self.solution:
                 self.solution[tv] = self.solution[rebuilt]

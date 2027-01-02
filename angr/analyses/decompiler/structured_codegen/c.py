@@ -6492,6 +6492,22 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         d = int_width_and_signedness(operand.dst_type)
         return d is not None and d[1] == obj.signed
 
+    @staticmethod
+    def _widens_unsigned_product(operand: CExpression, factor: CExpression) -> bool:
+        # A small unsuffixed literal has type int in C even when it came from a 64-bit AIL constant.
+        if not isinstance(operand, CTypeCast) or not isinstance(factor, CConstant) or not isinstance(factor.value, int):
+            return False
+        src = int_width_and_signedness(operand.src_type)
+        dst = int_width_and_signedness(operand.dst_type)
+        int_bits = operand.codegen.project.arch.sizeof["int"]
+        return (
+            src is not None
+            and not src[1]
+            and dst is not None
+            and dst[0] > max(int_bits, src[0])
+            and 0 <= factor.value < 1 << (int_bits - 1)
+        )
+
     def _handle_signed_operand(self, obj: CBinaryOp, operand: CExpression) -> CExpression:
         if self._is_operand_sign_cast(obj, operand):
             assert isinstance(operand, CTypeCast)
@@ -6507,6 +6523,13 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if obj.signed is not None:
             obj.lhs = self._handle_signed_operand(obj, obj.lhs)
             obj.rhs = self._handle_signed_operand(obj, obj.rhs)
+        elif obj.op == "Mul" and self._widens_unsigned_product(obj.lhs, obj.rhs):
+            # Widening the result would be too late. Visit the operand inside the cast but keep the cast itself.
+            obj.lhs = super().handle_CTypeCast(obj.lhs)
+            return obj
+        elif obj.op == "Mul" and self._widens_unsigned_product(obj.rhs, obj.lhs):
+            obj.rhs = super().handle_CTypeCast(obj.rhs)
+            return obj
         else:
             obj = super().handle_CBinaryOp(obj)
         while True:
