@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use num_bigint::BigUint;
+use num_bigint::{BigInt, BigUint};
 use num_traits::ToPrimitive;
 use pyo3::exceptions::PyKeyError;
 use pyo3::intern;
@@ -113,18 +113,12 @@ fn is_fp_data_type(tags: &Tags) -> bool {
     )
 }
 
-fn const_int(e: &AilExpression) -> Option<&ConstValue> {
-    match &e.inner {
-        ExprInner::Const { value } if !matches!(value, ConstValue::Float(_)) => Some(value),
-        _ => None,
-    }
-}
-
 fn const_u64(e: &AilExpression) -> Option<u64> {
-    match const_int(e)? {
-        ConstValue::Int(i) => u64::try_from(*i).ok(),
-        ConstValue::BigInt(b) => b.to_u64(),
-        ConstValue::Float(_) => None,
+    match &e.inner {
+        ExprInner::Const {
+            value: ConstValue::Int(i),
+        } => i.to_u64(),
+        _ => None,
     }
 }
 
@@ -132,7 +126,7 @@ fn const_is(e: &AilExpression, v: i128) -> bool {
     match &e.inner {
         ExprInner::Const {
             value: ConstValue::Int(i),
-        } => *i == v,
+        } => *i == BigInt::from(v),
         ExprInner::Const {
             value: ConstValue::Float(f),
         } => *f == v as f64,
@@ -144,7 +138,7 @@ fn const_i128(e: &AilExpression) -> Option<i128> {
     match &e.inner {
         ExprInner::Const {
             value: ConstValue::Int(i),
-        } => Some(*i),
+        } => i.to_i128(),
         _ => None,
     }
 }
@@ -182,12 +176,8 @@ fn is_lsb_overwrite(e: &AilExpression) -> bool {
     else {
         return false;
     };
-    let Some(o) = const_int(offset) else {
+    let Some(o) = const_i128(offset) else {
         return false;
-    };
-    let o = match o {
-        ConstValue::Int(i) => *i,
-        _ => return false,
     };
     if endness == "Iend_LE" {
         return o == 0;
@@ -498,12 +488,7 @@ impl<'py> Engine<'py> {
         call: &AilExpression,
         target: &AilExpression,
     ) -> PyResult<CallInfo<'py>> {
-        let target_value = match &target.inner {
-            ExprInner::Const {
-                value: ConstValue::Int(i),
-            } => Some(*i),
-            _ => None,
-        };
+        let target_value = const_i128(target);
         let info = self
             .sup
             .call_method1(intern!(self.py, "call_info"), (call.idx, target_value))?;
@@ -526,14 +511,7 @@ impl<'py> Engine<'py> {
     /// Check if a call argument is the constant address of a member of a global object. We record a one-byte access
     /// at the offset of the member.
     fn member_address_argument(&mut self, arg_atom: &AilExpression) -> PyResult<bool> {
-        let Some(addr) = const_int(arg_atom) else {
-            return Ok(false);
-        };
-        let Some(addr) = (match addr {
-            ConstValue::Int(i) => u64::try_from(*i).ok(),
-            ConstValue::BigInt(b) => b.to_u64(),
-            ConstValue::Float(_) => None,
-        }) else {
+        let Some(addr) = const_u64(arg_atom) else {
             return Ok(false);
         };
         for variable in self.g_vars_at(addr)? {
@@ -926,7 +904,11 @@ impl<'py> Engine<'py> {
     // Expressions
 
     fn operand(&mut self, e: &AilExpression, non_pointer: bool) -> PyResult<R> {
-        if non_pointer && let Some(value) = const_int(e) {
+        if non_pointer
+            && let ExprInner::Const {
+                value: value @ ConstValue::Int(_),
+            } = &e.inner
+        {
             return self.get_const(value, e.bits, Atom::Expr(e), true);
         }
         self.expr(e)

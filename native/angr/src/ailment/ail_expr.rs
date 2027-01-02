@@ -3039,18 +3039,7 @@ impl Expression {
                     return Ok(0);
                 }
                 // The sign bit is bit ``bits - 1`` of the value's raw pattern.
-                let top = (bits - 1) as u64;
-                let sign = match value {
-                    // Fast path when the whole width fits in i128.
-                    ConstValue::Int(v) if bits <= 128 => (*v >> top) & 1 != 0,
-                    // Wide (bits > 128) but still i128-range value, or a value
-                    // outside i128 stored as a BigInt: extract the bit via
-                    // num-bigint so no shift overflows.
-                    ConstValue::Int(v) => num_bigint::BigInt::from(*v).bit(top),
-                    ConstValue::BigInt(b) => b.bit(top),
-                    ConstValue::Float(_) => unreachable!(),
-                };
-                Ok(if sign { 1 } else { 0 })
+                Ok(value.sign_bit(bits) as i128)
             }
             _ => Err(PyAttributeError::new_err(
                 "no 'sign_bit' on this Expression",
@@ -3154,8 +3143,11 @@ impl Expression {
                 let ix = match &reg_offset.inner {
                     ExprInner::Const {
                         value: ConstValue::Int(v),
-                    } => *v as i64,
-                    _ => return Ok(None),
+                    } => i64::try_from(v).ok(),
+                    _ => None,
+                };
+                let Some(ix) = ix else {
+                    return Ok(None);
                 };
                 // indices wrap as signed 32-bit values (e.g. ftop = -1)
                 let ix = if ix >= 0x8000_0000 {

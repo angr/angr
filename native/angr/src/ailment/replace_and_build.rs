@@ -288,7 +288,7 @@ fn run<'py>(
                 _ => None,
             };
             let new_is_gp = match (&new.inner, gp) {
-                (ExprInner::Const { value }, Some(gp)) => *value == ConstValue::Int(gp),
+                (ExprInner::Const { value }, Some(gp)) => *value == ConstValue::Int(gp.into()),
                 _ => false,
             };
             if !replace_loads

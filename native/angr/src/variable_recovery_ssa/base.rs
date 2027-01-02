@@ -1,7 +1,7 @@
 //! The stores, the loads and the assignments of the native engine.
 
 use num_bigint::{BigInt, BigUint};
-use num_traits::{ToPrimitive, Zero};
+use num_traits::ToPrimitive;
 use pyo3::exceptions::{PyKeyError, PyNotImplementedError};
 use pyo3::intern;
 use pyo3::types::PyTuple;
@@ -1227,12 +1227,8 @@ impl<'py> Engine<'py> {
                     .then(|| Ty::constant(super::types::ConstKey::Float(bits)));
                 (v, ty)
             }
-            ConstValue::Int(_) | ConstValue::BigInt(_) => {
-                let big = match value {
-                    ConstValue::Int(i) => BigInt::from(*i),
-                    ConstValue::BigInt(b) => b.clone(),
-                    ConstValue::Float(_) => BigInt::zero(),
-                };
+            ConstValue::Int(big) => {
+                let big = big.clone();
                 let ty = match big.to_u64() {
                     Some(addr) if !non_pointer && self.segment_containing(addr)? => {
                         self.load_from_global(addr, 1, Some(expr), None, None, true)?

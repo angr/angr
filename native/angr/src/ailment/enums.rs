@@ -489,7 +489,7 @@ impl RoundingMode {
 
     /// The ``Const`` holding the rounding mode `value`.
     pub fn to_const(value: i128, idx: i64, tags: Tags) -> AilExpression {
-        let value = ConstValue::Int(value);
+        let value = ConstValue::Int(value.into());
         AilExpression::new(idx, 0, 32, tags, ExprInner::Const { value })
     }
 

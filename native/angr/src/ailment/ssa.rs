@@ -811,7 +811,7 @@ fn is_c2_bool(op: &AilBinaryOp, operands: &[Arc<AilExpression>; 2]) -> bool {
         AilBinaryOp::Shl => 10,
         _ => return false,
     };
-    matches!(&operands[1].inner, ExprInner::Const { value: ConstValue::Int(v) } if *v == amount)
+    matches!(&operands[1].inner, ExprInner::Const { value: ConstValue::Int(v) } if *v == amount.into())
         && matches!(&operands[0].inner, ExprInner::Convert { from_bits: 1, .. })
 }
 

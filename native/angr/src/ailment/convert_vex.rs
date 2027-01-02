@@ -850,7 +850,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
     ) -> Result<AilExpression, ConvErr> {
         let idx = self.next_atom();
         let shift_bits = if shift < 256 { 8 } else { 16 };
-        let shift_const = self.make_const(ConstValue::Int(shift as i128), shift_bits)?;
+        let shift_const = self.make_const(ConstValue::Int(shift.into()), shift_bits)?;
         let shifted = new_binop(
             idx,
             AilBinaryOp::Shr,
@@ -1258,7 +1258,7 @@ impl<'py, 'r, R: IrReader> Conv<'py, 'r, R> {
         {
             return Ok((**inner).clone());
         }
-        let zero = self.make_const(ConstValue::Int(0), 64)?;
+        let zero = self.make_const(ConstValue::Int(0.into()), 64)?;
         let idx = self.next_atom();
         let depth = operand.depth.max(zero.depth) + 1;
         Ok(AilExpression::new(
@@ -2545,9 +2545,8 @@ fn op_label(op: u32) -> String {
 fn vex_rm_value(rm: &AilExpression) -> Arc<AilExpression> {
     if let ExprInner::Const { value } = &rm.inner {
         let mode = match value {
-            ConstValue::Int(4) => Some(4),
-            ConstValue::Int(v) => Some(v & 3),
-            ConstValue::BigInt(b) => i128::try_from(b & num_bigint::BigInt::from(3)).ok(),
+            ConstValue::Int(v) if *v == num_bigint::BigInt::from(4) => Some(v.clone()),
+            ConstValue::Int(v) => Some(v & num_bigint::BigInt::from(3)),
             ConstValue::Float(_) => None,
         };
         if let Some(m) = mode {
@@ -2607,18 +2606,18 @@ unsafe fn const_value(c: *const vex_ffi::IRConst) -> ConstVal {
     let ico = unsafe { &(*c).ico };
     let (value, bits): (ConstValue, u32) = unsafe {
         match tag {
-            ICO_U1 => (ConstValue::Int(ico.u1 as i128), 1),
-            ICO_U8 => (ConstValue::Int(ico.u8_ as i128), 8),
-            ICO_U16 => (ConstValue::Int(ico.u16_ as i128), 16),
-            ICO_U32 => (ConstValue::Int(ico.u32_ as i128), 32),
-            ICO_U64 => (ConstValue::Int(ico.u64_ as i128), 64),
+            ICO_U1 => (ConstValue::Int(ico.u1.into()), 1),
+            ICO_U8 => (ConstValue::Int(ico.u8_.into()), 8),
+            ICO_U16 => (ConstValue::Int(ico.u16_.into()), 16),
+            ICO_U32 => (ConstValue::Int(ico.u32_.into()), 32),
+            ICO_U64 => (ConstValue::Int(ico.u64_.into()), 64),
             ICO_U128 => (ConstValue::from_vex_vector_mask(ico.u128 as u64, 16), 128),
             ICO_F32 | ICO_F32I => (ConstValue::Float(ico.f32_ as f64), 32),
             ICO_F64 | ICO_F64I => (ConstValue::Float(ico.f64_), 64),
             ICO_V128 => (ConstValue::from_vex_vector_mask(ico.v128 as u64, 16), 128),
             ICO_V256 => (ConstValue::from_vex_vector_mask(ico.v256 as u64, 32), 256),
             ICO_V512 => (ConstValue::from_vex_vector_mask(ico.v512, 64), 512),
-            _ => (ConstValue::Int(0), 0),
+            _ => (ConstValue::Int(0.into()), 0),
         }
     };
     ConstVal { value, bits }
