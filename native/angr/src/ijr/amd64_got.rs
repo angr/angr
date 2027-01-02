@@ -131,7 +131,9 @@ impl Resolver for Amd64ElfGotResolver {
         let Some(target) = cx.snap.load_word(slot, cx.arch.bytes as usize) else {
             return Ok(Decision::Done(Outcome::Unresolved));
         };
-        if cx.snap.symbol_at(target).is_some() || cx.is_hooked(py, target)? {
+        let mapped_symbol = cx.snap.symbol_at(target).is_some()
+            && cx.snap.find_object_containing(target, true).is_some();
+        if mapped_symbol || cx.is_hooked(py, target)? {
             return Ok(Decision::Done(Outcome::Resolved(vec![target])));
         }
         Ok(Decision::Done(Outcome::Unresolved))

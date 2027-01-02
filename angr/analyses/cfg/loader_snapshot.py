@@ -62,7 +62,6 @@ class RegionSpec:
 
 @dataclass(slots=True)
 class SymbolSpec:
-    relative_addr: int
     rebased_addr: int
     size: int
     is_function: bool
@@ -198,7 +197,6 @@ def object_spec(obj: Backend) -> ObjectSpec:
         segments_sorted=_sorted_indices(obj.segments),
         symbols=[
             SymbolSpec(
-                relative_addr=sym.relative_addr,
                 rebased_addr=sym.rebased_addr,
                 size=sym.size,
                 is_function=sym.is_function,
