@@ -9,6 +9,7 @@ import re
 import unittest
 
 import angr
+from angr.analyses import Decompiler
 from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -119,6 +120,20 @@ class TestPhoenixGotoSuccessors(unittest.TestCase):
         assert text.count("while (1)") >= 3
         assert "break;" in text
         assert text.count("goto ") <= 5
+
+    def test_bzip2_o2_unrle_fast_checks_output_space_without_carry(self):
+        # 0x40600a skips the high-word increment when the low word did not wrap. Both paths
+        # must check output space at 0x406010 before decoding another byte.
+        bin_path = os.path.join(test_location, "x86_64", "decompiler", "decbench_bzip2_O2_noinline")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x405F80, expand_call_tree=False)
+        func = cfg.functions[0x405F80]
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(func, cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+
+        text = dec.codegen.text
+        assert re.search(r"field_28 \+ 1;\s*(?:goto LABEL_406010;\s*)?}\s*goto LABEL_406010;", text), text
+        assert re.search(r"LABEL_406010:\s*if \(!\w+\)\s*return 0;", text), text
 
     def test_bzip2_o2_handle_compress_nested_loop_heads(self):
         # handle_compress is a while(1) whose body jump-threads "s->state = 1" straight into the state-1 branch, so

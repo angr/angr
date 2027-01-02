@@ -7,14 +7,19 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 import os
 import re
 import unittest
+from unittest.mock import patch
 
 import networkx
 
+import angr
+from angr import claripy
 from angr.ailment import Manager
 from angr.ailment.block import Block
 from angr.ailment.expression import Const, Register
 from angr.ailment.statement import IncompleteSwitchCaseHeadStatement, Jump
+from angr.analyses.decompiler.region_overlay import OverlayManager
 from angr.analyses.decompiler.structurer_nodes import (
+    ConditionNode,
     MultiNode,
     SequenceNode,
 )
@@ -165,6 +170,56 @@ class TestPhoenixLastResortIsolation(unittest.TestCase):
 
         assert progressed
         assert chosen == [(a, s)]
+
+    def test_virtualized_edge_preserves_nested_fallthroughs(self):
+        project = angr.Project(os.path.join(test_location, "x86_64", "true"), auto_load_libs=False)
+        manager = Manager()
+        destination = Block(0x500, 1, statements=[], idx=3)
+        jump = Jump(manager.next_atom(), Const(manager.next_atom(), destination.addr, 64), target_idx=destination.idx)
+        inner = ConditionNode(0x300, None, claripy.BoolS("inner"), Block(0x400, 1, statements=[jump]))
+        outer = ConditionNode(0x200, None, claripy.BoolS("outer"), SequenceNode(0x300, nodes=[inner]))
+        source = SequenceNode(0x100, nodes=[outer])
+        head = self._block(manager, 0x80)
+        tail = self._block(manager, 0x510)
+        edges = [(head, source), (head, destination), (source, destination), (destination, tail)]
+        overlay = OverlayManager(networkx.DiGraph(edges))
+        region = overlay.root.create_subregion(head, [head, source], cyclic=False)
+        with patch.object(PhoenixStructurer, "_analyze"):
+            structurer = project.analyses[PhoenixStructurer].prep(fail_fast=True)(region, ail_manager=manager)
+
+        for grouped in (False, True):
+            checkpoint = overlay.checkpoint()
+            if grouped:
+                overlay.root.create_subregion(destination, [destination, tail], cyclic=False)
+            assert structurer._last_resort_refinement(head, region.raw_graph, region.raw_graph_with_successors)
+            result = next(node for node in region.members if node is not head)
+            assert not overlay.graph.has_edge(result, destination)
+            assert overlay.graph.has_edge(head, destination)
+            assert isinstance(result, SequenceNode)
+            assert len(result.nodes) == 2 and result.nodes[0] is source
+            fallthrough = result.nodes[-1].statements[-1]
+            assert isinstance(fallthrough, Jump)
+            assert isinstance(fallthrough.target, Const)
+            assert fallthrough.target.value == destination.addr
+            assert fallthrough.target_idx == destination.idx
+            assert inner.true_node.statements[-1] == jump
+
+            overlay.rollback(checkpoint)
+            assert overlay.graph.has_edge(source, destination)
+            assert outer.false_node is None
+            assert inner.false_node is None
+
+        checkpoint = overlay.checkpoint()
+        assert structurer._virtualize_edge(source, destination, raw_edge=(source, destination))
+        assert source in overlay.graph
+        overlay.rollback(checkpoint)
+
+        # With a second successor the fallthrough must remain available to reach it.
+        other = self._block(manager, 0x600)
+        overlay.root.add_edge(source, other)
+        assert structurer._virtualize_edge(source, destination)
+        assert overlay.graph.has_edge(source, other)
+        assert not overlay.graph.has_edge(source, destination)
 
     @staticmethod
     def _switch_head_block(m, addr, case_target_addrs):
