@@ -20,8 +20,8 @@ RET_ADDR = 0x1000
 
 class TestLibcExtras(unittest.TestCase):
     """
-    stpncpy, memrchr, rawmemchr, strchrnul, asprintf, getline and getdelim. Each test calls the procedure through
-    the libc library with arguments in the AMD64 argument registers.
+    stpncpy, memrchr, rawmemchr, strchrnul, asprintf, getline, getdelim, fwrite and fgets. Each test calls the procedure
+    through the libc library with arguments in the AMD64 argument registers.
     """
 
     def setUp(self):
@@ -301,6 +301,76 @@ class TestLibcExtras(unittest.TestCase):
         libc = SIM_LIBRARIES["libc.so.6"][0]
         assert libc.has_implementation("getdelim")
         assert libc.has_implementation("__getdelim")
+
+    #
+    # fwrite
+    #
+
+    def _fwrite(self, size, nmemb, fd=1):
+        state = self.proj.factory.blank_state()
+        state.mem[FILE_PTR + io_file_data_for_arch(state.arch)["fd"]].int = fd
+        state.memory.store(BUF, b"0123456789abcdef")
+        return self._call("fwrite", BUF, size, nmemb, FILE_PTR, state=state)
+
+    def test_fwrite_returns_item_count(self):
+        for size, nmemb in ((16, 1), (4, 3), (1, 5)):
+            with self.subTest(size=size, nmemb=nmemb):
+                st = self._fwrite(size, nmemb)
+                assert self._ret(st) == nmemb
+                assert st.posix.dumps(1) == b"0123456789abcdef"[: size * nmemb]
+
+    def test_fwrite_nothing_written(self):
+        for size, nmemb, fd in ((0, 4, 1), (4, 0, 1), (4, 1, 77)):
+            with self.subTest(size=size, nmemb=nmemb, fd=fd):
+                st = self._fwrite(size, nmemb, fd=fd)
+                assert self._ret(st) == 0
+                assert st.posix.dumps(1) == b""
+
+    def test_fwrite_symbolic_item_count(self):
+        nmemb = claripy.BVS("nmemb", 64)
+        state = self.proj.factory.blank_state()
+        state.add_constraints(claripy.ULE(nmemb, 4))
+        state.mem[FILE_PTR + io_file_data_for_arch(state.arch)["fd"]].int = 1
+        st = self._call("fwrite", BUF, 4, nmemb, FILE_PTR, state=state)
+        assert not st.solver.satisfiable(extra_constraints=[st.regs.rax != nmemb])
+        assert sorted(st.solver.eval_upto(st.regs.rax, 6)) == [0, 1, 2, 3, 4]
+
+    #
+    # fgets
+    #
+
+    def test_fgets_returns_buffer_until_eof(self):
+        state = self._stdin_state(b"ab\ncd")
+        for line in (b"ab\n\x00", b"cd\x00"):
+            state = self._call("fgets", DST, 16, FILE_PTR, state=state)
+            assert self._ret(state) == DST
+            assert self._bytes(state, DST, len(line)) == line
+        state = self._call("fgets", DST, 16, FILE_PTR, state=state)
+        assert self._ret(state) == 0
+
+    def test_fgets_no_room_or_bad_stream(self):
+        state = self._stdin_state(b"ab\n")
+        st = self._call("fgets", DST, 1, FILE_PTR, state=state)
+        assert self._ret(st) == DST
+        assert self._bytes(st, DST, 1) == b"\x00"
+
+        state = self._stdin_state(b"ab\n")
+        state.mem[FILE_PTR + io_file_data_for_arch(state.arch)["fd"]].int = 77
+        assert self._ret(self._call("fgets", DST, 16, FILE_PTR, state=state)) == 0
+
+    def test_fgets_symbolic_input(self):
+        # the file always has bytes left, so fgets cannot fail
+        state = self._stdin_state(claripy.BVS("line", 8 * 8))
+        assert self._ret(self._call("fgets", DST, 16, FILE_PTR, state=state)) == DST
+
+        # the file may be empty: fgets returns NULL exactly when it read nothing
+        state = self._stdin_state(claripy.BVS("line", 8 * 8))
+        size = claripy.BVS("file_size", 64)
+        state.add_constraints(claripy.ULE(size, 8))
+        state.posix.get_fd(0).read_storage._size = size
+        st = self._call("fgets", DST, 16, FILE_PTR, state=state)
+        assert sorted(st.solver.eval_upto(st.regs.rax, 3)) == [0, DST]
+        assert not st.solver.satisfiable(extra_constraints=[(st.regs.rax == 0) != (size == 0)])
 
 
 if __name__ == "__main__":
