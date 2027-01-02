@@ -286,6 +286,11 @@ class TestFPDecompilation:
         text = _env(bin_name).get_text("negate_f64")
         sig = _sig(text)
         _check_sig(sig, "double", "double")
+        if bin_name in AMD64_BINS:
+            assert "return *(double *)&v0;" in text, text
+            if bin_name == "amd64_O1":
+                assert "*(double *)&v0 = a0;" in text, text
+                assert "-*(double *)&v0" in text, text
         assert "-" in text.split("{")[1]
 
     def test_abs_f64(self, bin_name):
@@ -331,6 +336,8 @@ class TestFPDecompilation:
         assert "+" in text
         assert "Insert" not in text
         assert "unsigned int *" not in text
+        # the addition reads the double identity_f64 returns; an integer cast of the call would convert its value
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*identity_f64\(", text) is None, text
 
     def test_chained_f64_calls(self, bin_name):
         if bin_name.endswith("_O1") and "amd64" in bin_name:
@@ -451,6 +458,12 @@ class TestFPDecompilation:
             assert "uint128_t" not in text
             assert "float" in text
 
+    def test_sum_array_f32_adds_float_values(self, bin_name):
+        # the accumulator may sit in an integer-typed register variable; the float addition reads its bits, so an
+        # integer cast of it as an addend would convert its value
+        text = _env(bin_name).get_text("sum_array_f32")
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)v\d+ \+ \*", text) is None, text
+
     def test_int_to_f32(self, bin_name):
         text = _env(bin_name).get_text("int_to_f32")
         sig = _sig(text)
@@ -506,6 +519,8 @@ class TestFPDecompilation:
         assert "a0" in text and "a1" in text
         assert "+" in text
         assert "(long long)" not in text
+        # the addition reads the float square_f32 returns; an integer cast of the call would convert its value
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*square_f32\(", text) is None, text
 
     def test_negate_f32(self, bin_name):
         text = _env(bin_name).get_text("negate_f32")
@@ -515,6 +530,12 @@ class TestFPDecompilation:
         params = sig.split("(")[1] if "(" in sig else ""
         if "float" not in params.split(",")[0] and bin_name == "amd64_default_O1":
             pytest.xfail("negate_f32: param type not float (V128 read loses size info)")
+        if bin_name == "amd64_default_O0":
+            assert "return -a0;" in text, text
+        elif bin_name == "amd64_O0":
+            assert "v0 = -a0;" in text and "*(unsigned int *)&v0" not in text, text
+        elif bin_name == "amd64_O1":
+            assert "*(float *)&v0 = a0;" in text and "v1 = -*(float *)&v0;" in text, text
         assert "-" in text.split("{")[1]
 
     def test_compare_eq_f32(self, bin_name):
@@ -1627,6 +1648,38 @@ class TestX87Math(unittest.TestCase):
         # the int -> double -> int round trip of the exponent is exact
         assert re.search(r"ldexp\(\w+, \w+\)", self._text("x87_ldexp"))
 
+    def test_call_result_passed_to_printf(self):
+        # main prints x87_sqrt's double with %f. It reaches printf as the low 64 bits of xmm0, and an integer cast of
+        # the call would convert the value.
+        text = self._text("main")
+        assert re.search(r"printf\(\"%f [^;]*\bx87_sqrt\(", text), text
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*x87_sqrt\(", text) is None, text
+
+
+class TestX87LongDoubleInWideSlot(unittest.TestCase):
+    """numfmt's double_to_human keeps x87 long doubles in 16-byte stack slots that variable recovery types as
+    uint128_t. An FP operation on one, or a call that takes a long double, reads the slot's low 80 bits as a long
+    double; a C cast of (uint80_t)slot would convert the integer's value instead."""
+
+    text = ""
+
+    @classmethod
+    def setUpClass(cls):
+        name = "numfmt.o"
+        _BIN_PATHS[name] = os.path.join(bin_location, "tests", "x86_64", "decompiler", "numfmt.o")
+        cls.text = _Env(name).get_text("double_to_human.constprop.0")
+
+    def test_operands_read_the_slot_bits(self):
+        assert re.search(r"\(long double\)\(uint80_t\)", self.text) is None, self.text
+        assert re.search(r"= \*\(long double \*\)&v\d+ \* v\d+;", self.text), self.text
+        assert re.search(r"if \(\*\(long double \*\)&v\d+ != 0\.0\)", self.text), self.text
+
+    def test_long_double_arguments_read_the_slot_bits(self):
+        # absld, powerld and simple_round take a long double on the stack, which the code copies from the slot
+        assert re.search(r"(?:absld|powerld|simple_round)\([^;]*\(uint80_t", self.text) is None, self.text
+        assert re.search(r"absld\(\*\(long double \*\)&v\d+\);", self.text), self.text
+        assert re.search(r"simple_round\(a4, \*\(long double \*\)&v\d+\);", self.text), self.text
+
 
 class TestRoundToInt:
     """VEX `Round(rm, x)` renders as rint() for the current rounding mode and as the fixed-mode libm function for
@@ -1987,7 +2040,10 @@ class TestX87PushEcxFrame:
         assert re.search(r"double sub_40b8f4\(double a0, [\w ]+ a1\)", text), text
         assert "0x3fe" in text, text
         assert "32783" in text, text
-        assert re.search(r"return \w+;", text), text
+        # FLD reloads the updated bits as a double from the same slot.
+        updated = re.search(r"(\w+) = _INSERT\(", text)
+        assert updated is not None, text
+        assert f"return *(double *)&{updated.group(1)};" in text, text
 
     def test_frnd(self):
         # _frnd(double x): fld; frndint; fstp; fld
@@ -2328,7 +2384,9 @@ class TestReturnValueStagedInRax:
         assert proto is not None and isinstance(proto.returnty, SimTypeDouble), proto
         text = self._decompile("use_double")
         assert re.search(r"v\d+ = .*make_double\(a0, a1\)", text), text
-        assert "make_double(a0, a1);\n" not in text, text
+        # the call's double is the value: a bare call statement would drop it, and an integer cast would convert it
+        assert re.search(r"^\s*make_double\(a0, a1\);$", text, re.MULTILINE) is None, text
+        assert re.search(r"\((?:unsigned )?(?:int|long long)\)\s*make_double\(", text) is None, text
 
     def test_int_written_after_xmm0_stays_int(self):
         proto = self.cfg.functions["int_after_xmm"].prototype

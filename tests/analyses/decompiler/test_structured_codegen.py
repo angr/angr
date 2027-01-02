@@ -49,6 +49,8 @@ from angr.sim_type import (
     SimTypeFloat,
     SimTypeFunction,
     SimTypeInt,
+    SimTypeInt128,
+    SimTypeLongDouble,
     SimTypeLongLong,
     SimTypeNum,
     SimTypePointer,
@@ -56,7 +58,7 @@ from angr.sim_type import (
     TypeRef,
     parse_cpp_file,
 )
-from angr.sim_variable import SimRegisterVariable
+from angr.sim_variable import SimRegisterVariable, SimStackVariable
 from tests.common import WORKER, bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
@@ -106,6 +108,117 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(1, 5, value=1) == "(char)1"
         assert self._render(8, 12, value=3) == "(unsigned short)3"
         assert self._render(32, 64, value=3) == "(unsigned long long)3"
+
+
+class TestFPOperandRendering(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(test_location, "decompiler_fp", "fp_basic_amd64_default_O0")
+        proj = angr.Project(path, auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        codegen = proj.analyses.Decompiler(cfg.functions["square_f32"], cfg=cfg.model).codegen
+        assert isinstance(codegen, CStructuredCodeGenerator)
+        cls.codegen = codegen
+
+    def test_negate_low_lane(self):
+        lane = Expr.Convert(1, 64, 32, False, Expr.Const(0, 0x3FC00000, 64))
+        neg = self.codegen._handle(Expr.UnaryOp(2, Expr.UnaryOpKind.NegF, lane))
+        assert neg.c_repr().startswith("-__int_as_float((unsigned int)")
+        assert isinstance(neg.type, SimTypeFloat)
+        integer_neg = self.codegen._handle(Expr.UnaryOp(3, Expr.UnaryOpKind.Neg, lane))
+        assert isinstance(integer_neg.type, SimTypeInt)
+
+    def test_convert_float_bits_to_int(self):
+        lane = Expr.Convert(1, 64, 32, False, Expr.Const(0, 0x3FC00000, 64))
+        conv = Expr.Convert(2, 32, 32, True, lane, Expr.Convert.TYPE_FP, Expr.Convert.TYPE_INT)
+        result = self.codegen._handle(conv)
+        assert isinstance(result.type, SimTypeInt)
+        assert result.c_repr().startswith("(int)__int_as_float(")
+
+    def test_vector_and_half_precision_keep_their_width(self):
+        lane = Expr.Convert(1, 128, 64, False, Expr.Const(0, 0, 128))
+        add = Expr.BinaryOp(2, Expr.BinaryOpKind.AddFV, [lane, lane], vector_count=2, vector_size=32)
+        result = self.codegen._handle(add)
+        assert isinstance(result, CBinaryOp) and isinstance(result.lhs, CTypeCast)
+        sqrt = self.codegen._handle(Expr.UnaryOp(3, Expr.UnaryOpKind.SqrtV, lane))
+        assert isinstance(sqrt, CUnaryOp) and isinstance(sqrt.operand, CTypeCast)
+        half = Expr.Convert(3, 32, 16, False, Expr.Const(0, 0, 32))
+        widen = Expr.Convert(4, 16, 32, False, half, Expr.Convert.TYPE_FP, Expr.Convert.TYPE_FP)
+        result = self.codegen._handle(widen)
+        assert isinstance(result, CTypeCast) and result.src_type.size == 16
+
+    def test_dereference_reads_float_bits(self):
+        cg = self.codegen
+        int_ptr = SimTypePointer(SimTypeInt()).with_arch(cg.project.arch)
+        addr = _RenderedExpression("p", int_ptr, codegen=cg)
+        load = Expr.Load(1, Expr.Const(0, 0, 64), 4, archinfo.Endness.LE)
+        for ptr in (addr, CTypeCast(None, int_ptr, addr, codegen=cg)):
+            deref = CUnaryOp("Dereference", ptr, codegen=cg)
+            assert cg._fp_operand_view(deref, load).c_repr() == "*(float *)p"
+
+    def test_float_argument_in_a_wider_integer_register(self):
+        cg = self.codegen
+        assert cg.cfunc is not None
+        arg = cg.cfunc.arg_list[0]
+        assert isinstance(arg.variable, SimRegisterVariable)
+        reg = CVariable(arg.variable, arg.unified_variable, SimTypeLongLong(signed=False), codegen=cg)
+        cast = CTypeCast(None, SimTypeInt(signed=False), reg, codegen=cg)
+        lane = Expr.Convert(1, 64, 32, False, Expr.Register(0, arg.variable.reg, 64))
+        operand = cg._fp_operand_view(cast, lane)
+        assert operand.c_repr() == arg.name
+        assert isinstance(operand.type, SimTypeFloat)
+        assert isinstance(reg.type, SimTypeLongLong)
+
+    def test_narrowing_a_wider_register_that_holds_a_double(self):
+        # xmm0 after a call that returns a double: its low 64 bits are the double, and fewer bits are part of the
+        # double's bit pattern. A C cast of the double would convert its value instead.
+        cg = self.codegen
+        double = Expr.Convert(1, 64, 64, True, Expr.Const(0, 3, 64), Expr.Convert.TYPE_INT, Expr.Convert.TYPE_FP)
+        whole = cg._handle(Expr.Convert(2, 128, 64, False, double))
+        assert whole.c_repr() == "(double)3"
+        assert isinstance(whole.type, SimTypeDouble)
+        low = cg._handle(Expr.Convert(3, 128, 32, False, double))
+        assert low.c_repr() == "(unsigned int)__double_as_longlong((double)3)"
+
+    def test_long_double_in_a_wider_stack_slot(self):
+        # An x87 long double spilled to a 16-byte stack slot that variable recovery typed as uint128_t. Its low 80 bits
+        # are the slot's first bytes; a C cast of (uint80_t)slot would convert the integer's value instead.
+        cg = self.codegen
+        var = SimStackVariable(-0xB8, 16, name="slot")
+        slot = CVariable(var, None, SimTypeInt128(signed=False), codegen=cg)
+        low80 = Expr.Convert(1, 128, 80, False, Expr.Const(0, 0, 128))
+        cast = CTypeCast(None, cg.default_simtype_from_bits(80, False), slot, codegen=cg)
+        assert cg._fp_operand_view(cast, low80).c_repr() == "*(long double *)&slot"
+        # a width with a helper keeps it
+        low64 = Expr.Convert(2, 128, 64, False, Expr.Const(0, 0, 128))
+        cast = CTypeCast(None, SimTypeLongLong(signed=False), slot, codegen=cg)
+        assert cg._fp_operand_view(cast, low64).c_repr() == "__longlong_as_double((unsigned long long)slot)"
+
+    def test_long_double_argument_read_from_a_wider_stack_slot(self):
+        # double_to_human in numfmt.o passes such a slot's low 80 bits to absld(long double) and simple_round(...,
+        # long double), seen here as a narrowing cast of the slot and as a load of its first bytes.
+        cg = self.codegen
+        var = SimStackVariable(-0xC8, 16, name="slot")
+        slot = CVariable(var, None, SimTypeInt128(signed=False), codegen=cg)
+        low80 = Expr.Extract(1, 80, Expr.Const(0, 0, 128), Expr.Const(2, 0, 64), "Iend_LE")
+        uint80 = cg.default_simtype_from_bits(80, False)
+        cast = CTypeCast(None, uint80, slot, codegen=cg)
+        ref = CUnaryOp("Reference", slot, codegen=cg)
+        ptr = CTypeCast(None, SimTypePointer(uint80).with_arch(cg.project.arch), ref, codegen=cg)
+        load = CUnaryOp("Dereference", ptr, codegen=cg)
+        for arg in (cast, load):
+            assert cg._fp_stack_view(arg, low80, SimTypeLongDouble()).c_repr() == "*(long double *)&slot", arg.c_repr()
+            # an integer parameter keeps the integer
+            assert cg._fp_stack_view(arg, low80, uint80) is arg
+        # a load of a slot that already holds the FP type is the slot (f32_to_f64 in fp_basic_amd64_O1 returns one)
+        fslot = CVariable(SimStackVariable(-0x8, 4, name="f"), None, SimTypeFloat(), codegen=cg)
+        uint_ptr = SimTypePointer(SimTypeInt(signed=False)).with_arch(cg.project.arch)
+        fload = CUnaryOp(
+            "Dereference", CTypeCast(None, uint_ptr, CUnaryOp("Reference", fslot, codegen=cg), codegen=cg), codegen=cg
+        )
+        low32 = Expr.Extract(3, 32, Expr.Const(4, 0, 64), Expr.Const(5, 0, 64), "Iend_LE")
+        assert cg._fp_stack_view(fload, low32, SimTypeFloat()) is fslot
 
 
 class TestGotoRendering(unittest.TestCase):

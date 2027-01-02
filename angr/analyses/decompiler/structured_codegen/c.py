@@ -3031,6 +3031,8 @@ class CReinterpret(CExpression):
     """
     A bit-pattern view of an expression as another type of the same width: ``*(T *)&x`` for a memory-backed
     lvalue, ``__double_as_longlong(x)`` (the CUDA intrinsic names) for register variables and other values.
+    ``(uintN_t)x``, the low N bits of a wider integer object, is viewed as ``*(T *)&x`` when no helper exists for
+    the width (an x87 long double in a 128-bit slot): on a little-endian target those bits are the first bytes of x.
     """
 
     __slots__ = (
@@ -3075,9 +3077,10 @@ class CReinterpret(CExpression):
                 return
         paren = CClosingObject("(")
         name = self.INTRINSICS.get(self._type_key(self.src_type) + self._type_key(self.dst_type))
-        if is_addressable_lvalue(self.expr) or (
+        target = self.expr if name is not None else self._low_bits_object(self.expr)
+        if is_addressable_lvalue(target) or (
             # no helper for this width (e.g. long double): a named variable still has an address in C
-            name is None and isinstance(self.expr, (CVariable, CVariableField))
+            name is None and isinstance(target, (CVariable, CVariableField))
         ):
             ptr_type = SimTypePointer(self.dst_type).with_arch(self.codegen.project.arch)
             yield "*", self
@@ -3085,7 +3088,7 @@ class CReinterpret(CExpression):
             yield f"{ptr_type.c_repr(name=None)}", ptr_type
             yield ")", paren
             yield "&", self
-            yield from CExpression._try_c_repr_chunks(self.expr)
+            yield from CExpression._try_c_repr_chunks(target)
             return
 
         if name is None:
@@ -3098,6 +3101,23 @@ class CReinterpret(CExpression):
         yield "(", paren
         yield from CExpression._try_c_repr_chunks(self.expr)
         yield ")", paren
+
+    def _low_bits_object(self, expr: CExpression) -> CExpression:
+        """
+        The integer object whose low bits ``expr`` keeps, when ``expr`` is a narrowing integer cast of a named object
+        to exactly this view's width and the target is little-endian; ``expr`` itself otherwise. A C cast of the cast
+        would convert the integer's value, while the object's first bytes are the bits themselves.
+        """
+        if not isinstance(expr, CTypeCast) or self.codegen.project.arch.memory_endness != Endness.LE:
+            return expr
+        kept = int_width_and_signedness(expr.dst_type)
+        whole = int_width_and_signedness(expr.expr.type)
+        if kept is None or whole is None or kept[0] != self.dst_type.size or whole[0] <= kept[0]:
+            return expr
+        inner = expr.expr
+        if is_addressable_lvalue(inner) or isinstance(inner, (CVariable, CVariableField)):
+            return inner
+        return expr
 
 
 def _float32_repr(v: float) -> str:
@@ -4264,14 +4284,123 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return cexpr
         return CReinterpret(ty, fp_cls(), cexpr, codegen=self)
 
+    def _fp_operand_view(self, cexpr: CExpression, operand: Expr.Expression, scalar: bool = True) -> CExpression:
+        """Read an integer-typed scalar operand as FP bits, even when it is a computed value."""
+        bits = operand.bits
+        if not scalar:
+            # The width of a vector is not the width of a scalar FP operand.
+            return self._fp_view_of_int_lvalue(cexpr, bits)
+        ty = unpack_typeref(cexpr.type)
+        if isinstance(cexpr, CConstant) or not isinstance(ty, _INT_TYPES) or ty.size != bits:
+            return cexpr
+        fp_cls = _FP_TYPES_BY_BITS.get(bits)
+        if fp_cls is None:
+            return cexpr
+
+        if isinstance(cexpr, CTypeCast) and (
+            is_lsb_extract(operand)
+            or (
+                isinstance(operand, Expr.Convert)
+                and operand.from_type == operand.to_type == Expr.ConvertType.TYPE_INT
+                and operand.from_bits >= operand.to_bits
+            )
+        ):
+            # A float argument can sit in a register variable typed as a wider integer. The low bits the cast keeps
+            # are the argument the header declares.
+            inner = self._as_declared(cexpr.expr)
+            if inner is not cexpr.expr:
+                inner_ty = unpack_typeref(inner.type)
+                if isinstance(inner_ty, SimTypeFloat) and inner_ty.size == bits:
+                    return inner
+
+        if isinstance(cexpr, CUnaryOp) and cexpr.op == "Dereference":
+            ptr = cexpr.operand
+            src_type = ptr.type
+            if isinstance(ptr, CTypeCast) and isinstance(unpack_typeref(ptr.dst_type), SimTypePointer):
+                src_type, ptr = ptr.src_type, ptr.expr
+            fp_ptr = SimTypePointer(fp_cls()).with_arch(self.project.arch)
+            return CUnaryOp(
+                "Dereference", CTypeCast(src_type, fp_ptr, ptr, codegen=self), tags=cexpr.tags, codegen=self
+            )
+        return CReinterpret(ty, fp_cls(), cexpr, codegen=self)
+
+    def _as_declared(self, cexpr: CExpression) -> CExpression:
+        """The header can declare a float argument even when its register variable has an integer type."""
+        prototype = self._func_prototype if self._func_prototype is not None else self._func.prototype
+        if isinstance(cexpr, CVariable) and self._func_args and prototype is not None:
+            var = cexpr.unified_variable or cexpr.variable
+            unified = self.kb.dec_variables[self._func.addr].unified_variable
+            for arg, arg_ty in zip(self._func_args, prototype.args):
+                if (unified(arg) or arg) == var and isinstance(arg_ty, SimTypeFloat) and arg_ty != cexpr.type:
+                    return CVariable(
+                        cexpr.variable,
+                        unified_variable=cexpr.unified_variable,
+                        variable_type=arg_ty,
+                        vvar_id=cexpr.vvar_id,
+                        tags=cexpr.tags,
+                        codegen=self,
+                    )
+        return cexpr
+
+    def _fp_stack_view(self, value: CExpression, operand: Expr.Expression, expected: SimType | None) -> CExpression:
+        """
+        An FP parameter or return value can be read back from an integer-typed spill slot: the whole slot, or the low
+        bits of a wider one (an x87 long double kept in a 16-byte slot), which print as a narrowing cast of the slot or
+        a load of its first bytes.
+        """
+        if not isinstance(expected, SimTypeFloat) or expected.size != operand.bits:
+            return value
+        if isinstance(value, CVariable) and isinstance(value.variable, SimStackVariable):
+            return self._fp_view_of_int_lvalue(value, operand.bits)
+        slot = self._stack_slot_part_of(value)
+        if slot is None:
+            return value
+        slot_ty = unpack_typeref(slot.type)
+        if isinstance(value, CUnaryOp) and isinstance(slot_ty, SimTypeFloat) and slot_ty.size == operand.bits:
+            # *(int *)&slot reads a slot that already holds this FP type
+            return slot
+        return self._fp_operand_view(value, operand)
+
+    @staticmethod
+    def _stack_slot_part_of(value: CExpression) -> CVariable | None:
+        """The stack variable ``slot`` when ``value`` is ``(T)slot``, a narrowing integer cast, or ``*(T *)&slot``."""
+        if isinstance(value, CTypeCast):
+            inner = value.expr
+            if not (isinstance(inner, CVariable) and isinstance(inner.variable, SimStackVariable)):
+                return None
+            kept = int_width_and_signedness(value.dst_type)
+            whole = int_width_and_signedness(inner.type)
+            return inner if kept is not None and whole is not None and kept[0] < whole[0] else None
+        if isinstance(value, CUnaryOp) and value.op == "Dereference":
+            ptr = value.operand
+            while isinstance(ptr, CTypeCast):
+                ptr = ptr.expr
+            if (
+                isinstance(ptr, CUnaryOp)
+                and ptr.op == "Reference"
+                and isinstance(ptr.operand, CVariable)
+                and isinstance(ptr.operand.variable, SimStackVariable)
+            ):
+                return ptr.operand
+        return None
+
     def _assign_converted(self, cdst: CExpression, csrc: CExpression, cast_other: bool = True, **kwargs) -> CAssignment:
         """
         dst = src where the C types differ. An FP value and an integer of the same width are the same bits in a
         punned location (a union-like field, an x87 register variable typed as an integer), so view the bits
         instead of letting a cast convert the value. Other mismatches get a cast when cast_other is set.
         """
-        src_ty = unpack_typeref(csrc.type) if csrc.type is not None else None
         dst_ty = unpack_typeref(cdst.type) if cdst.type is not None else None
+        if (
+            isinstance(cdst, CVariable)
+            and isinstance(cdst.variable, SimStackVariable)
+            and isinstance(dst_ty, _INT_TYPES)
+        ):
+            # Spilling a float argument to an integer-typed stack slot must preserve its bits.
+            declared = self._as_declared(csrc)
+            if isinstance(declared.type, SimTypeFloat) and declared.type.size == dst_ty.size:
+                csrc = declared
+        src_ty = unpack_typeref(csrc.type) if csrc.type is not None else None
         int_types = (SimTypeInt, SimTypeChar, SimTypeNum)
         if (
             src_ty is not None
@@ -5206,6 +5335,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     new_arg = self._handle_Expr_Const(arg, type_=type_)
                 else:
                     new_arg = self._handle(arg, type_=type_)
+                    new_arg = self._fp_stack_view(new_arg, arg, type_)
                 args.append(new_arg)
 
         ret_expr = None
@@ -5285,6 +5415,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     new_arg = self._handle_Expr_Const(arg, type_=type_)
                 else:
                     new_arg = self._handle(arg, type_=type_)
+                    new_arg = self._fp_stack_view(new_arg, arg, type_)
                 args.append(new_arg)
 
         call_expr = CFunctionCall(
@@ -5380,7 +5511,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return CReturn(None, tags=stmt.tags, codegen=self)
         if len(stmt.ret_exprs) == 1:
             ret_expr = stmt.ret_exprs[0]
-            return CReturn(self._handle(ret_expr), tags=stmt.tags, codegen=self)
+            retval = self._handle(ret_expr)
+            prototype = self._func_prototype if self._func_prototype is not None else self._func.prototype
+            retval = self._fp_stack_view(retval, ret_expr, prototype.returnty if prototype is not None else None)
+            return CReturn(retval, tags=stmt.tags, codegen=self)
         if not self._returnty_holds_every_ret_expr(stmt.ret_exprs):
             l.warning("StructuredCodeGen does not support multiple return expressions yet. Only picking the first one.")
             return CReturn(self._handle(stmt.ret_exprs[0]), tags=stmt.tags, codegen=self)
@@ -5764,6 +5898,12 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             return operand.operand
         if expr.op in {UnaryOpKind.Neg, UnaryOpKind.Not}:
             operand = self._fp_operand_bits(operand, expr.operand.bits)
+        elif expr.op in Expr.FLOAT_OPS and expr.op != UnaryOpKind.SqrtV and expr.operand.bits in {32, 64}:
+            if isinstance(operand, CVariable) and isinstance(operand.variable, SimRegisterVariable):
+                # A register can hold a narrower lane. Only the declared type establishes its FP width.
+                operand = self._as_declared(operand)
+            else:
+                operand = self._fp_operand_view(self._fp_constant(operand, expr.operand), expr.operand)
         return CUnaryOp(
             expr.op,
             operand,
@@ -5855,11 +5995,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         if expr.op in Expr.FLOAT_OPS:
             scalar = expr.vector_count is None
-            lhs = self._fp_view_of_int_lvalue(self._fp_constant(lhs, expr.operands[0], scalar), expr.operands[0].bits)
+            lhs = self._fp_operand_view(self._fp_constant(lhs, expr.operands[0], scalar), expr.operands[0], scalar)
             if expr.op != BinaryOpKind.Scale:  # ldexp's exponent operand is an integer
-                rhs = self._fp_view_of_int_lvalue(
-                    self._fp_constant(rhs, expr.operands[1], scalar), expr.operands[1].bits
-                )
+                rhs = self._fp_operand_view(self._fp_constant(rhs, expr.operands[1], scalar), expr.operands[1], scalar)
         else:
             # an integer operation on an FP-typed operand works on its bit pattern
             lhs = self._fp_operand_bits(lhs, expr.operands[0].bits)
@@ -5924,7 +6062,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         child = self._handle(expr.operand)
         if expr.from_type == Expr.ConvertType.TYPE_FP:
-            child = self._fp_view_of_int_lvalue(child, expr.operand.bits)
+            child = self._fp_operand_view(child, expr.operand)
         if (
             expr.from_bits == 1
             and expr.to_bits > 1
@@ -5956,7 +6094,17 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 return CTypeCast(None, fp_dst_type.with_arch(self.project.arch), child, tags=expr.tags, codegen=self)
 
         if expr.from_type == Expr.ConvertType.TYPE_INT:
-            child = self._fp_operand_bits(child, expr.from_bits)
+            child_ty = unpack_typeref(child.type)
+            fp_bits = child_ty.size if isinstance(child_ty, SimTypeFloat) else None
+            if fp_bits is not None and expr.to_bits <= fp_bits < expr.from_bits:
+                # The low bits of a wider register that holds a narrower FP value (xmm0 after a call that returns a
+                # double) are that value's own bits. Keeping all of them leaves the value itself; a C cast would
+                # convert it to an integer instead.
+                if expr.to_bits == fp_bits:
+                    return child
+                child = self._fp_operand_bits(child, fp_bits)
+            else:
+                child = self._fp_operand_bits(child, expr.from_bits)
 
         # Use a mask to represent non-standard size conversions
         if (
