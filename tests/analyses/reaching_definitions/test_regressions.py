@@ -21,6 +21,23 @@ class TestRDARegressions(TestCase):
     Test misc regressions for the ReachingDefinitionsAnalysis.
     """
 
+    def test_empty_thumb_block_preserves_definitions(self):
+        binary = os.path.join(bin_location, "tests", "armel", "lwip_tcpecho_bm.elf")
+        proj = angr.Project(binary, auto_load_libs=False)
+        cfg = proj.analyses[CFGFast].prep()(normalize=True)
+        func = cfg.functions["__udivmoddi4"]
+        # The fallthrough of cbnz at 0x7e9 is a Thumb UDF with no lifted instructions.
+        node = func.get_node(0x7EB)
+        assert node is not None and node.size == 0
+
+        before = ("node", node.addr, OP_BEFORE)
+        after = ("node", node.addr, OP_AFTER)
+        rda = proj.analyses[ReachingDefinitionsAnalysis].prep(fail_fast=True)(func, observation_points=[before, after])
+        r4 = proj.arch.registers["r4"]
+        incoming = rda.observed_results[before].get_register_definitions(*r4)
+        assert {d.codeloc.ins_addr for d in incoming} == {0x70B}
+        assert rda.observed_results[after].get_register_definitions(*r4) == incoming
+
     def test_concat_of_a_multivalues_with_itself(self):
         """
         Iop_16HLto32(t, t) reads the same VEX temporary for both operands, and _expr_bv() returns the live
