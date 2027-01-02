@@ -6,12 +6,24 @@ __package__ = __package__ or "tests.analyses.decompiler"  # pylint:disable=redef
 
 import os
 import unittest
+from types import SimpleNamespace
 
-from angr.ailment import Manager
+from angr.ailment import Block, Manager
+from angr.ailment.expression import (
+    BinaryOp,
+    BinaryOpKind,
+    Call,
+    Const,
+    MultiStatementExpression,
+    VirtualVariable,
+    VirtualVariableCategory,
+)
+from angr.ailment.statement import Assignment, Store
 from angr.analyses.decompiler.counters.seq_cf_structure_counter import ControlFlowStructureCounter
 from angr.analyses.decompiler.optimization_passes.lowered_switch_simplifier import LoweredSwitchSimplifier
 from angr.analyses.decompiler.optimization_passes.optimization_pass import StructuringOptimizationPass
 from angr.analyses.decompiler.region_simplifiers import REGION_SIMPLIFICATION_PASSES
+from angr.analyses.decompiler.region_simplifiers.passes import OneUseExpressionFolding
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
 from angr.analyses.decompiler.structurer_nodes import (
     CascadingConditionNode,
@@ -52,6 +64,39 @@ class TestRegionSimplificationPasses(unittest.TestCase):
         assert names.index("GotoSimplification") < names.index("OneUseExpressionFolding")
         assert StructuringOptimizationPass.PROBE_STRUCTURE_ONLY is True
         assert LoweredSwitchSimplifier.PROBE_STRUCTURE_ONLY is False
+
+    def test_call_in_loop_condition_is_not_folded(self):
+        def vv(idx: int, varid: int) -> VirtualVariable:
+            return VirtualVariable(idx, varid, 32, VirtualVariableCategory.REGISTER, oident=4 * varid)
+
+        ins = {"ins_addr": 0x1000}
+        call = Call(1, Const(2, 0x2000, 32), args=[vv(3, 5)], bits=32, **ins)
+        inner = MultiStatementExpression(
+            10,
+            [Assignment(11, vv(12, 2), BinaryOp(13, BinaryOpKind.Add, [vv(14, 5), vv(15, 1)], False, bits=32), **ins)],
+            BinaryOp(16, BinaryOpKind.CmpLT, [vv(17, 2), vv(18, 6)], False, bits=1),
+            **ins,
+        )
+        cond = MultiStatementExpression(
+            20,
+            [
+                Assignment(21, vv(22, 1), call, **ins),
+                Store(23, vv(24, 7), vv(25, 8), 4, "Iend_LE", **ins),
+            ],
+            inner,
+            **ins,
+        )
+        loop = LoopNode("do-while", cond, SequenceNode(0x1000, nodes=[Block(0x1000, 4, statements=[])]), addr=0x1000)
+        region = SequenceNode(0x1000, nodes=[loop])
+
+        simplifier = SimpleNamespace(arg_vvars=set(), ail_manager=Manager())
+        OneUseExpressionFolding().run(simplifier, region)  # type: ignore[arg-type]
+
+        assert isinstance(loop.condition, MultiStatementExpression)
+        text = str(loop.condition)
+        assert text.count("Call(") == 1
+        assert "vvar_1{r4|4b} = Call(" in text
+        assert "Add vvar_1{r4|4b}" in text
 
     def test_structure_only_mode_keeps_structure_and_gotos(self):
         bin_path = os.path.join(test_location, "x86_64", "cfg_switches")
