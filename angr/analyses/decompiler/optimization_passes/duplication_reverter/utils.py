@@ -21,7 +21,7 @@ _l = logging.getLogger(name=__name__)
 
 def find_block_in_successors_by_addr(addr: int, block: ailment.Block, graph: nx.DiGraph) -> Block | None:
     for succ in graph.successors(block):
-        if addr in (succ.addr, succ.statements[0].tags["ins_addr"]):
+        if succ.addr == addr or (succ.statements and succ.statements[0].tags["ins_addr"] == addr):
             return succ
 
     return None

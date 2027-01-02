@@ -396,6 +396,29 @@ class AILMergeGraph:
 
         return False
 
+    def find_entry_by_original(self, block: Block) -> Block | None:
+        """
+        Find the merge block where an original block now begins, so that a predecessor entering there runs all of it:
+        its up split if it has one, else the merge block that holds it whole, else its match split, else its down
+        split. Entering at a later split skips the statements of the earlier ones.
+        """
+        entry, entry_rank = None, None
+        for merge_block, originals in self.merge_blocks_to_originals.items():
+            for og in originals:
+                if isinstance(og, AILBlockSplit):
+                    if og.original != block:
+                        continue
+                    rank = 0 if merge_block is og.up_split else 3 if merge_block is og.down_split else 2
+                elif og == block:
+                    rank = 1
+                else:
+                    continue
+
+                if entry_rank is None or rank < entry_rank:
+                    entry, entry_rank = merge_block, rank
+
+        return entry
+
     #
     # Private Functions
     #
