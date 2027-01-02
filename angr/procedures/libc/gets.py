@@ -5,12 +5,15 @@ import logging
 import angr
 from angr import claripy
 from angr.misc.ux import once
+from angr.procedures.libc._stdio import read_until
 from angr.storage.memory_mixins.address_concretization_mixin import MultiwriteAnnotation
 
 _l = logging.getLogger(name=__name__)
 
 
 class gets(angr.SimProcedure):
+    """Read a line from stdin using the state's configured size limit."""
+
     # pylint:disable=arguments-differ
 
     def run(self, dst):
@@ -27,18 +30,9 @@ class gets(angr.SimProcedure):
 
         max_size = self.state.libc.max_gets_size
 
-        # case 0: the data is concrete. we should read it a byte at a time since we can't seek for
-        # the newline and we don't have any notion of buffering in-memory
+        # case 1: the data and size are concrete
         if simfd.read_storage.concrete:
-            count = 0
-            while count < max_size - 1:
-                data, real_size = simfd.read_data(1)
-                if self.state.solver.is_true(real_size == 0):
-                    break
-                self.state.memory.store(dst + count, data)
-                count += 1
-                if self.state.solver.is_true(data == b"\n"):
-                    break
+            count, _ = read_until(self.state, simfd, dst, max_size - 1, claripy.BVV(b"\n"))
             self.state.memory.store(dst + count, b"\0")
             return dst
 

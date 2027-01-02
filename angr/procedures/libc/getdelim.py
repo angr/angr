@@ -6,14 +6,13 @@ from cle.backends.externs.simdata.io_file import io_file_data_for_arch
 
 import angr
 from angr import claripy
+from angr.procedures.libc._stdio import read_until
 
 l = logging.getLogger(name=__name__)
 
 
 class getdelim(angr.SimProcedure):
-    # this code is modified from the 'fgets' implementation
-    #   to take an arbitrary delimiter
-    #   with no max size for concrete data
+    """Read an arbitrary delimited record, growing the caller's buffer as needed."""
 
     def _caller_buffer(self, line_ptrptr, len_ptr):
         """
@@ -41,8 +40,7 @@ class getdelim(angr.SimProcedure):
         if delim.symbolic:
             raise angr.SimProcedureError("I don't know how to handle a symbolic delimiter")
 
-        # case 1: the data is concrete. we should read it a byte at a time since we can't seek for
-        # the newline and we don't have any notion of buffering in-memory
+        # Keep the same buffer growth points, even if the delimiter fills the buffer exactly.
         if simfd.read_storage.concrete:
             if self.state.solver.is_true(simfd.eof()):
                 # End-of-file reached
@@ -56,17 +54,14 @@ class getdelim(angr.SimProcedure):
                 dst = self.inline_call(realloc, dst, size).ret_expr
 
             count = 0
+            delim_byte = delim[7:0]
             while True:
-                data, real_size = simfd.read_data(1)
-                if self.state.solver.is_true(real_size == 0):
-                    break
-                self.state.memory.store(dst + count, data)
-                count += 1
+                copied, done = read_until(self.state, simfd, dst + count, size - count, delim_byte)
+                count += copied
                 if count == size:
                     size = count + size + 1
                     dst = self.inline_call(realloc, dst, size).ret_expr
-                # glibc compares against (unsigned char)delim
-                if self.state.solver.is_true(data == delim[7:0]):
+                if done:
                     break
 
             self.state.memory.store(dst + count, b"\0")
