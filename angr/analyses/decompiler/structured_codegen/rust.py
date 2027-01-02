@@ -11,7 +11,6 @@ import archinfo
 
 from angr import ailment
 from angr.ailment import Block, Expr, Stmt, Tmp
-from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.expression import (
     Array,
     BinaryOp,
@@ -3645,7 +3644,7 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
         # if (node, is_expr) in self.ailexpr2cnode:
         #     return self.ailexpr2cnode[(node, is_expr)]
 
-        handler: Callable | None = self._handlers.get(_dispatch_key(node), None)
+        handler: Callable | None = self._handlers.get(type(node), None)
         if handler is not None:
             if isinstance(node, (Expr.Call, FunctionLikeMacro)):
                 # special case for Call

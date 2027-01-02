@@ -412,7 +412,7 @@ fn run<'py>(
     for s in stmts {
         match s {
             Current::Original(obj) => new_statements.append(obj)?,
-            Current::Rebuilt(s) => new_statements.append(Bound::new(py, s)?)?,
+            Current::Rebuilt(s) => new_statements.append(s.into_pyobject(py)?)?,
         }
     }
     let new_block = block.call_method0(intern!(py, "copy"))?;

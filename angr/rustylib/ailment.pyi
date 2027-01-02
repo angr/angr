@@ -4,10 +4,9 @@ data classes.
 The per-class hierarchy is collapsed into a single ``Expression``
 pyclass (wrapping the inline ``AilExpression`` / ``ExprInner`` fat
 enum) and a single ``Statement`` pyclass (wrapping ``AilStatement`` /
-``StmtInner``). Per-variant marker classes (``Const``, ``BinaryOp``,
-``Assignment``, ...) live on the Python side in
-``angr.ailment.expression`` and ``angr.ailment.statement`` and dispatch
-via metaclass ``__instancecheck__`` on the variant tag.
+``StmtInner``). The per-variant classes (``Const``, ``BinaryOp``,
+``Assignment``, ...) are data-less subclasses of those two, re-exported by
+``angr.ailment.expression`` and ``angr.ailment.statement``.
 
 The rustlib surface is intentionally minimal:
 
@@ -318,16 +317,12 @@ class RoundingMode:
 class Expression:
     """Universal AIL Expression pyclass.
 
-    Backs every per-variant Expression marker (Const, BinaryOp,
+    Base of every per-variant Expression class (Const, BinaryOp,
     Load, ...) via the inline ``ExprInner`` fat enum. The variant tag is
     exposed as the ``kind`` property; per-variant accessors below raise
     ``AttributeError`` when called on the wrong variant.
     """
 
-    # Constructors are the per-variant ``_new_*`` staticmethods below; the
-    # Python marker classes (``angr.ailment.expression.Const`` etc.)
-    # forward their constructor arguments to them. Statically the marker
-    # names alias this class, so accept anything here.
     def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
     # --- Header accessors (common to every variant) --------------------
@@ -357,150 +352,6 @@ class Expression:
     # duplicated onto each atom.
     @property
     def variable(self) -> Any | None: ...
-
-    # --- Variant factories ---------------------------------------------
-    # One per ``ExprInner`` variant; the Python marker classes
-    # (``angr.ailment.expression.Const`` etc.) forward to these.
-    @staticmethod
-    def _new_const(idx: int, value: Any, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_tmp(idx: int, tmp_idx: int, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_register(idx: int, reg_offset: int, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_iregister(
-        idx: int,
-        reg_offset: Expression,
-        bits: int,
-        *,
-        array_base: int = ...,
-        array_bias: int = ...,
-        array_nElems: int = ...,
-        array_shift: int = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_combo_register(idx: int, registers: Any, *, bits: int | None = ..., **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_phi(
-        idx: int, bits: int, src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]], **tags: Any
-    ) -> Expression: ...
-    @staticmethod
-    def _new_virtual_variable(
-        idx: int,
-        varid: int,
-        bits: int,
-        category: VirtualVariableCategory,
-        oident: Any | None = ...,
-        reg_vvars: Any | None = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_unary_op(
-        idx: int, op: UnaryOpKind, operand: Expression, bits: int | None = ..., **tags: Any
-    ) -> Expression: ...
-    @staticmethod
-    def _new_convert(
-        idx: int,
-        from_bits: int,
-        to_bits: int,
-        is_signed: bool,
-        operand: Expression,
-        from_type: ConvertType | None = ...,
-        to_type: ConvertType | None = ...,
-        rounding_mode: Expression | None = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_reinterpret(
-        idx: int,
-        from_bits: int,
-        from_type: str,
-        to_bits: int,
-        to_type: str,
-        operand: Expression,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_binary_op(
-        idx: int,
-        op: BinaryOpKind,
-        operands: Any,
-        signed: bool = ...,
-        *,
-        bits: int | None = ...,
-        rounding_mode: Expression | None = ...,
-        vector_count: int | None = ...,
-        vector_size: int | None = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_ite(idx: int, cond: Expression, iftrue: Expression, iffalse: Expression, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_extract(
-        idx: int, bits: int, base: Expression, offset: Expression, endness: str, **tags: Any
-    ) -> Expression: ...
-    @staticmethod
-    def _new_insert(
-        idx: int, base: Expression, offset: Expression, value: Expression, endness: str, **tags: Any
-    ) -> Expression: ...
-    @staticmethod
-    def _new_string_literal(idx: int, data: str, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_symbol(idx: int, name: str, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_base_pointer_offset(idx: int, bits: int, base: str, offset: Any, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_stack_base_offset(idx: int, bits: int, offset: Any, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_load(
-        idx: int,
-        addr: Expression,
-        size: int,
-        endness: str,
-        guard: Expression | None = ...,
-        alt: Expression | None = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_call(
-        idx: int,
-        target: Expression,
-        args: Any | None = ...,
-        bits: int | None = ...,
-        arg_vvars: Any | None = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_dirty_expression(
-        idx: int,
-        callee: str,
-        operands: Any,
-        guard: Expression | None = ...,
-        mfx: str | None = ...,
-        maddr: Expression | None = ...,
-        msize: int | None = ...,
-        bits: int = ...,
-        **tags: Any,
-    ) -> Expression: ...
-    @staticmethod
-    def _new_vex_ccall_expression(idx: int, callee: str, operands: Any, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_multi_statement_expression(idx: int, stmts: Any, expr: Expression, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_struct(idx: int, name: str, fields: Any, field_offsets: Any, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_rust_enum(idx: int, name: str, fields: Any, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_array(idx: int, elements: Any, bits: int, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_let(idx: int, defs: Any, src: Expression, **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_macro(idx: int, name: str, delimiter: str = ..., **tags: Any) -> Expression: ...
-    @staticmethod
-    def _new_function_like_macro(
-        idx: int, name: str, args: Any, bits: int | None = ..., delimiter: str = ..., **tags: Any
-    ) -> Expression: ...
 
     # --- Equality / hash / methods -------------------------------------
     def __hash__(self) -> int: ...
@@ -537,15 +388,11 @@ class Expression:
 class Statement:
     """Universal AIL Statement pyclass.
 
-    Backs every per-variant Statement marker (Assignment, Store,
+    Base of every per-variant Statement class (Assignment, Store,
     Jump, ...) via the inline ``StmtInner`` fat enum. Per-variant
     accessors raise ``AttributeError`` on the wrong variant.
     """
 
-    # Constructors are the per-variant ``_new_*`` staticmethods below; the
-    # Python marker classes (``angr.ailment.statement.Assignment`` etc.)
-    # forward their constructor arguments to them. Statically the marker
-    # names alias this class, so accept anything here.
     def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
     # --- Header accessors (common to every variant) -------------------
@@ -572,66 +419,6 @@ class Statement:
     @property
     def is_phi_assignment(self) -> bool:
         """True iff this is an SSA phi assignment: an ``Assignment`` whose ``dst`` is a ``VirtualVariable`` and whose ``src`` is a ``Phi``.  Cheap projection for the hot ``is_phi_assignment`` helpers in ``angr.utils.ail`` / ``angr.utils.ssa``: answers the question in one FFI call without materializing ``dst`` / ``src`` wrappers (each of which deep-clones its whole subtree)."""
-
-    # --- Variant factories ---------------------------------------------
-    # One per ``StmtInner`` variant; the Python marker classes
-    # (``angr.ailment.statement.Assignment`` etc.) forward to these.
-    @staticmethod
-    def _new_assignment(idx: int, dst: Expression, src: Expression, **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_weak_assignment(idx: int, dst: Expression, src: Expression, **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_label(idx: int, name: str, **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_store(
-        idx: int,
-        addr: Expression,
-        data: Expression,
-        size: int,
-        endness: str,
-        guard: Expression | None = ...,
-        **tags: Any,
-    ) -> Statement: ...
-    @staticmethod
-    def _new_jump(idx: int, target: Expression, target_idx: int = ..., **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_conditional_jump(
-        idx: int,
-        condition: Expression,
-        true_target: Expression | None,
-        false_target: Expression | None,
-        *,
-        true_target_idx: int = ...,
-        false_target_idx: int = ...,
-        **tags: Any,
-    ) -> Statement: ...
-    @staticmethod
-    def _new_side_effect_statement(
-        idx: int,
-        expr: Expression,
-        ret_expr: Expression | None = ...,
-        fp_ret_expr: Expression | None = ...,
-        **tags: Any,
-    ) -> Statement: ...
-    @staticmethod
-    def _new_return(idx: int, ret_exprs: Any, **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_cas(
-        idx: int,
-        addr: Expression,
-        data_lo: Expression,
-        data_hi: Expression | None,
-        expd_lo: Expression,
-        expd_hi: Expression | None,
-        old_lo: Expression,
-        old_hi: Expression | None,
-        endness: str,
-        **tags: Any,
-    ) -> Statement: ...
-    @staticmethod
-    def _new_dirty_statement(idx: int, dirty: Expression, **tags: Any) -> Statement: ...
-    @staticmethod
-    def _new_no_op(idx: int, **tags: Any) -> Statement: ...
 
     # --- Equality / hash / methods -------------------------------------
     def __hash__(self) -> int: ...
@@ -754,22 +541,18 @@ def _vexop_debug(op_int: int) -> dict[str, Any] | None:
     """Classify a VEX op integer via the Rust port; ``None`` if unsupported."""
 
 # ---------------------------------------------------------------------------
-# Expression variant marker classes
+# Expression variant classes
 # ---------------------------------------------------------------------------
 #
-# At runtime these are ``angr.ailment.expression`` marker classes whose
-# ``isinstance`` dispatches on the variant tag; every instance is really an
-# ``Expression``. For the type checker each variant subclasses ``Expression``
-# (directly, or via the ``Atom`` / ``Op`` union markers) so that ``isinstance``
-# narrows and constructors carry the right signature. All variant accessors are
-# inherited from ``Expression`` -- only the constructor and any class-level
-# marker attributes are declared here.
+# Data-less subclasses of ``Expression``, one per variant, plus the abstract
+# ``Atom`` and ``Op``. The accessors are implemented on ``Expression`` and raise
+# ``AttributeError`` on the wrong variant; each class declares those that apply.
 
 class Atom(Expression):
-    """isinstance-only union marker for atom-shaped expressions."""
+    """Abstract base of the atom-shaped expressions."""
 
 class Op(Expression):
-    """isinstance-only union marker for op-shaped expressions."""
+    """Abstract base of the op-shaped expressions."""
 
 # --- Atom subclasses -------------------------------------------------------
 
@@ -1073,7 +856,7 @@ class BasePointerOffset(Expression):
         """BasePointerOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, base: str, offset: Any, **tags: Any) -> None: ...
 
-class StackBaseOffset(Expression):
+class StackBaseOffset(BasePointerOffset):
     @property
     def base(self) -> Any:
         """StackBaseOffset.base (== ``"stack_base"``, the legacy contract)"""
@@ -1153,7 +936,7 @@ class Extract(Expression):
         self, idx: int | None, bits: int, base: Expression, offset: Expression, endness: str, **tags: Any
     ) -> None: ...
 
-class FunctionLikeMacro(Expression):
+class FunctionLikeMacro(Macro):
     @property
     def args(self) -> Any:
         """FunctionLikeMacro.args"""
@@ -1229,7 +1012,7 @@ class Load(Expression):
         **tags: Any,
     ) -> None: ...
 
-class Macro(Expression):
+class Macro(Call):
     @property
     def name(self) -> str:
         """Macro.name"""
@@ -1302,13 +1085,10 @@ class VEXCCallExpression(Expression):
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
 
 # ---------------------------------------------------------------------------
-# Statement variant marker classes
+# Statement variant classes
 # ---------------------------------------------------------------------------
 #
-# As with the expression variants above: runtime marker classes that all wrap a
-# single ``Statement`` pyclass; statically each subclasses ``Statement`` so
-# ``isinstance`` narrows and constructors carry the right signature. All variant
-# accessors are inherited from ``Statement``.
+# As with the expression variants above: data-less subclasses of ``Statement``.
 
 class Assignment(Statement):
     """Assignment statement: expr_a = expr_b"""

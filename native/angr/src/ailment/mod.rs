@@ -4,10 +4,9 @@
 //!
 //! There are two Python-facing pyclasses,
 //! ``Expression`` and ``Statement``, each wrapping an inline fat-enum
-//! (``ExprInner`` / ``StmtInner``) carrying per-variant data. Per-class
-//! marker types (``Const``, ``BinaryOp``, ``Assignment``, ...) live on
-//! the Python side and dispatch via metaclass ``__instancecheck__`` on
-//! the variant tag.
+//! (``ExprInner`` / ``StmtInner``) carrying per-variant data. The
+//! per-variant classes (``Const``, ``BinaryOp``, ``Assignment``, ...) are
+//! data-less subclasses of the two.
 
 pub mod ail_expr;
 pub mod ail_stmt;
@@ -75,12 +74,9 @@ pub fn ailment(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ops::AilUnaryOp>()?;
     m.add_class::<ops::AilBinaryOp>()?;
 
-    // Fat-enum pyclasses. ``Expression`` wraps the ``AilExpression``
-    // sum, ``Statement`` wraps the ``AilStatement`` sum. Per-variant
-    // marker classes live on the Python side; see
-    // ``angr/ailment/expression.py`` and ``angr/ailment/statement.py``.
-    m.add_class::<ail_expr::Expression>()?;
-    m.add_class::<ail_stmt::Statement>()?;
+    // ``Expression``, ``Statement`` and their per-variant subclasses.
+    ail_expr::Expression::register(m)?;
+    ail_stmt::Statement::register(m)?;
 
     // Block.
     m.add_class::<block::Block>()?;
