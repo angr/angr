@@ -15,6 +15,7 @@ use pyo3::types::{PyBytes, PyString};
 use rustc_hash::FxHashMap;
 
 use crate::cfg::scan::{LoaderSnapshot, PRINTABLE, Snapshot};
+use crate::gil_yield::GilYield;
 use crate::segmentlist::SegmentList;
 use crate::shared_borrow::SharedBorrow;
 
@@ -780,7 +781,10 @@ pub fn tidy_data_references<'py>(
     };
 
     // max sizes
+    let py = store.py();
+    let mut gil = GilYield::new(py)?;
     for (i, &data_addr) in keys.iter().enumerate() {
+        gil.poll(py);
         if !store.shared()?.inner.recs.contains_key(&data_addr) {
             return Err(missing(data_addr));
         }
@@ -845,6 +849,7 @@ pub fn tidy_data_references<'py>(
     let mut pos = 0usize;
     let mut pending: Option<u64> = None;
     loop {
+        gil.poll(py);
         let data_addr = match pending.take() {
             Some(a) => a,
             None if pos < keys.len() => {

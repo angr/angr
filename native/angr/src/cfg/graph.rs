@@ -1552,39 +1552,37 @@ impl Store {
     /// Write every dirty resident segment back (they stay resident). Each segment gets its own backend call, so
     /// that only one encoded segment is alive at a time.
     pub fn flush(&mut self) -> SResult<()> {
-        if self.backend.is_none() {
+        (0..self.slots.len()).try_for_each(|slot| self.flush_slot(slot))
+    }
+
+    /// Write a segment back if it is resident and dirty. It stays resident.
+    fn flush_slot(&mut self, slot: usize) -> SResult<()> {
+        if self.backend.is_none() || !matches!(&self.slots[slot], Slot::Resident(seg) if seg.dirty)
+        {
             return Ok(());
         }
-        let dirty: Vec<u32> = (0..self.slots.len())
-            .filter(|&i| matches!(&self.slots[i], Slot::Resident(seg) if seg.dirty))
-            .map(|i| i as u32)
-            .collect();
-        let mut start = 0;
-        while start < dirty.len() {
-            let end = start + self.write_back_batch(&dirty[start..], 1)?;
-            for &slot in &dirty[start..end] {
-                if let Slot::Resident(seg) = &mut self.slots[slot as usize] {
-                    seg.dirty = false;
-                }
-            }
-            start = end;
+        self.write_back_batch(&[slot as u32], 1)?;
+        if let Slot::Resident(seg) = &mut self.slots[slot] {
+            seg.dirty = false;
         }
         Ok(())
     }
 
     /// Rebuild every resident segment at exact capacity (drops Vec growth slack); ids are unchanged.
     pub fn compact(&mut self) -> SResult<()> {
-        for i in 0..self.slots.len() {
-            if let Slot::Resident(seg) = &mut self.slots[i] {
-                let mut rebuilt = Segment::from_payload(seg.to_payload())?;
-                rebuilt.by_addr.shrink_to_fit();
-                rebuilt.proxy_of.shrink_to_fit();
-                rebuilt.bytes = rebuilt.estimate_bytes();
-                rebuilt.dirty = seg.dirty;
-                rebuilt.last_used = seg.last_used;
-                self.resident_bytes = self.resident_bytes + rebuilt.bytes - seg.bytes;
-                **seg = rebuilt;
-            }
+        (0..self.slots.len()).try_for_each(|slot| self.compact_slot(slot))
+    }
+
+    fn compact_slot(&mut self, slot: usize) -> SResult<()> {
+        if let Slot::Resident(seg) = &mut self.slots[slot] {
+            let mut rebuilt = Segment::from_payload(seg.to_payload())?;
+            rebuilt.by_addr.shrink_to_fit();
+            rebuilt.proxy_of.shrink_to_fit();
+            rebuilt.bytes = rebuilt.estimate_bytes();
+            rebuilt.dirty = seg.dirty;
+            rebuilt.last_used = seg.last_used;
+            self.resident_bytes = self.resident_bytes + rebuilt.bytes - seg.bytes;
+            **seg = rebuilt;
         }
         Ok(())
     }
@@ -2883,6 +2881,37 @@ impl CfgGraph {
         })
     }
 
+    fn sole_boring_successors_of(&self, addrs: Vec<u64>) -> PyResult<Vec<(u64, Option<u64>)>> {
+        let mut g = self.lock()?;
+        let boring = g.store.jk_index.get("Ijk_Boring").copied();
+        let fakeret = g.store.jk_index.get("Ijk_FakeRet").copied();
+        let mut out = Vec::new();
+        for addr in addrs {
+            let Some(idx) = g.store.first_node_at_addr(addr)? else {
+                out.push((addr, None));
+                continue;
+            };
+            let mut count = 0;
+            let mut target = None;
+            for (dst, e) in g.store.out_edges_rec(idx)? {
+                let jk = (e.has(PRESENT_JUMPKIND) && e.jk != NO_JK).then_some(e.jk);
+                if jk.is_some() && jk == fakeret {
+                    continue;
+                }
+                count += 1;
+                if jk.is_some() && jk == boring {
+                    target = Some(dst);
+                }
+            }
+            if count == 1
+                && let Some(dst) = target
+            {
+                out.push((addr, Some(g.store.node_key(dst)?.0)));
+            }
+        }
+        Ok(out)
+    }
+
     fn wrap(py: Python<'_>, store: Store) -> CfgGraph {
         let jk_py = store
             .jumpkinds
@@ -3131,9 +3160,12 @@ impl CfgGraph {
         Ok(g.store.evict_beyond_budget(&[])?)
     }
 
-    pub fn flush(&self) -> PyResult<()> {
-        let mut g = self.lock()?;
-        Ok(g.store.flush()?)
+    pub fn flush(&self, py: Python<'_>) -> PyResult<()> {
+        let slots = self.lock()?.store.slots.len();
+        for slot in 0..slots {
+            py.detach(|| self.with_store(|s| s.flush_slot(slot)))?;
+        }
+        Ok(())
     }
 
     pub fn evict_all(&self) -> PyResult<()> {
@@ -3142,9 +3174,12 @@ impl CfgGraph {
     }
 
     /// Drop allocation slack in every resident segment (call once a graph stops changing).
-    pub fn compact(&self) -> PyResult<()> {
-        let mut g = self.lock()?;
-        Ok(g.store.compact()?)
+    pub fn compact(&self, py: Python<'_>) -> PyResult<()> {
+        let slots = self.lock()?.store.slots.len();
+        for slot in 0..slots {
+            py.detach(|| self.with_store(|s| s.compact_slot(slot)))?;
+        }
+        Ok(())
     }
 
     pub fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -3248,11 +3283,11 @@ impl CfgGraph {
     /// See `Store::funcs_with_last_ins_at`.
     pub fn funcs_with_last_ins_at(
         &self,
+        py: Python<'_>,
         ins_addrs: Vec<u64>,
         max_span: u64,
     ) -> PyResult<Option<Vec<u64>>> {
-        let mut g = self.lock()?;
-        Ok(g.store.funcs_with_last_ins_at(&ins_addrs, max_span)?)
+        py.detach(|| self.with_store(|s| s.funcs_with_last_ins_at(&ins_addrs, max_span)))
     }
 
     /// Keys of the first node at each address in `[min_start, addr]` whose block starts at or contains `addr`.
@@ -3665,35 +3700,12 @@ impl CfgGraph {
     /// Find the nodes whose only out-edge that is not a fake return is a Boring edge. Each address stands for the
     /// first node at the address. Returns `(addr, successor address)` for each node that is found, and `(addr, None)`
     /// for each address without a node.
-    pub fn sole_boring_successors(&self, addrs: Vec<u64>) -> PyResult<Vec<(u64, Option<u64>)>> {
-        let mut g = self.lock()?;
-        let boring = g.store.jk_index.get("Ijk_Boring").copied();
-        let fakeret = g.store.jk_index.get("Ijk_FakeRet").copied();
-        let mut out = Vec::new();
-        for addr in addrs {
-            let Some(idx) = g.store.first_node_at_addr(addr)? else {
-                out.push((addr, None));
-                continue;
-            };
-            let mut count = 0;
-            let mut target = None;
-            for (dst, e) in g.store.out_edges_rec(idx)? {
-                let jk = (e.has(PRESENT_JUMPKIND) && e.jk != NO_JK).then_some(e.jk);
-                if jk.is_some() && jk == fakeret {
-                    continue;
-                }
-                count += 1;
-                if jk.is_some() && jk == boring {
-                    target = Some(dst);
-                }
-            }
-            if count == 1
-                && let Some(dst) = target
-            {
-                out.push((addr, Some(g.store.node_key(dst)?.0)));
-            }
-        }
-        Ok(out)
+    pub fn sole_boring_successors(
+        &self,
+        py: Python<'_>,
+        addrs: Vec<u64>,
+    ) -> PyResult<Vec<(u64, Option<u64>)>> {
+        py.detach(|| self.sole_boring_successors_of(addrs))
     }
 
     /// `(src, jumpkind)` of every in-edge.

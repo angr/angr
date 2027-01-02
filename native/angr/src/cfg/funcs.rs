@@ -23,6 +23,7 @@ use crate::cfg::graph::{
 use crate::cfg::scan::LoaderSnapshot;
 use crate::function_core::{FunctionCore, FunctionIndex};
 use crate::function_graph::{FunctionGraph, NodeKind, SiteKind};
+use crate::gil_yield::GilYield;
 use crate::recovery_functions::{
     CG_CALL, CG_EXCEPTION, CG_FAKERET, CG_TRANSITION, CallGraph, InfoValue, NodeSpec,
     RecoveryFunctions, X87_INFO_KEY,
@@ -225,6 +226,9 @@ pub struct FunctionsBuilder {
     /// what `begin_irrational_starts` collected
     irrational_starts: Option<IrrationalStarts>,
 }
+
+/// The number of nodes that we read under one lock of the graph.
+const NODE_CHUNK: usize = 1024;
 
 struct IrrationalStarts {
     /// the known functions that are not hooked and not syscalls, in ascending order
@@ -1137,7 +1141,9 @@ impl FunctionsBuilder {
 
     /// The loop over `predetermined_function_addrs` in `make_functions`.
     fn add_predetermined_all(&mut self, py: Python<'_>, addrs: Vec<u64>) -> PyResult<()> {
+        let mut gil = GilYield::new(py)?;
         for addr in addrs {
+            gil.poll(py);
             self.add_predetermined(py, addr)?;
         }
         Ok(())
@@ -1145,14 +1151,17 @@ impl FunctionsBuilder {
 
     /// `(addr, size, SimProcedure name)` of the call destination nodes, in node order.
     fn call_destination_keys(&self, py: Python<'_>) -> PyResult<Vec<NodeIdentity>> {
-        self.graph.bind(py).get().with_store(|s| {
-            let ids = s.call_destinations()?;
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                let (addr, size) = s.node_key(id)?;
-                out.push((addr, size, s.node_simprocedure_name(id)?));
-            }
-            Ok(out)
+        let graph = self.graph.bind(py).get();
+        py.detach(|| {
+            graph.with_store(|s| {
+                let ids = s.call_destinations()?;
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let (addr, size) = s.node_key(id)?;
+                    out.push((addr, size, s.node_simprocedure_name(id)?));
+                }
+                Ok(out)
+            })
         })
     }
 
@@ -1163,7 +1172,9 @@ impl FunctionsBuilder {
         let mut out = Vec::new();
         // (dst, dst address, whether the edge is a FakeRet edge, or None without a jumpkind)
         let mut edges: Vec<(u64, u64, Option<bool>)> = Vec::new();
+        let mut gil = GilYield::new(py)?;
         for key in keys {
+            gil.poll(py);
             let id = self
                 .find_node(py, key)?
                 .ok_or_else(|| PyKeyError::new_err(format!("no CFG node {key:?}")))?;
@@ -1291,23 +1302,26 @@ impl FunctionsBuilder {
         Ok(found)
     }
 
-    /// `_graph_bfs_custom` from each start key in turn. `has_return` is `model._block_addrs_with_return`;
-    /// `progress(i)` is called before each start when given.
+    /// `_graph_bfs_custom` from each start key in the order of their addresses. `has_return` is
+    /// `model._block_addrs_with_return`; `progress(i)` is called before each start when given.
     #[pyo3(signature = (starts, has_return, progress=None))]
     fn traverse(
         &mut self,
         py: Python<'_>,
-        starts: Vec<Key>,
+        mut starts: Vec<Key>,
         has_return: &Bound<'_, PySet>,
         progress: Option<Py<PyAny>>,
     ) -> PyResult<()> {
+        py.detach(|| starts.sort_by_key(|k| k.0));
         let mut ret: FxHashSet<u64> = FxHashSet::default();
         for a in has_return.iter() {
             if let Ok(a) = a.extract::<u64>() {
                 ret.insert(a);
             }
         }
+        let mut gil = GilYield::new(py)?;
         for (i, key) in starts.into_iter().enumerate() {
+            gil.poll(py);
             if let Some(p) = &progress {
                 p.call1(py, (i,))?;
             }
@@ -1332,28 +1346,39 @@ impl FunctionsBuilder {
         let known_addrs: Vec<u64> = self.known.borrow(py).funcs.keys().copied().collect();
         let traversed = &self.traversed;
         let b2f = &self.b2f;
-        let mut ids: Vec<(u64, i64, u64)> = self.graph.bind(py).get().with_store(|s| {
-            let mut seen: FxHashSet<u64> = FxHashSet::default();
-            let mut out = Vec::new();
-            for a in known_addrs {
-                if let Some(id) = s.first_node_at_addr(a)? {
-                    let (addr, size) = s.node_key(id)?;
-                    if !b2f.contains(addr) && seen.insert(id) {
-                        out.push((addr, size, id));
+        let graph = self.graph.bind(py).get();
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
+        let mut ids: Vec<(u64, i64, u64)> = Vec::new();
+        let mut gil = GilYield::new(py)?;
+        for chunk in known_addrs.chunks(NODE_CHUNK) {
+            graph.with_store(|s| {
+                for &a in chunk {
+                    if let Some(id) = s.first_node_at_addr(a)? {
+                        let (addr, size) = s.node_key(id)?;
+                        if !b2f.contains(addr) && seen.insert(id) {
+                            ids.push((addr, size, id));
+                        }
                     }
                 }
-            }
-            for id in s.nodes() {
-                if traversed.contains(id) || s.node_func(id)?.is_none() {
-                    continue;
+                Ok(())
+            })?;
+            gil.poll(py);
+        }
+        for chunk in graph.with_store(|s| Ok(s.nodes()))?.chunks(NODE_CHUNK) {
+            graph.with_store(|s| {
+                for &id in chunk {
+                    if traversed.contains(id) || s.node_func(id)?.is_none() {
+                        continue;
+                    }
+                    if seen.insert(id) {
+                        let (addr, size) = s.node_key(id)?;
+                        ids.push((addr, size, id));
+                    }
                 }
-                if seen.insert(id) {
-                    let (addr, size) = s.node_key(id)?;
-                    out.push((addr, size, id));
-                }
-            }
-            Ok(out)
-        })?;
+                Ok(())
+            })?;
+            gil.poll(py);
+        }
         ids.sort_by_key(|&(a, s, _)| (a, s));
         let ambiguous = ids.windows(2).any(|w| w[0].0 == w[1].0);
         Ok((ids.into_iter().map(|(a, s, _)| (a, s)).collect(), ambiguous))
@@ -1366,27 +1391,37 @@ impl FunctionsBuilder {
         py: Python<'_>,
         removed: FxHashSet<u64>,
     ) -> PyResult<Vec<(u64, i64, Option<String>)>> {
-        let known = self.known.borrow(py);
-        self.graph.bind(py).get().with_store(|s| {
-            let mut out = Vec::new();
-            for (addr, size) in s.node_keys()? {
-                if known.funcs.contains_key(&addr) || removed.contains(&addr) {
-                    let name = match s.find_node(addr, size)? {
-                        Some(id) => s.node_simprocedure_name(id)?,
-                        None => None,
-                    };
-                    out.push((addr, size, name));
+        let graph = self.graph.bind(py).get();
+        let keys = py.detach(|| graph.with_store(|s| s.node_keys()))?;
+        let mut out = Vec::new();
+        let mut gil = GilYield::new(py)?;
+        for chunk in keys.chunks(NODE_CHUNK) {
+            let known = self.known.borrow(py);
+            graph.with_store(|s| {
+                for &(addr, size) in chunk {
+                    if known.funcs.contains_key(&addr) || removed.contains(&addr) {
+                        let name = match s.find_node(addr, size)? {
+                            Some(id) => s.node_simprocedure_name(id)?,
+                            None => None,
+                        };
+                        out.push((addr, size, name));
+                    }
                 }
-            }
-            Ok(out)
-        })
+                Ok(())
+            })?;
+            drop(known);
+            gil.poll(py);
+        }
+        Ok(out)
     }
 
     /// Addresses of the new functions that have no startpoint, in creation order.
     fn empty_functions(&self, py: Python<'_>) -> PyResult<Vec<u64>> {
-        let st = self.store.borrow(py);
         let mut out = Vec::new();
+        let mut gil = GilYield::new(py)?;
         for &addr in &self.order {
+            gil.poll(py);
+            let st = self.store.borrow(py);
             if st.rec(addr)?.graph.borrow(py).get_startpoint().is_none() {
                 out.push(addr);
             }
@@ -1515,7 +1550,9 @@ impl FunctionsBuilder {
         let end = self.order.len().min(self.taken + count);
         let mut plain_funcs = Vec::with_capacity(end - self.taken);
         let mut others = Vec::new();
+        let mut gil = GilYield::new(py)?;
         for i in self.taken..end {
+            gil.poll(py);
             let addr = self.order[i];
             let r = self
                 .store
@@ -1640,9 +1677,16 @@ impl FunctionsBuilder {
         index: &Bound<'_, FunctionIndex>,
         others: Vec<PyRef<'_, FunctionCore>>,
     ) -> PyResult<()> {
-        let mut index = index.shared_mut()?;
+        let index_ref = index;
+        let mut index = index_ref.shared_mut()?;
         let mut others = others.into_iter();
+        let mut gil = GilYield::new(py)?;
         for p in self.pending.drain(..) {
+            if gil.due() {
+                drop(index);
+                gil.release(py);
+                index = index_ref.shared_mut()?;
+            }
             let Some(meta) = p.record else {
                 let func = others.next().filter(|f| f.addr == p.addr).ok_or_else(|| {
                     PyValueError::new_err(format!("function {:#x} is expected", p.addr))
@@ -1706,23 +1750,29 @@ impl FunctionsBuilder {
     ) -> PyResult<Vec<(u64, bool)>> {
         let b2f = &self.b2f;
         let mut x87: IndexMap<u64, bool> = IndexMap::new();
-        self.graph.bind(py).get().with_store(|s| {
-            for id in s.nodes() {
-                let (addr, _) = s.node_key(id)?;
-                let Some(f) = b2f.get(addr) else {
-                    continue;
-                };
-                if s.node_func(id)? != Some(f) {
-                    s.set_node_func(id, Some(f))?;
-                    s.set_node_name(id, None)?;
+        let graph = self.graph.bind(py).get();
+        let ids = graph.with_store(|s| Ok(s.nodes()))?;
+        let mut gil = GilYield::new(py)?;
+        for chunk in ids.chunks(NODE_CHUNK) {
+            graph.with_store(|s| {
+                for &id in chunk {
+                    let (addr, _) = s.node_key(id)?;
+                    let Some(f) = b2f.get(addr) else {
+                        continue;
+                    };
+                    if s.node_func(id)? != Some(f) {
+                        s.set_node_func(id, Some(f))?;
+                        s.set_node_name(id, None)?;
+                    }
+                    if tracks_x87 {
+                        *x87.entry(f).or_default() |=
+                            uses_x87_stack_of(s.node_flags(id)?) != Some(false);
+                    }
                 }
-                if tracks_x87 {
-                    *x87.entry(f).or_default() |=
-                        uses_x87_stack_of(s.node_flags(id)?) != Some(false);
-                }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
+            gil.poll(py);
+        }
         Ok(x87.into_iter().collect())
     }
 

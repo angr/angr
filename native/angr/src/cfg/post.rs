@@ -343,6 +343,7 @@ impl OverlapScan {
                         x86_snapshot=None, x86_64=false))]
     #[expect(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         graph: &CfgGraph,
         hooked: HashSet<u64>,
         plt_stubs: HashSet<u64>,
@@ -353,8 +354,11 @@ impl OverlapScan {
         x86_snapshot: Option<&Bound<'_, LoaderSnapshot>>,
         x86_64: bool,
     ) -> PyResult<Self> {
-        let mut keys = graph.with_store(|s| s.node_keys())?;
-        keys.sort_unstable();
+        let keys = py.detach(|| -> PyResult<Vec<Key>> {
+            let mut keys = graph.with_store(|s| s.node_keys())?;
+            keys.sort_unstable();
+            Ok(keys)
+        })?;
         Ok(OverlapScan {
             keys,
             head_pos: 0,
@@ -417,9 +421,9 @@ impl OverlapScan {
     }
 
     /// Adds the keys of the nodes created by the first walk; the second walk visits all keys in order.
-    fn append_keys(&mut self, keys: Vec<Key>) {
+    fn append_keys(&mut self, py: Python<'_>, keys: Vec<Key>) {
         self.keys.extend(keys);
-        self.keys.sort();
+        py.detach(|| self.keys.sort());
     }
 
     /// The next overlapping `(a_key, b_key, big_nop)` that Python must handle; `resolve` must be called before
@@ -588,14 +592,15 @@ unsafe extern "C" {
 /// Asks the allocator to return freed heap memory to the operating system. Returns whether it did anything.
 /// Only glibc has this; elsewhere the function does nothing and returns False.
 #[pyfunction]
-fn release_freed_heap() -> bool {
+fn release_freed_heap(py: Python<'_>) -> bool {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // SAFETY: malloc_trim takes no pointers and may be called at any time
-        unsafe { malloc_trim(0) != 0 }
+        py.detach(|| unsafe { malloc_trim(0) != 0 })
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
     {
+        let _ = py;
         false
     }
 }

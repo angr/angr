@@ -16,6 +16,7 @@ use crate::cfg::graph::{
     BYTES_NONE, CfgGraph, EdgeRec, NodeFields, PRESENT_INS_ADDR, PRESENT_JUMPKIND,
 };
 use crate::cfg::scan::signed_distance;
+use crate::gil_yield::GilYield;
 use crate::ordered_map::OrderedMap;
 
 type Key = (u64, i64);
@@ -216,6 +217,9 @@ struct Normalizer<'py> {
     warnings: Vec<(u8, u64, u64)>,
 }
 
+/// The number of nodes after which `corner_case` may release the GIL.
+const CORNER_CASE_CHUNK: usize = 1024;
+
 /// warning kinds
 const WARN_NO_INS_ADDR: u8 = 0;
 const WARN_OVERLAP: u8 = 1;
@@ -351,7 +355,8 @@ impl<'py> Normalizer<'py> {
 
     fn run(&mut self) -> PyResult<()> {
         // bucket the nodes by end address
-        let briefs = self.graph.with_store(|st| st.node_briefs())?;
+        let graph = self.graph;
+        let briefs = self.py.detach(|| graph.with_store(|st| st.node_briefs()))?;
         self.objs.reserve_exact(briefs.len());
         self.seqs.reserve_exact(briefs.len());
         for &(seq, id, addr, size) in &briefs {
@@ -363,15 +368,18 @@ impl<'py> Normalizer<'py> {
             });
         }
         drop(briefs);
-        let mut by_end: Vec<(u64, u32)> = self
-            .objs
-            .iter()
-            .enumerate()
-            // An empty node does not cover any byte, so we do not treat it as an overlapping block
-            .filter(|(_, o)| o.size != 0)
-            .map(|(h, o)| (o.end(), h as u32))
-            .collect();
-        by_end.sort_unstable();
+        let objs = &self.objs;
+        let mut by_end: Vec<(u64, u32)> = self.py.detach(|| {
+            let mut by_end: Vec<(u64, u32)> = objs
+                .iter()
+                .enumerate()
+                // An empty node does not cover any byte, so we do not treat it as an overlapping block
+                .filter(|(_, o)| o.size != 0)
+                .map(|(h, o)| (o.end(), h as u32))
+                .collect();
+            by_end.sort_unstable();
+            by_end
+        });
         // ends with several nodes, in the order in which their second node was inserted
         let mut groups: Vec<&[(u64, u32)]> = by_end
             .chunk_by(|a, b| a.0 == b.0)
@@ -382,14 +390,20 @@ impl<'py> Normalizer<'py> {
             self.end_to_nodes
                 .insert(g[0].0, g.iter().map(|e| e.1 as usize).collect());
         }
-        by_end.retain(|e| !self.end_to_nodes.contains_key(&e.0));
-        by_end.shrink_to_fit();
+        let end_to_nodes = &self.end_to_nodes;
+        by_end = self.py.detach(|| {
+            by_end.retain(|e| !end_to_nodes.contains_key(&e.0));
+            by_end.shrink_to_fit();
+            by_end
+        });
         self.smallest.base = by_end;
 
+        let mut gil = GilYield::new(self.py)?;
         while !self.end_to_nodes.is_empty() {
             let snapshot: Vec<u64> = self.end_to_nodes.keys().copied().collect();
             let mut progressed = false;
             for key in snapshot {
+                gil.poll(self.py);
                 let list = self.end_to_nodes.get_or_insert_default(key).clone();
                 if list.len() <= 1 {
                     continue;
@@ -444,7 +458,7 @@ impl<'py> Normalizer<'py> {
                 }
                 self.drop_group_fields();
                 if self.end_to_nodes.is_empty() {
-                    self.corner_case();
+                    self.corner_case(&mut gil);
                 }
             }
             if !progressed {
@@ -643,15 +657,21 @@ impl<'py> Normalizer<'py> {
     }
 
     /// Overlapping smallest nodes with different end addresses (blocks cut short by the VEX limits).
-    fn corner_case(&mut self) {
+    fn corner_case(&mut self, gil: &mut GilYield) {
         // sorted(smallest_nodes.values(), key=addr): nodes at one address stay in dict order
-        let mut lst: Vec<(u64, u64, usize)> = self
-            .smallest
-            .entries()
-            .map(|(pos, h)| (self.objs[h].addr, pos, h))
-            .collect();
-        lst.sort_unstable();
+        let (objs, smallest) = (&self.objs, &self.smallest);
+        let lst: Vec<(u64, u64, usize)> = self.py.detach(|| {
+            let mut lst: Vec<(u64, u64, usize)> = smallest
+                .entries()
+                .map(|(pos, h)| (objs[h].addr, pos, h))
+                .collect();
+            lst.sort_unstable();
+            lst
+        });
         for i in 0..lst.len().saturating_sub(1) {
+            if i % CORNER_CASE_CHUNK == 0 {
+                gil.poll(self.py);
+            }
             let (node, next) = (lst[i].2, lst[i + 1].2);
             let (na, ns) = self.objs[node].key();
             let nxa = self.objs[next].addr;
