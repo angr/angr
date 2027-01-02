@@ -42,6 +42,7 @@ use crate::cfg::scan::{
     signed_distance,
 };
 use crate::function_graph::NodeKind;
+use crate::gil_yield::GilYield;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
 use crate::recovery_functions::{InfoValue, NodeSpec, RecoveryFunctions};
@@ -3604,9 +3605,15 @@ impl BlockScanner {
             return Ok(code);
         }
         let mut processed: u64 = 0;
+        let mut gil = GilYield::new(py)?;
         let result = loop {
             if self.abort.get().0.load(Ordering::Relaxed) {
                 break RUN_SLICE_END;
+            }
+            if gil.due() {
+                self.enter_python(ctx, false)?;
+                gil.release(py);
+                self.leave_python(ctx)?;
             }
             let front = self.scan.bind(py).borrow().queue.front().cloned();
             let rec = match front {

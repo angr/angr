@@ -2440,8 +2440,8 @@ class CFGBase(Analysis):
             tmp_functions.release_graphs()
 
         has_return = self.model._block_addrs_with_return
-        start_keys = [fn.key for fn in sorted(function_nodes, key=lambda n: n.addr)]
-        function_nodes.clear()
+        # `traverse` visits the start keys in the order of their addresses
+        start_keys = [function_nodes.pop().key for _ in range(len(function_nodes))]
         builder.traverse(start_keys, has_return, _progress(50.0, 90.0, len(start_keys)))
         del start_keys
 

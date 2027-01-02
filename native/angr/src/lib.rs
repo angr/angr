@@ -8,6 +8,7 @@ pub mod function_core;
 pub mod function_graph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fuzzer;
+pub(crate) mod gil_yield;
 pub mod graph_utils;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod icicle;

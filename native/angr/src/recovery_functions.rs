@@ -25,6 +25,7 @@ use crate::function_graph::{
     EdgeKind, EndpointKind, FunctionGraph, NodeKind, PRESENT_CONFIRMED, PRESENT_INS_ADDR,
     PRESENT_OUTSIDE, PRESENT_STMT_IDX, PRESENT_TYPE, SiteKind,
 };
+use crate::gil_yield::GilYield;
 use crate::ordered_map::OrderedMap;
 use crate::shared_borrow::SharedBorrow;
 
@@ -1511,15 +1512,28 @@ impl RecoveryFunctions {
 
     /// Drops the graph of every function and the callgraph; all functions then share one empty graph. For a store
     /// that is only read for its addresses and flags from here on.
-    pub fn drop_graphs(&mut self, py: Python<'_>) -> PyResult<()> {
+    pub fn drop_graphs(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
         let empty = FunctionGraph::untracked(py, FunctionGraph::new(0))?;
-        for rec in self.funcs.values_mut() {
-            rec.graph = empty.clone_ref(py);
-            rec.generation += 1;
-            rec.log = Vec::new();
-            rec.log_enabled = false;
+        let mut graphs = Vec::new();
+        let callgraph = {
+            let mut this = slf.shared_mut()?;
+            graphs.reserve_exact(this.funcs.len());
+            for rec in this.funcs.values_mut() {
+                graphs.push(std::mem::replace(&mut rec.graph, empty.clone_ref(py)));
+                rec.generation += 1;
+                rec.log = Vec::new();
+                rec.log_enabled = false;
+            }
+            std::mem::take(&mut this.callgraph)
+        };
+        // We free the graphs after the borrow ends so that other threads can use the store in the meantime
+        py.detach(|| drop(callgraph));
+        let mut gil = GilYield::new(py)?;
+        for graph in graphs {
+            drop(graph);
+            gil.poll(py);
         }
-        self.callgraph = CallGraph::default();
         Ok(())
     }
 
