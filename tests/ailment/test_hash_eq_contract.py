@@ -14,6 +14,7 @@ regression-tested here:
 
 from __future__ import annotations
 
+import copy
 import struct
 import unittest
 
@@ -83,6 +84,7 @@ STMT_FACTORIES = {
     "Return": lambda i, k: su.Return(i, [k.c1]),
     "CAS": lambda i, k: su.CAS(i, k.addr, k.c1, None, k.c1, None, k.c1, None, "Iend_LE"),
     "DirtyStatement": lambda i, k: su.DirtyStatement(i, k.dirty),
+    "NoOp": lambda i, k: su.NoOp(i),
 }
 
 
@@ -134,6 +136,29 @@ class TestHashEqContract(unittest.TestCase):
         b = su.Assignment(sidx, dst, src())
         assert a.likes(b), "the two should still be structurally alike"
         _assert_contract("Assignment/nested", a, b)
+
+    def test_noop(self):
+        """``NoOp`` has no payload, so two of them differ only by ``idx``."""
+        a, b = su.NoOp(ROOT, ins_addr=0x400000), su.NoOp(ROOT, ins_addr=0x400000)
+        assert a is not b
+        assert a == b and hash(a) == hash(b)
+        assert a.likes(b) and a.matches(b)
+        assert a == copy.copy(a) and a.likes(copy.copy(a))
+
+        # ``idx`` is observed by ``==`` only, like every other variant
+        other_idx = su.NoOp(ROOT + 1, ins_addr=0x400000)
+        assert a != other_idx
+        assert a.likes(other_idx) and a.matches(other_idx)
+        _assert_contract("NoOp/idx", a, other_idx)
+
+        assert su.NoOp(None) == su.NoOp(None)
+
+        # tags are not part of the comparison, as with every other statement
+        assert a == su.NoOp(ROOT, ins_addr=0x400004)
+
+        # never alike to another payload-free-looking variant
+        label = su.Label(ROOT, "L")
+        assert a != label and not a.likes(label) and not a.matches(label)
 
     def test_const_nan(self):
         """``likes`` calls any NaN equal to any NaN, so they must hash alike."""
