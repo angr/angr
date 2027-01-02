@@ -280,6 +280,29 @@ class TestRightShiftRendering(unittest.TestCase):
         expression = CBinaryOp("Shr", lhs, rhs, codegen=self.codegen)
         assert expression.c_repr() == "(unsigned int)(status()) >> (amount & 31)"
 
+    def test_shift_signedness_follows_how_c_reads_the_operand(self):
+        # `(int)a + 7` has the computed type unsigned int, from its unsigned constant, but C reads it as int
+        arch = self.codegen.project.arch
+        unsigned_int = SimTypeInt(signed=False).with_arch(arch)
+        a = _RenderedExpression("(int)a", SimTypeInt(signed=True).with_arch(arch), codegen=self.codegen)
+        three = CConstant(3, unsigned_int, codegen=self.codegen)
+        lhs = CBinaryOp("Add", a, CConstant(7, unsigned_int, codegen=self.codegen), codegen=self.codegen)
+        assert lhs.type == unsigned_int and int_operand_signedness(lhs) is True
+        assert CBinaryOp("Shr", lhs, three, codegen=self.codegen).c_repr() == "(unsigned int)((int)a + 7) >> 3"
+        # C types 0x80000000 as unsigned int, so this sum is unsigned int in C as well
+        lhs = CBinaryOp("Add", a, CConstant(0x80000000, unsigned_int, codegen=self.codegen), codegen=self.codegen)
+        assert int_operand_signedness(lhs) is False
+        assert CBinaryOp("Shr", lhs, three, codegen=self.codegen).c_repr() == "(int)a + 0x80000000 >> 3"
+        assert CBinaryOp("Sar", lhs, three, codegen=self.codegen).c_repr() == "(int)((int)a + 0x80000000) >> 3"
+        # ... but a long long operand is wider than unsigned int, so C reads that sum as long long
+        unsigned_long_long = SimTypeLongLong(signed=False).with_arch(arch)
+        b = _RenderedExpression("b", SimTypeLongLong(signed=True).with_arch(arch), codegen=self.codegen)
+        lhs = CBinaryOp("Add", b, CConstant(0x80000000, unsigned_long_long, codegen=self.codegen), codegen=self.codegen)
+        assert int_operand_signedness(lhs) is True
+        assert (
+            CBinaryOp("Shr", lhs, three, codegen=self.codegen).c_repr() == "(unsigned long long)(b + 0x80000000) >> 3"
+        )
+
     def test_same_precedence_rhs_is_parenthesized(self):
         # a < (b < c) and a << (b << c) are not a < b < c / a << b << c; a + (b + c) needs no parentheses
         value_type = SimTypeInt(signed=False).with_arch(self.codegen.project.arch)
@@ -319,6 +342,20 @@ class TestRightShiftRendering(unittest.TestCase):
                 assert text.count(f"signed_status{width}(") == 1
                 assert source.prototype == prototype
                 assert not result.structuring_failures
+
+    def test_decompile_round_up_logical_shift(self):
+        # sub_406670 rounds a 32-bit field up to a multiple of 16: add rax, 0xf; shr rax, 4; shl rax, 4. The sum
+        # prints as `(int)v18[4] + 15`, which C reads as int, so the logical shift needs an unsigned operand.
+        project = angr.Project(os.path.join(test_location, "x86_64", "decompiler", "ffs"), auto_load_libs=False)
+        cfg = project.analyses.CFGFast(normalize=True, data_references=True)
+        project.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        result = project.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(
+            cfg.kb.functions[0x406670], cfg=cfg.model
+        )
+        assert result.codegen is not None and result.codegen.text is not None
+        text = result.codegen.text
+        assert re.search(r"\(\(unsigned int\)\(\(int\)\w+\[4\] \+ 15\) >> 4\) \* 16;", text) is not None
+        assert re.search(r"\(\(int\)\w+\[4\] \+ 15 >> 4\)", text) is None
 
 
 class TestDivisionRendering(unittest.TestCase):
