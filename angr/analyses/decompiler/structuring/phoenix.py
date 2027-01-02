@@ -2029,7 +2029,7 @@ class PhoenixStructurer(StructurerBase):
         case_nodes: set[int] = set()
         # cases targeting the region head or the switch head become gotos (see _switch_build_cases)
         goto_case_addrs = {self._region.head.addr, node.addr}
-        for _, _, case_target_addr, case_target_idx, _ in last_stmt.case_addrs:
+        for _, case_target_addr, case_target_idx, _ in last_stmt.case_addrs:
             case_nodes.add(case_target_addr)
             if case_target_addr in goto_case_addrs:
                 continue
@@ -2044,7 +2044,7 @@ class PhoenixStructurer(StructurerBase):
         node_default_addr = None
         node_default_idx: int | EllipsisType = ...
         case_entries: dict[int, int | tuple[int, int]] = {}
-        for _, case_value, case_target_addr, case_target_idx, _ in last_stmt.case_addrs:
+        for case_value, case_target_addr, case_target_idx, _ in last_stmt.case_addrs:
             if isinstance(case_value, str):
                 if case_value == "default":
                     node_default_addr = case_target_addr
@@ -4436,7 +4436,7 @@ class PhoenixStructurer(StructurerBase):
             # the jump already goes to dst
             pass
         elif isinstance(last_stmt, IncompleteSwitchCaseHeadStatement) and any(
-            case_target_addr == target_addr for _, _, case_target_addr, _, _ in last_stmt.case_addrs
+            case_target_addr == target_addr for _, case_target_addr, _, _ in last_stmt.case_addrs
         ):
             # the switch head keeps the case; _switch_build_cases() emits a goto for the detached entry
             pass
@@ -4567,7 +4567,7 @@ class PhoenixStructurer(StructurerBase):
                 )
                 or (
                     isinstance(last_stmt, IncompleteSwitchCaseHeadStatement)
-                    and any(case_addr == dst_addr for _, _, _, _, case_addr in last_stmt.case_addrs)
+                    and any(case_addr == dst_addr for _, _, _, case_addr in last_stmt.case_addrs)
                 )
             )
 

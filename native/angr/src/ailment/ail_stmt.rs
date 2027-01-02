@@ -20,7 +20,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::ailment::ail_expr::{AilExpression, Expression};
-use crate::ailment::block::Block;
 use crate::ailment::enums::StatementKind;
 use crate::ailment::tags::{Tags, TagsView};
 use crate::ailment::{CmpMode, hash_of};
@@ -38,43 +37,9 @@ pub enum SwitchCaseValue {
     Symbol(String),
 }
 
-/// The comparison block a case was recovered from. It is a live Python object that is usually
-/// no longer in the graph; the structurer puts it back when it has to undo the switch. It
-/// serializes as the block itself and takes no part in statement comparison.
-#[derive(Clone, Debug, FromPyObject, IntoPyObject)]
-pub struct SwitchCmpNode(Py<Block>);
-
-impl Serialize for SwitchCmpNode {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        Python::attach(|py| {
-            let bytes = self.0.borrow(py).to_bytes(py);
-            bytes
-                .map_err(serde::ser::Error::custom)?
-                .as_bytes()
-                .serialize(s)
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for SwitchCmpNode {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let data = Vec::<u8>::deserialize(d)?;
-        Python::attach(|py| Block::from_bytes(&py.get_type::<Block>(), py, &data))
-            .map(Self)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-/// ``(cmp_node, value, target_addr, target_idx, next_addr)``: the original comparison node, the
-/// case label, the address and index of the case node, and the address of the next comparison
-/// node.
-pub type SwitchCase = (
-    Option<SwitchCmpNode>,
-    SwitchCaseValue,
-    i64,
-    Option<i64>,
-    Option<i64>,
-);
+/// ``(value, target_addr, target_idx, next_addr)``: the case label, the address and index of the
+/// case node, and the address of the next comparison node.
+pub type SwitchCase = (SwitchCaseValue, i64, Option<i64>, Option<i64>);
 
 // ---------------------------------------------------------------------------
 // StmtInner -- fat enum, one arm per legacy Statement subclass
@@ -735,10 +700,7 @@ impl AilStatement {
                     switch_variable: b_v,
                     cases: b_c,
                 },
-            ) => {
-                let key = |c: &'_ SwitchCase| (c.1.clone(), c.2, c.3, c.4);
-                a_v.cmp_ail::<MODE>(b_v) && a_c.iter().map(key).eq(b_c.iter().map(key))
-            }
+            ) => a_v.cmp_ail::<MODE>(b_v) && a_c == b_c,
             _ => false,
         }
     }

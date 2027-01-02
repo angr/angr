@@ -5351,7 +5351,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         const_type = self.default_simtype_from_bits(bits, signed=False)
         condition_and_nodes = []
         default_goto = None
-        for _, case_value, target_addr, target_idx, _ in stmt.case_addrs:
+        for case_value, target_addr, target_idx, _ in stmt.case_addrs:
             goto = CGoto(target_addr, target_idx, tags=stmt.tags, codegen=self)
             if isinstance(case_value, str):
                 if case_value == "default":

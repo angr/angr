@@ -10,11 +10,7 @@ from angr.ailment import AILBlockViewer, BinaryOpKind, Block
 from angr.ailment.expression import BinaryOp, Const, Expression, Load, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, IncompleteSwitchCaseHeadStatement, Jump, Label
 from angr.analyses.decompiler.region_simplifiers.switch_cluster_simplifier import SwitchClusterFinder
-from angr.analyses.decompiler.structurer_nodes import (
-    MultiNode,
-    SequenceNode,
-)
-from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement, remove_last_statement
+from angr.analyses.decompiler.utils import first_nonlabel_nonphi_statement
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.utils.graph import GraphUtils, immediate_dominators
 from angr.utils.ssa import get_vvar_uselocs
@@ -309,7 +305,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                     self.out_graph = None
                     return False
 
-                case_addrs: list[tuple[Block, int | str, int, int | None, int]] = []
+                case_addrs: list[tuple[int | str, int, int | None, int]] = []
                 delayed_edges = []
                 # targets that are only reachable through a copied case node; the head must not get direct edges to
                 # these targets, or the direct edges would bypass the assignments held by the copied case nodes
@@ -328,17 +324,13 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                     group_key = (case.original_node, case.target, case.target_idx)
                     if case.value != "default" and group_key in group_entry:
                         emitted_target, emitted_target_idx = group_entry[group_key]
-                        case_addrs.append(
-                            (case.original_node, case.value, emitted_target, emitted_target_idx, case.next_addr)
-                        )
+                        case_addrs.append((case.value, emitted_target, emitted_target_idx, case.next_addr))
                     elif (
                         case is direct_default
                         or case.original_node is original_head
                         or all(isinstance(stmt, (Label, ConditionalJump)) for stmt in case.original_node.statements)
                     ):
-                        case_addrs.append(
-                            (case.original_node, case.value, case.target, case.target_idx, case.next_addr)
-                        )
+                        case_addrs.append((case.value, case.target, case.target_idx, case.next_addr))
                         group_entry[group_key] = (case.target, case.target_idx)
                     else:
                         statements: list = [
@@ -362,9 +354,7 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                             )
                         case_node_copy = self._block_copies[case.original_node][-1]
 
-                        case_addrs.append(
-                            (case_node_copy, case.value, case_node_copy.addr, case_node_copy.idx, case.next_addr)
-                        )
+                        case_addrs.append((case.value, case_node_copy.addr, case_node_copy.idx, case.next_addr))
                         group_entry[group_key] = (case_node_copy.addr, case_node_copy.idx)
 
                         # add this copied node into the graph
@@ -460,10 +450,10 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                     last_stmt: IncompleteSwitchCaseHeadStatement = head.statements[-1]
                     case_addrs = last_stmt.case_addrs
                     for idx, items in enumerate(case_addrs):
-                        cmp_node, case_value, target_addr, target_idx, next_addr = items
+                        case_value, target_addr, target_idx, next_addr = items
                         if target_addr == succ_node.addr and target_idx == succ_node.idx:
                             # update the block ID
-                            case_addrs[idx] = cmp_node, case_value, target_addr, node_copy.idx, next_addr
+                            case_addrs[idx] = case_value, target_addr, node_copy.idx, next_addr
                     head.statements[-1] = IncompleteSwitchCaseHeadStatement(
                         last_stmt.idx, last_stmt.switch_variable, case_addrs, **last_stmt.tags
                     )
@@ -1236,82 +1226,6 @@ class LoweredSwitchSimplifier(StructuringOptimizationPass):
                         )
 
         return None
-
-    @staticmethod
-    def restore_graph(
-        node, last_stmt: IncompleteSwitchCaseHeadStatement, graph: networkx.DiGraph, full_graph: networkx.DiGraph
-    ):
-        last_node = node
-        ca_default = [
-            (onode, value, target, target_idx, a)
-            for onode, value, target, target_idx, a in last_stmt.case_addrs
-            if value == "default"
-        ]
-        ca_others = [
-            (onode, value, target, target_idx, a)
-            for onode, value, target, target_idx, a in last_stmt.case_addrs
-            if value != "default"
-        ]
-
-        # non-default nodes
-        ca_others = {ca[0].addr: ca for ca in ca_others if ca[0] is not None}
-        # extract the AIL block from last_node
-        last_block = last_node
-        if isinstance(last_block, SequenceNode):
-            last_block = last_block.nodes[-1]
-        if isinstance(last_block, MultiNode):
-            last_block = last_block.nodes[-1]
-        assert isinstance(last_block, Block)
-        next_node_addr = last_block.addr
-
-        while next_node_addr is not None and next_node_addr in ca_others:
-            onode, _value, target, target_idx, next_node_addr = ca_others[next_node_addr]
-            assert onode is not None
-
-            if first_nonlabel_nonphi_statement(onode) is not onode.statements[-1]:
-                onode = onode.copy(statements=[onode.statements[-1]])
-
-            graph.add_edge(last_node, onode)
-            full_graph.add_edge(last_node, onode)
-
-            target_node = next(
-                iter(
-                    nn
-                    for nn in full_graph
-                    if nn.addr == target and (not isinstance(nn, (Block, MultiNode)) or nn.idx == target_idx)
-                )
-            )
-            graph.add_edge(onode, target_node)
-            full_graph.add_edge(onode, target_node)
-
-            if graph.has_edge(node, target_node):
-                graph.remove_edge(node, target_node)
-            if full_graph.has_edge(node, target_node):
-                full_graph.remove_edge(node, target_node)
-
-            # update last_node
-            last_node = onode
-
-        # default nodes
-        if ca_default:
-            onode, _value, target, target_idx, _ = ca_default[0]
-            default_target = next(
-                iter(
-                    nn
-                    for nn in full_graph
-                    if nn.addr == target and (not isinstance(nn, (Block, MultiNode)) or nn.idx == target_idx)
-                )
-            )
-            graph.add_edge(last_node, default_target)
-            full_graph.add_edge(last_node, default_target)
-
-            if graph.has_edge(node, default_target):
-                graph.remove_edge(node, default_target)
-            if full_graph.has_edge(node, default_target):
-                full_graph.remove_edge(node, default_target)
-
-        # all good - remove the last statement in node
-        remove_last_statement(node)
 
     @staticmethod
     def cases_issubset(cases_0: list[Case], cases_1: list[Case]) -> bool:

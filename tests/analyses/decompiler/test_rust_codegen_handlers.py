@@ -161,14 +161,13 @@ class TestRustCodegenHandlers(unittest.TestCase):
 
     def test_incomplete_switch_case_head_statement(self):
         m = self._manager()
-        case_blocks = [Block(0x400200 + i, 1, statements=[]) for i in range(2)]
         stmt = IncompleteSwitchCaseHeadStatement(
             m.next_atom(),
             self._vvar(m, 1),
             [
-                (case_blocks[0], 0, 0x400300, None, 0x400210),
-                (case_blocks[1], 1, 0x400400, None, 0x400220),
-                (None, "default", 0x400500, None, 0x400230),
+                (0, 0x400300, None, 0x400210),
+                (1, 0x400400, None, 0x400220),
+                ("default", 0x400500, None, 0x400230),
             ],
             ins_addr=0x400100,
         )

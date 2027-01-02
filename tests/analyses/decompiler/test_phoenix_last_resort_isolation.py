@@ -168,7 +168,7 @@ class TestPhoenixLastResortIsolation(unittest.TestCase):
 
     @staticmethod
     def _switch_head_block(m, addr, case_target_addrs):
-        case_addrs = [(None, value, target, None, target) for value, target in enumerate(case_target_addrs)]
+        case_addrs = [(value, target, None, target) for value, target in enumerate(case_target_addrs)]
         head = IncompleteSwitchCaseHeadStatement(
             m.next_atom(),
             Register(m.next_atom(), 16, 32),
