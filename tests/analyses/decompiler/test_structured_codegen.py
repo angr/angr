@@ -14,8 +14,10 @@ from types import SimpleNamespace
 import archinfo
 
 import angr
-from angr.ailment import Expr, Stmt
+from angr.ailment import BinaryOpKind, Expr, Stmt
+from angr.analyses.decompiler import Decompiler
 from angr.analyses.decompiler.optimization_passes import LoopConditionMSERewriter
+from angr.analyses.decompiler.structured_codegen.base import product_fits_operand_width
 from angr.analyses.decompiler.structured_codegen.c import (
     CITE,
     CAssignment,
@@ -36,6 +38,7 @@ from angr.analyses.decompiler.structured_codegen.c import (
     type_layout_key,
     type_to_c_repr_chunks,
 )
+from angr.analyses.decompiler.structured_codegen.c_serialize import parse_codegen, serialize_codegen
 from angr.calling_conventions import SimComboArg
 from angr.knowledge_plugins.functions.function import PrototypeSource
 from angr.sim_type import (
@@ -106,6 +109,157 @@ class TestConvertRendering(unittest.TestCase):
         assert self._render(1, 5, value=1) == "(char)1"
         assert self._render(8, 12, value=3) == "(unsigned short)3"
         assert self._render(32, 64, value=3) == "(unsigned long long)3"
+
+
+class TestWideningMultiplyRendering(unittest.TestCase):
+    """
+    How CStructuredCodeGenerator renders Mull, the widening multiply: its product is twice as wide as its operands,
+    while C multiplies at the operands' type.
+    """
+
+    codegen: CStructuredCodeGenerator
+
+    @classmethod
+    def setUpClass(cls):
+        proj = angr.Project(os.path.join(test_location, "x86_64", "fauxware"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True)
+        codegen = proj.analyses.Decompiler(cfg.functions["main"], cfg=cfg).codegen
+        assert isinstance(codegen, CStructuredCodeGenerator)
+        cls.codegen = codegen
+
+    @staticmethod
+    def _mull(lhs, rhs, signed=False):
+        return Expr.BinaryOp(0, BinaryOpKind.Mull, [lhs, rhs], signed)
+
+    def _render(self, expr) -> str:
+        return self.codegen._handle(expr).c_repr()
+
+    def test_a_product_that_may_overflow_is_computed_at_the_product_width(self):
+        big = Expr.Const(0, 0xFFFFFFFFFFFFFFFF, 64)
+        assert self._render(self._mull(big, Expr.Const(0, 10, 64))) == "(uint128_t)0xffffffffffffffff * 10"
+        big32 = Expr.Const(0, 0xFFFFFFFF, 32)
+        assert self._render(self._mull(big32, Expr.Const(0, 112, 32))) == "(unsigned long long)0xffffffff * 112"
+
+    def test_a_product_that_fits_the_operand_width_is_not_widened(self):
+        # Multiplying at the operands' width already gives the whole product, so a cast would only add noise.
+        assert self._render(self._mull(Expr.Const(0, 20, 64), Expr.Const(0, 20, 64))) == "20 * 20"
+        flag = Expr.Convert(0, 1, 32, False, Expr.Const(0, 1, 1))
+        assert self._render(self._mull(flag, Expr.Const(0, 24, 32))) == "(unsigned int)1 * 24"
+
+    def test_the_low_half_of_a_widening_multiply_is_a_plain_multiply(self):
+        big = Expr.Const(0, 0xFFFFFFFFFFFFFFFF, 64)
+        low = Expr.Convert(0, 128, 64, False, self._mull(big, Expr.Const(0, 10, 64)))
+        # the truncating cast stays until the implicit-cast pass, which drops it once both sides are 64 bits wide
+        assert self._render(low) == "(unsigned long long)(0xffffffffffffffff * 10)"
+
+    def test_operands_are_extended_by_the_signedness_of_the_multiply(self):
+        # smull sign-extends its operands and umull zero-extends them, whatever type the operands were given
+        reg = Expr.Register(0, 16, 32)
+        assert self._render(self._mull(reg, Expr.Const(0, 40, 32), signed=True)) == "(long long)eax * 40"
+        assert self._render(self._mull(reg, Expr.Const(0, 40, 32))) == "(unsigned long long)(unsigned int)eax * 40"
+        minus_one = Expr.Const(0, 0xFFFFFFFF, 32)
+        assert self._render(self._mull(minus_one, Expr.Const(0, 40, 32), signed=True)) == "(long long)-0x1 * 40"
+
+    def test_a_literal_left_operand_casts_the_right_one(self):
+        text = self._render(self._mull(Expr.Const(0, 56, 32), Expr.Register(0, 16, 32)))
+        assert text.startswith("56 * (unsigned long long)"), text
+
+    def _variable(self, name, ty):
+        ty = ty.with_arch(self.codegen.project.arch)
+        return CVariable(SimRegisterVariable(16, ty.size // 8, name=name), variable_type=ty, codegen=self.codegen)
+
+    def _widened(self, lhs, rhs, bits):
+        # what _handle_Expr_BinaryOp builds for a widening multiply whose product may not fit at the operands' width
+        mull = CBinaryOp("Mull", lhs, rhs, signed=False, codegen=self.codegen)
+        mull.set_type(self.codegen.default_simtype_from_bits(bits, signed=False))
+        return mull
+
+    def test_a_literal_typed_as_wide_as_the_product_still_needs_the_cast(self):
+        # Variable recovery can give a literal operand the product's type, but in C a literal's type follows from its
+        # value, so the multiply is still done at the other operand's width.
+        cg = self.codegen
+        literal = CConstant(9444732965739290428, SimTypeNum(128, signed=False), codegen=cg)
+        operand = self._variable("x", SimTypeLongLong(signed=False))
+        assert self._widened(literal, operand, 128).c_repr() == "9444732965739290428 * (uint128_t)x"
+
+    def test_a_pointer_operand_is_multiplied_at_its_width(self):
+        cg = self.codegen
+        pointer = self._variable("p", SimTypePointer(SimTypeBottom()))
+        literal = CConstant(40, SimTypeInt(signed=False).with_arch(cg.project.arch), codegen=cg)
+        assert self._widened(pointer, literal, 128).c_repr() == "(uint128_t)p * 40"
+
+    def test_a_multiply_with_no_signedness_is_printed_as_is(self):
+        # _handle_Expr_BinaryOp gives a signedness only to a widening multiply whose product may not fit; any other
+        # Mull is computed at the operands' width, as C does, even when its literal was typed wider
+        cg = self.codegen
+        flag = _RenderedExpression("(a < b)", SimTypeChar().with_arch(cg.project.arch), codegen=cg)
+        literal = CConstant(24, SimTypeLongLong(signed=False).with_arch(cg.project.arch), codegen=cg)
+        assert CBinaryOp("Mull", flag, literal, codegen=cg).c_repr() == "(a < b) * 24"
+
+    def test_only_a_provably_small_product_counts_as_fitting(self):
+        def reg(bits):
+            return Expr.Register(0, 16, bits)
+
+        def fits(lhs, rhs):
+            return product_fits_operand_width(self._mull(lhs, rhs))
+
+        c = Expr.Const
+        assert fits(c(0, 20, 64), c(0, 20, 64))
+        assert not fits(reg(64), c(0, 10, 64))
+        assert not fits(reg(32), c(0, 112, 32))
+        # a flag zero-extended to 32 bits, a masked byte, a shifted-down value
+        assert fits(Expr.Convert(0, 1, 32, False, reg(1)), c(0, 24, 32))
+        assert fits(Expr.BinaryOp(0, BinaryOpKind.And, [reg(32), c(0, 0xFF, 32)], False), c(0, 0x100, 32))
+        assert fits(Expr.BinaryOp(0, BinaryOpKind.Shr, [reg(32), c(0, 28, 32)], False), c(0, 0x100, 32))
+        # a sign-extended byte may be negative; a masked one may not
+        assert not fits(Expr.Convert(0, 8, 32, True, reg(8)), c(0, 2, 32))
+        masked = Expr.BinaryOp(0, BinaryOpKind.And, [reg(8), c(0, 0x7F, 8)], False)
+        assert fits(Expr.Convert(0, 8, 32, True, masked), c(0, 2, 32))
+        # the product must stay below the signed type's range, which a signed operand might be printed with
+        assert not fits(c(0, 0x10000, 32), c(0, 0x8000, 32))
+        assert fits(c(0, 0x10000, 32), c(0, 0x7FFF, 32))
+
+
+class TestWideningMultiplyDecompilation(unittest.TestCase):
+    """
+    __divtf3 refines a reciprocal with umulh, the high 64 bits of a 64x64-bit product. C multiplies two unsigned long
+    longs at 64 bits, so the printed `v * (0x7504f333f9de6484 - v) >> 64` was always 0.
+    """
+
+    HIGH_HALF = r"\(uint128_t\)v\d+ \* \(8432131806905394308 - v\d+\) >> 64"
+
+    proj: angr.Project
+    dec: Decompiler
+
+    @classmethod
+    def setUpClass(cls):
+        bin_path = os.path.join(test_location, "dogbolt", "megatest-arm64-freebsd")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x211620)
+        dec = proj.analyses[angr.analyses.Decompiler].prep(fail_fast=True)(cfg.functions[0x211620], cfg=cfg.model)
+        assert dec.codegen is not None and dec.codegen.text is not None
+        print_decompilation_result(dec)
+        cls.proj = proj
+        cls.dec = dec
+
+    def test_high_half_of_a_product_is_computed_at_the_product_width(self):
+        codegen = self.dec.codegen
+        assert codegen is not None
+        text = codegen.text
+        assert text is not None
+        assert re.search(self.HIGH_HALF, text), text
+        assert not re.search(r"(?<!\(uint128_t\))\bv\d+ \* \(8432131806905394308 - v\d+\) >> 64", text), text
+
+    def test_a_stored_codegen_renders_the_same_again(self):
+        # the decompilation cache stores the codegen and renders it again when it is loaded, as angr-management does
+        dec = self.dec
+        codegen = dec.codegen
+        assert codegen is not None
+        parsed = parse_codegen(serialize_codegen(codegen), project=self.proj, kb=dec.kb, func=dec.func)
+        parsed.regenerate_text()
+        text = parsed.text
+        assert text is not None
+        assert text == codegen.text
+        assert re.search(self.HIGH_HALF, text), text
 
 
 class TestGotoRendering(unittest.TestCase):

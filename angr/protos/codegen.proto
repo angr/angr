@@ -305,6 +305,7 @@ message CBinaryOpMsg {
     uint32 lhs_id = 2;
     uint32 rhs_id = 3;
     uint32 common_type_ref = 4;
+    optional bool signed = 5;                     // signedness of a compare, Div/Mod or widening Mull; absent = None
 }
 
 // CTypeCast and CReinterpret (a bit-pattern view between two types of the same width)

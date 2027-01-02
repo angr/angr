@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from sortedcontainers import SortedDict
 
-from angr.ailment.expression import Convert
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert
 from angr.sim_variable import (
     SimMemoryVariable,
     SimRegisterVariable,
@@ -252,6 +252,66 @@ def vector_convert_name(expr: Convert) -> str:
     src = f"F{from_lane}" if expr.from_type == Convert.TYPE_FP else f"I{from_lane}{sign}"
     dst = f"F{to_lane}" if expr.to_type == Convert.TYPE_FP else f"I{to_lane}{sign}"
     return f"Conv{src}to{dst}x{ct}"
+
+
+def low_half_product(expr: Convert) -> BinaryOp | None:
+    """
+    The product at the operands' width, for an integer conversion that keeps no more than the low half of a widening
+    multiply; None for any other conversion.
+    """
+    operand = expr.operand
+    if (
+        isinstance(operand, BinaryOp)
+        and operand.op == BinaryOpKind.Mull
+        and operand.vector_count is None
+        and expr.from_type == Convert.TYPE_INT
+        and expr.to_type == Convert.TYPE_INT
+        and expr.to_bits <= operand.operands[0].bits
+    ):
+        return BinaryOp(operand.idx, BinaryOpKind.Mul, list(operand.operands), operand.signed, **operand.tags)
+    return None
+
+
+def _max_unsigned_value(expr, depth: int = 0) -> int:
+    """
+    An upper bound on the value of an integer expression read as unsigned, from its width, its constants, and the masks
+    and zero extensions around it.
+    """
+    if not isinstance(expr.bits, int):
+        return 1 << 256
+    full = (1 << expr.bits) - 1
+    if depth > 8:
+        return full
+    if isinstance(expr, Const):
+        return expr.value if isinstance(expr.value, int) and 0 <= expr.value <= full else full
+    if isinstance(expr, Convert):
+        if expr.from_type != Convert.TYPE_INT or expr.to_type != Convert.TYPE_INT:
+            return full
+        inner = _max_unsigned_value(expr.operand, depth + 1)
+        if expr.to_bits <= expr.from_bits:
+            return min(inner, full)
+        if not expr.is_signed or inner < 1 << (expr.from_bits - 1):
+            return inner
+        return full
+    if isinstance(expr, BinaryOp) and expr.vector_count is None:
+        lhs, rhs = expr.operands
+        if expr.op == BinaryOpKind.And:
+            return min(_max_unsigned_value(lhs, depth + 1), _max_unsigned_value(rhs, depth + 1), full)
+        if expr.op == BinaryOpKind.Shr and isinstance(rhs, Const) and isinstance(rhs.value, int):
+            return min(_max_unsigned_value(lhs, depth + 1) >> rhs.value, full)
+    return full
+
+
+def product_fits_operand_width(expr: BinaryOp) -> bool:
+    """
+    Whether the product of a widening multiply provably fits in the signed type of its operands' width, with each
+    operand non-negative unless the other is zero. Multiplying at that width then gives the full product, whatever
+    signedness the operands are printed with.
+    """
+    lhs, rhs = expr.operands
+    if not isinstance(lhs.bits, int):
+        return False
+    return _max_unsigned_value(lhs) * _max_unsigned_value(rhs) < 1 << (lhs.bits - 1)
 
 
 def variable_display_name(v: SimVariable) -> str:

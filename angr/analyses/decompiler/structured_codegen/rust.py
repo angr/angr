@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import archinfo
 
 from angr import ailment
-from angr.ailment import Block, Expr, Stmt, Tmp
+from angr.ailment import BinaryOpKind, Block, Expr, Stmt, Tmp
 from angr.ailment.block_walker import _dispatch_key
 from angr.ailment.expression import (
     Array,
@@ -103,6 +103,8 @@ from .base import (
     UnaryOpNode,
     VariableFieldNode,
     VariableNode,
+    low_half_product,
+    product_fits_operand_width,
     register_display_name,
     variable_display_name,
     vector_convert_name,
@@ -2172,15 +2174,17 @@ class RustBinaryOp(RustExpression, BinaryOpNode):
     Binary operations.
     """
 
-    __slots__ = ("_cstyle_null_cmp", "common_type", "lhs", "op", "rhs", "tags")
+    __slots__ = ("_cstyle_null_cmp", "common_type", "lhs", "op", "rhs", "signed", "tags")
 
-    def __init__(self, op, lhs, rhs, tags=None, **kwargs):
+    def __init__(self, op, lhs, rhs, tags=None, signed: bool | None = None, **kwargs):
         super().__init__(**kwargs)
 
         self.op = str(op)
         self.lhs = lhs
         self.rhs = rhs
         self.tags = tags
+        # signedness of a widening multiply printed at the product's width; None otherwise
+        self.signed = signed
         self._cstyle_null_cmp = self.codegen.cstyle_null_cmp
 
         self.common_type = self.compute_common_type(self.op, self.lhs.type, self.rhs.type)
@@ -2388,7 +2392,62 @@ class RustBinaryOp(RustExpression, BinaryOpNode):
         yield from self._c_repr_chunks(" * ")
 
     def _c_repr_chunks_mull(self):
-        yield from self._c_repr_chunks(" * ")
+        # A widening multiply yields a product twice as wide as its operands, but Rust multiplies at the operands'
+        # type. Only a widening multiply whose product may not fit at that width has a signedness (see
+        # _handle_Expr_BinaryOp): cast each narrower operand of it to the product's type. A literal takes its type
+        # from the other operand, whatever type was recovered for it. A bare register's width is unknown, as
+        # RustRegister.type is a placeholder, so a multiply of one is printed as is.
+        wide = unpack_typeref(self.type)
+        sizes = [
+            None if isinstance(operand, RustRegister) else getattr(unpack_typeref(operand.type), "size", None)
+            for operand in (self.lhs, self.rhs)
+            if not isinstance(operand, RustConstant)
+        ]
+        if not (
+            self.signed is not None
+            and isinstance(wide, RustSimTypeInt)
+            and sizes
+            and all(size is not None for size in sizes)
+            and any(size is not None and size < wide.size for size in sizes)
+        ):
+            yield from self._c_repr_chunks(" * ")
+            return
+        yield from self._c_repr_chunks_widened(self.lhs, wide)
+        yield " * ", self
+        yield from self._c_repr_chunks_widened(self.rhs, wide)
+
+    def _c_repr_chunks_widened(self, operand, wide: RustSimTypeInt):
+        ty = unpack_typeref(operand.type)
+        size = getattr(ty, "size", None)
+        signed = getattr(ty, "signed", None)
+        cast = not isinstance(operand, RustConstant) and not (size is not None and size >= wide.size)
+        same = None
+        if cast and size is not None and signed is not None and signed != wide.signed:
+            # `as` extends by the source's signedness: reinterpret at the source width first
+            same = self.codegen.default_simtype_from_size(
+                size // self.codegen.project.arch.byte_width, signed=wide.signed
+            )
+            if (
+                isinstance(operand, RustTypeCast)
+                and not operand.collapsed
+                and isinstance(unpack_typeref(operand.expr.type), (SimTypeInt, SimTypeNum, SimTypeChar, SimTypePointer))
+            ):
+                # `x as u32 as i32` is `x as i32` for an integer or pointer x, but not for a float, whose casts saturate
+                operand = operand.expr
+        if isinstance(operand, RustBinaryOp):
+            paren = RustClosingObject("(")
+            yield "(", paren
+            yield from self._try_c_repr_chunks(operand)
+            yield ")", paren
+        else:
+            yield from self._try_c_repr_chunks(operand)
+        if not cast:
+            return
+        if same is not None:
+            yield " as ", None
+            yield f"{same.c_repr(name=None)}", same
+        yield " as ", None
+        yield f"{wide.c_repr(name=None)}", wide
 
     def _c_repr_chunks_div(self):
         yield from self._c_repr_chunks(" / ")
@@ -4409,14 +4468,23 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
         lhs = self._handle(expr.operands[0])
         rhs = self._handle(expr.operands[1])
 
-        return RustBinaryOp(
+        # a widening multiply whose product may not fit at the operands' width is printed at the product's width
+        widen = expr.op == BinaryOpKind.Mull and expr.vector_count is None and not product_fits_operand_width(expr)
+        binop = RustBinaryOp(
             expr.op,
             lhs,
             rhs,
             tags=expr.tags,
+            signed=expr.signed if widen else None,
             codegen=self,
             collapsed=expr.depth > self.binop_depth_cutoff,
         )
+        if widen:
+            # the operands' common type is the multiply's width; the product is twice as wide
+            binop.set_type(
+                self.default_simtype_from_size(expr.bits // self.project.arch.byte_width, signed=expr.signed)
+            )
+        return binop
 
     def _handle_Expr_Convert(self, expr: Expr.Convert, **kwargs):
         if expr.vector_count is not None:
@@ -4438,7 +4506,7 @@ class RustStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis):
             # raise UnsupportedNodeTypeError("Unsupported conversion bits %s." % expr.to_bits)
 
         # convert child
-        child = self._handle(expr.operand)
+        child = self._handle(low_half_product(expr) or expr.operand)
         orig_child_signed = getattr(child.type, "signed", False)
 
         # signedness of converted type is hard
