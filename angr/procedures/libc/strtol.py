@@ -96,7 +96,9 @@ class strtol(angr.SimProcedure):
         """
         length = len(prefix)
         read_length = (read_length - length) if read_length else None
-        condition, value, num_bytes = strtol._string_to_int(addr + length, state, region, base, signed, read_length)
+        condition, value, num_bytes = strtol._string_to_int(
+            addr + length, state, region, base, signed, read_length, negative=prefix.startswith(b"-")
+        )
 
         # the prefix must match
         if len(prefix) > 0:
@@ -104,13 +106,10 @@ class strtol(angr.SimProcedure):
             condition = claripy.And(loaded_prefix == claripy.BVV(prefix), condition)
         total_num_bytes = num_bytes + length
 
-        # negatives
-        if prefix.startswith(b"-"):
-            value = claripy.BVV(0, state.arch.bits) - value
         return condition, value, total_num_bytes
 
     @staticmethod
-    def _string_to_int(s, state, region, base, signed, read_length=None):
+    def _string_to_int(s, state, region, base, signed, read_length=None, negative=False):
         """
         reads values from s and generates the symbolic number that it would equal
         the first char is either a number in the given base, or the result is 0
@@ -191,14 +190,12 @@ class strtol(angr.SimProcedure):
             state.add_constraints(final_constraint)
             result = claripy.ite_cases(cases, 0)
 
-        # overflow check
-        max_bits = state.arch.bits - 1 if signed else state.arch.bits
-        max_val = 2**max_bits - 1
-        result = claripy.If(
-            result < max_val,
-            claripy.Extract(state.arch.bits - 1, 0, result),
-            claripy.BVV(max_val, state.arch.bits),
-        )
+        # overflow check. A magnitude past the limit saturates at the limit. -LONG_MIN has the same bits as LONG_MIN.
+        limit = 2 ** (state.arch.bits - 1) - (0 if negative else 1) if signed else 2**state.arch.bits - 1
+        value = claripy.Extract(state.arch.bits - 1, 0, result)
+        if negative:
+            value = -value
+        result = claripy.If(result <= limit, value, claripy.BVV(limit, state.arch.bits))
 
         return expression, result, num_bytes
 
@@ -239,7 +236,7 @@ class strtol(angr.SimProcedure):
 
         return expression, result
 
-    def run(self, nptr, endptr, base):  # pylint: disable=arguments-differ
+    def run(self, nptr, endptr, base, signed=True):  # pylint: disable=arguments-differ
         if self.state.solver.symbolic(base):
             l.warning("Concretizing symbolic base in strtol")
             base_concrete = self.state.solver.eval(base)
@@ -248,14 +245,14 @@ class strtol(angr.SimProcedure):
         base = self.state.solver.eval(base)
 
         if base == 0:
-            _, value, num_bytes = self.strtol_inner_auto(nptr, self.state, self.state.memory, True)
+            _, value, num_bytes = self.strtol_inner_auto(nptr, self.state, self.state.memory, signed)
             self.state.memory.store(
                 endptr, nptr + num_bytes, condition=(endptr != 0), endness=self.state.arch.memory_endness
             )
 
             return value
 
-        expression, value, num_bytes = self.strtol_inner(nptr, self.state, self.state.memory, base, True)
+        expression, value, num_bytes = self.strtol_inner(nptr, self.state, self.state.memory, base, signed)
         self.state.memory.store(
             endptr, nptr + num_bytes, condition=(endptr != 0), endness=self.state.arch.memory_endness
         )

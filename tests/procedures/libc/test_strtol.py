@@ -87,6 +87,24 @@ class TestStrtol(unittest.TestCase):
             ret = strtol.execute(state, arguments=[src, endptr, base]).ret_expr
             assert state.solver.eval_one(ret) == value, (text, base)
 
+    def test_strtol_range(self):
+        # out-of-range values saturate at LONG_MIN and LONG_MAX for strtol and at ULONG_MAX for strtoul
+        p = angr.load_shellcode(b"\x90", arch="x86")
+        for name, text, value in [
+            ("strtol", b"-2147483648", 0x80000000),
+            ("strtol", b"-2147483649", 0x80000000),
+            ("strtol", b"2147483648", 0x7FFFFFFF),
+            ("strtoul", b"3000000000", 3000000000),
+            ("strtoul", b"4294967295", 0xFFFFFFFF),
+            ("strtoul", b"4294967296", 0xFFFFFFFF),
+            ("strtoul", b"-1", 0xFFFFFFFF),
+            ("strtoul", b"-4294967296", 0xFFFFFFFF),
+        ]:
+            state = p.factory.blank_state()
+            state.memory.store(0x100000, text + b"\x00")
+            ret = angr.SIM_PROCEDURES["libc"][name]().execute(state, arguments=[0x100000, 0, 10]).ret_expr
+            assert state.solver.eval_one(ret) == value, (name, text)
+
 
 if __name__ == "__main__":
     unittest.main()
