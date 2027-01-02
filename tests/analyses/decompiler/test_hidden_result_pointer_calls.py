@@ -45,7 +45,7 @@ class TestHiddenResultPointerCalls(unittest.TestCase):
         calls = re.findall(r"^\s*(.*)sub_180042640\(([^()]*)\);$", dec.codegen.text, re.MULTILINE)
         assert len(calls) == 2, dec.codegen.text
         for lhs, args in calls:
-            assert re.fullmatch(r"\*\(struct \w+ \*\)&\w+\[\d+\] = ", lhs), dec.codegen.text
+            assert re.fullmatch(r"\*\(struct \w+ \*\)\(\(char \*\)\w+ \+ \d+\) = ", lhs), dec.codegen.text
             assert "," not in args, dec.codegen.text
 
 
