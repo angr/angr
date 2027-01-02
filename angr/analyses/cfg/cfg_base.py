@@ -47,10 +47,10 @@ from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function, FunctionRecord
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
+from angr.knowledge_plugins.functions.function_parser import reused_function_messages
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
-from angr.protos import function_pb2
 from angr.rustylib.cfg.funcs import FunctionsBuilder
 from angr.rustylib.cfg.post import release_freed_heap  # pylint:disable=import-error,no-name-in-module
 from angr.rustylib.function_core import FunctionIndex  # pylint:disable=import-error,no-name-in-module
@@ -2570,6 +2570,7 @@ class CFGBase(Analysis):
         plt_addrs: set[int] = set()
         func_count = 0
         chunk_count = 0
+        messages = reused_function_messages()
         while (
             chunk := builder.take_records(
                 self._FUNCTION_CHUNK_SIZE,
@@ -2589,17 +2590,19 @@ class CFGBase(Analysis):
             addrs = []
             for addr, name, default_name, is_plt, returning, binary_name, normalized, info, graph_blob in plain_funcs:
                 # the same message as FunctionParser.serialize() builds; the other fields have their default values
-                cmsg = function_pb2.Function(
-                    ea=addr,
-                    name=name,
-                    is_default_name=default_name,
-                    is_plt=is_plt,
-                    returning=returning,
-                    binary_name=binary_name,
-                    normalized=normalized,
-                    info=json.dumps(info).encode("utf-8") if info else b"",
-                    graph_blob=graph_blob,
-                )
+                cmsg = next(messages)
+                cmsg.ea = addr
+                cmsg.name = name
+                cmsg.is_default_name = default_name
+                cmsg.is_plt = is_plt
+                if returning is not None:
+                    cmsg.returning = returning
+                if binary_name is not None:
+                    cmsg.binary_name = binary_name
+                cmsg.normalized = normalized
+                if info:
+                    cmsg.info = json.dumps(info).encode("utf-8")
+                cmsg.graph_blob = graph_blob
                 items.append((str(addr).encode("utf-8"), cmsg.SerializeToString()))
                 addrs.append(addr)
                 if normalized:
