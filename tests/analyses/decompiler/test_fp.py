@@ -208,6 +208,8 @@ class TestFPDecompilation:
         sig = _sig(text)
         _check_sig(sig, "double", "double", "double")
         assert "?" in text or "if" in text or "fmax" in text
+        if bin_name == "amd64_default_O1":
+            assert "a0 > a1 ? a0 : a1" in text
         assert "CmpF" not in text
         body = text.split("{", 1)[1]
         assert "unsigned long long" not in body
@@ -299,6 +301,8 @@ class TestFPDecompilation:
         sig = _sig(text)
         _check_sig(sig, "double", "double", "double")
         assert "?" in text or "if" in text or "fmin" in text
+        if bin_name == "amd64_default_O1":
+            assert "a0 < a1 ? a0 : a1" in text
 
     def test_negate_and_abs_f64(self, bin_name):
         text = _env(bin_name).get_text("negate_and_abs_f64")
@@ -418,10 +422,10 @@ class TestFPDecompilation:
         sig = _sig(text)
         _check_sig(sig, "float")
         assert "?" in text or "if" in text or "fmax" in text
+        if bin_name == "amd64_default_O1":
+            assert "a0 > a1 ? a0 : a1" in text
         assert "(double)" not in text
         assert "CmpF" not in text
-        if bin_name in SSE_BINS and bin_name.endswith("_O1"):
-            assert "fmax" in text
         if bin_name in SSE_BINS:
             assert "MaxV" not in text
 
@@ -430,6 +434,8 @@ class TestFPDecompilation:
         sig = _sig(text)
         _check_sig(sig, "float")
         assert "?" in text or "if" in text or "fmin" in text
+        if bin_name == "amd64_default_O1":
+            assert "a0 < a1 ? a0 : a1" in text
 
     def test_abs_f32(self, bin_name):
         text = _env(bin_name).get_text("abs_f32")

@@ -10,7 +10,7 @@ from .base import PeepholeOptimizationExprBase
 class X87FpLogicFold(PeepholeOptimizationExprBase):
     """
     Folds boolean combinations of float comparisons and NaN tests of one operand pair into one comparison, e.g.,
-    `a < b || isunordered(a, b)` into `a < b`. This optimization only looks at the expression itself.
+    `a < b || isunordered(a, b)` into `!(a >= b)`. This optimization only looks at the expression itself.
     X87StatusWordSimplifier rewrites the tests of status words.
     """
 

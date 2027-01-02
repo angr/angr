@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from archinfo.arch_arm import is_arm_arch
 
-from angr.ailment.expression import BinaryOp, BinaryOpKind, Const, Convert, Expression, UnaryOp, UnaryOpKind
+from angr.ailment.expression import BinaryOp, BinaryOpKind, Convert
 from angr.analyses.decompiler.x87_fsw import SOURCE_CMPF, evaluate_over_fsw, fsw_predicate
 from angr.utils.ail import BlockDefs
 
@@ -27,18 +27,6 @@ _BOOL_OPS = frozenset(
         BinaryOpKind.CmpLE,
         BinaryOpKind.CmpGT,
         BinaryOpKind.CmpGE,
-    }
-)
-_SOURCE_LOGIC_OPS = frozenset({BinaryOpKind.And, BinaryOpKind.Or, BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr})
-_FP_CMP_OPS = frozenset(
-    {
-        BinaryOpKind.CmpEQF,
-        BinaryOpKind.CmpNEF,
-        BinaryOpKind.CmpLTF,
-        BinaryOpKind.CmpLEF,
-        BinaryOpKind.CmpGTF,
-        BinaryOpKind.CmpGEF,
-        BinaryOpKind.CmpUN,
     }
 )
 
@@ -104,21 +92,4 @@ class ARMCmpF(PeepholeOptimizationExprBase):
             return None
         true_set = table.true_set(lambda vals: vals[0] == 1)
         pred = fsw_predicate(table, true_set, expr.idx, self.manager, 1, expr.tags.copy())
-        if pred is not None and self._is_fp_logic(expr):
-            # fsw_predicate drops the unordered case like ordered C comparisons do; that is fine for flag arithmetic
-            # but must not swallow NaN tests written in the source, e.g. isnan(a) || a < b
-            check = evaluate_over_fsw([pred], fp_compare_leaves=True)
-            if check is None or check.true_set(lambda vals: vals[0] == 1) != true_set:
-                return None
-        return pred
-
-    @staticmethod
-    def _is_fp_logic(expr: Expression) -> bool:
-        """Whether expr only combines float comparisons and NaN tests with logical operators (no flag arithmetic)."""
-        if isinstance(expr, BinaryOp):
-            if expr.op in _FP_CMP_OPS:
-                return True
-            return expr.op in _SOURCE_LOGIC_OPS and all(ARMCmpF._is_fp_logic(o) for o in expr.operands)
-        if isinstance(expr, UnaryOp):
-            return expr.op == UnaryOpKind.IsNaN or (expr.op == UnaryOpKind.Not and ARMCmpF._is_fp_logic(expr.operand))
-        return isinstance(expr, Const)
+        return None if pred is not None and pred.likes(expr) else pred
