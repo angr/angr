@@ -30,8 +30,7 @@ def _switch_heads(graph):
             block.idx,
             i,
             str(stmt.switch_variable),
-            # the comparison nodes keep their statements, which restoring the graph relies on
-            [((c[0].addr, c[0].statements) if c[0] is not None else None, *c[1:]) for c in stmt.case_addrs],
+            stmt.case_addrs,
             stmt.tags.get("ins_addr"),
             hash(stmt),
         )
@@ -97,7 +96,7 @@ class TestSwitchHeadLabelWidth(TestCase):
         assert len(heads) == 1, f"expected one switch head, got {len(heads)}"
         _block, _i, stmt = heads[0]
         assert stmt.switch_variable.bits == 64
-        labels = [value for _, value, _, _, _ in stmt.case_addrs if not isinstance(value, str)]
+        labels = [value for value, _, _, _ in stmt.case_addrs if not isinstance(value, str)]
         assert any(value >= 2**63 for value in labels), labels
 
     def test_clinic_with_a_label_above_int64_max_round_trips(self):
@@ -127,19 +126,16 @@ class TestSwitchHeadLabelWidth(TestCase):
                 block.statements[i] = IncompleteSwitchCaseHeadStatement(
                     stmt.idx,
                     stmt.switch_variable,
-                    [
-                        case if isinstance(case[1], str) else (case[0], value, case[2], case[3], case[4])
-                        for case in original
-                    ],
+                    [case if isinstance(case[0], str) else (value, case[1], case[2], case[3]) for case in original],
                     **stmt.tags,
                 )
                 msg = pack_graph(graph)
                 back = parse_graph(type(msg).FromString(msg.SerializeToString()))
                 labels = {
-                    case[1]
+                    case[0]
                     for _block, _i, parsed in _heads(back)
                     for case in parsed.case_addrs
-                    if not isinstance(case[1], str)
+                    if not isinstance(case[0], str)
                 }
                 assert labels == {value}, f"label {value} came back as {labels}"
         finally:

@@ -78,9 +78,9 @@ class TestPhoenixSwitchLoopExitDefault(unittest.TestCase):
             self.manager.next_atom(),
             self._reg(16),
             [
-                (switch_head, 0xFFFFFFD2, 0x400000, 0, 0x400020),
-                (switch_head, 0, 0x400030, 0, 0x400040),
-                (switch_head, "default", 0x400040, 0, None),
+                (0xFFFFFFD2, 0x400000, 0, 0x400020),
+                (0, 0x400030, 0, 0x400040),
+                ("default", 0x400040, 0, None),
             ],
             ins_addr=0x400010,
         )

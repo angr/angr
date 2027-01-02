@@ -1504,8 +1504,8 @@ class NoOp(Statement):
     """
     def __init__(self, idx: int | None, **tags: Any) -> None: ...
 
-# (cmp_node, value, target_addr, target_idx, next_addr)
-type SwitchCase = tuple[Block | None, int | str, int, int | None, int | None]
+# (value, target_addr, target_idx, next_addr)
+type SwitchCase = tuple[int | str, int, int | None, int | None]
 
 class IncompleteSwitchCaseHeadStatement(Statement):
     """Describes a switch-case head. This is only created by LoweredSwitchSimplifier."""
