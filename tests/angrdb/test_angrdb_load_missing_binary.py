@@ -6,6 +6,7 @@ __package__ = __package__ or "tests.angrdb"  # pylint:disable=redefined-builtin
 
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 
@@ -48,6 +49,37 @@ class TestAngrDBLoadMissingBinary(unittest.TestCase):
         # Verify the reloaded project is functional
         assert proj2.arch.name == proj.arch.name
         assert proj2.entry == proj.entry
+
+    def test_perform_relocations_option_round_trips(self):
+        fauxware = os.path.join(test_location, "x86_64", "fauxware")
+
+        with tempfile.TemporaryDirectory() as td:
+            db_file = os.path.join(td, "test.adb")
+            # the second dump overwrites the option in the existing database
+            for perform_relocations in (True, False):
+                proj = angr.Project(fauxware, auto_load_libs=False, perform_relocations=perform_relocations)
+                AngrDB(proj, nullpool=True).dump(db_file)
+
+                loaded = AngrDB(nullpool=True).load(db_file)
+
+                assert loaded.loader._perform_relocations is perform_relocations
+                assert loaded.entry == proj.entry
+
+    def test_load_without_relocation_metadata(self):
+        fauxware = os.path.join(test_location, "x86_64", "fauxware")
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = angr.Project(fauxware, auto_load_libs=False)
+            db_file = os.path.join(td, "test.adb")
+            AngrDB(proj, nullpool=True).dump(db_file)
+
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("DELETE FROM information WHERE key = ?", ("loader_perform_relocations",))
+
+            loaded = AngrDB(nullpool=True).load(db_file)
+
+        assert loaded.loader._perform_relocations is True
+        assert loaded.arch.name == proj.arch.name
 
     def test_load_ignores_different_binary_at_original_path(self):
         """AngrDB.load() must always use the stored binary content, even when
