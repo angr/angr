@@ -83,14 +83,23 @@ class FormatString:
                 # okay now for the interesting stuff
                 # what type of format specifier is it?
                 fmt_spec = component
-                precision = isinstance(fmt_spec.length_spec, int) and fmt_spec.string.startswith(b".")
+                left_justify = fmt_spec.string.startswith(b"-")
+                precision = isinstance(fmt_spec.length_spec, int) and fmt_spec.string.lstrip(b"-").startswith(b".")
                 if fmt_spec.spec_type == b"s":
                     if fmt_spec.length_spec == b".*":
                         str_length = va_arg("size_t")
                     else:
                         str_length = fmt_spec.length_spec if precision else None
                     str_ptr = va_arg("char*")
-                    parts.append(self._get_str_at(str_ptr, max_length=str_length))
+                    s_val = self._get_str_at(str_ptr, max_length=str_length)
+                    width = fmt_spec.length_spec if isinstance(fmt_spec.length_spec, int) and not precision else 0
+                    # a symbolic string is padded as if it had its longest possible length
+                    padding = width - len(s_val) // 8
+                    if padding > 0 and not left_justify:
+                        parts.append(claripy.BVV(b" " * padding))
+                    parts.append(s_val)
+                    if padding > 0 and left_justify:
+                        parts.append(claripy.BVV(b" " * padding))
                 # integers, for most of these we'll end up concretizing values..
                 else:
                     # ummmmmmm this is a cheap translation but I think it should work
@@ -123,7 +132,10 @@ class FormatString:
                         # zero with precision 0 prints no digits
                         s_val = ""
                     elif isinstance(fmt_spec.length_spec, int):
-                        if fmt_spec.pad_chr == "0" and s_val.startswith("-"):
+                        if left_justify and not precision:
+                            # "-" pads with spaces on the right, and overrides a "0" flag
+                            s_val = s_val.ljust(fmt_spec.length_spec)
+                        elif fmt_spec.pad_chr == "0" and s_val.startswith("-"):
                             # zero padding goes between the sign and the digits; a precision counts digits only
                             digits = fmt_spec.length_spec if precision else fmt_spec.length_spec - 1
                             s_val = "-" + s_val[1:].rjust(digits, "0")
@@ -576,21 +588,24 @@ class FormatParser(SimProcedure):
         original_nugget = nugget
         length_str = []
         length_spec = None
-        length_spec_str_len = 0
         pad_chr = " "
+
+        # the "-" flag left-justifies the output within the field width
+        length_spec_str_len = len(nugget) - len(nugget.lstrip(b"-"))
+        nugget = nugget[length_spec_str_len:]
 
         if nugget.startswith(b".*"):
             # ".*": precision is specified as an argument
             nugget = nugget[2:]
             length_spec = b".*"
-            length_spec_str_len = 2
+            length_spec_str_len += 2
         elif nugget.startswith(b"0"):
             pad_chr = "0"
         elif nugget.startswith(b"."):
             pad_chr = "0"
             nugget = nugget[1:]
             length_spec = 0
-            length_spec_str_len = 1
+            length_spec_str_len += 1
 
         for j, c in enumerate(nugget):
             if c in ascii_digits:
