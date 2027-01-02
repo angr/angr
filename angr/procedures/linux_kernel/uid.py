@@ -15,17 +15,15 @@ class getgid(angr.SimProcedure):
 
 class getresgid(angr.SimProcedure):
     def run(self, rgid_addr, egid_addr, sgid_addr):
-        gid = self.state.posix.gid
-        self.state.memory.store(rgid_addr, gid)
-        self.state.memory.store(egid_addr, gid)
-        self.state.memory.store(sgid_addr, gid)
+        # gid_t is 32 bits wide and stored in the target's byte order
+        for addr in (rgid_addr, egid_addr, sgid_addr):
+            self.state.mem[addr].uint32_t = self.state.posix.gid
         return 0
 
 
 class getresuid(angr.SimProcedure):
     def run(self, ruid_addr, euid_addr, suid_addr):
-        uid = self.state.posix.uid
-        self.state.memory.store(ruid_addr, uid)
-        self.state.memory.store(euid_addr, uid)
-        self.state.memory.store(suid_addr, uid)
+        # uid_t is 32 bits wide and stored in the target's byte order
+        for addr in (ruid_addr, euid_addr, suid_addr):
+            self.state.mem[addr].uint32_t = self.state.posix.uid
         return 0
