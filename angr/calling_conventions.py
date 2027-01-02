@@ -40,6 +40,7 @@ from .sim_type import (
     SimTypeReference,
     SimTypeReg,
     SimTypeString,
+    SimTypeWString,
     SimUnion,
     TypeRef,
     parse_signature,
@@ -942,7 +943,7 @@ class SimCC:
     def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         if opaque_cpp_class(arg_type):
             assert arg_type.size is not None
@@ -1566,7 +1567,7 @@ class SimCCCdecl(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         locs_size = 0
         byte_size = arg_type.size // self.arch.byte_width if arg_type.size is not None else self.arch.bytes
@@ -1647,7 +1648,7 @@ class SimCCMicrosoftFastcall(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
 
         byte_size = arg_type.size // self.arch.byte_width if arg_type.size is not None else self.arch.bytes
@@ -1767,7 +1768,7 @@ class SimCCMicrosoftAMD64(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         try:
             int_loc = next(session.int_iter)
@@ -1942,7 +1943,7 @@ class SimCCX86LinuxSyscall(SimCCSyscall):
     def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         if isinstance(arg_type, (SimStruct, SimUnion, SimTypeFixedSizeArray)):
             raise TypeError(f"{self} does not support aggregate syscall arguments")
@@ -2109,7 +2110,7 @@ class SimCCSystemVAMD64(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         if isinstance(arg_type, RustSimEnum):
             arg_type = arg_type.as_struct_ty()
@@ -2690,7 +2691,7 @@ class SimCCARM(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         state = session.getstate()
         classification = self._classify(arg_type)
@@ -2831,7 +2832,7 @@ class SimCCARMHF(SimCCARM):
     def next_arg(self, session: ArgSession, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         state = session.getstate()
         classification = self._classify(arg_type)
@@ -2892,7 +2893,7 @@ class SimCCARMLinuxSyscall(SimCCSyscall):
     def next_arg(self, session: ArgSession, arg_type: SimType) -> SimFunctionArgument:
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         if isinstance(arg_type, (SimStruct, SimUnion, SimTypeFixedSizeArray)):
             raise TypeError(f"{self} does not support aggregate syscall arguments")
@@ -3334,7 +3335,7 @@ class SimCCO32(SimCC):
     def next_arg(self, session, arg_type):
         if isinstance(arg_type, TypeRef):
             arg_type = arg_type.type
-        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray)):  # hack
+        if isinstance(arg_type, (SimTypeArray, SimTypeFixedSizeArray, SimTypeString, SimTypeWString)):  # hack
             arg_type = SimTypePointer(arg_type.elem_type).with_arch(self.arch)
         state = session.getstate()
         classification = self._classify(arg_type)
