@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 import angr
 from tests.common import bin_location
@@ -70,6 +71,42 @@ class TestSpillingFunctionDictConcurrentEviction(unittest.TestCase):
             sys.setswitchinterval(old_interval)
 
         assert not errors, f"eviction raced with a concurrent read: {errors[0]!r}"
+
+
+class TestEvictionReleasesLock(unittest.TestCase):
+    def test_other_threads_can_take_the_lock_between_batches(self):
+        proj = angr.Project(FAUXWARE, auto_load_libs=False, cache_limits={"functions": 1000})
+        fm = proj.kb.functions
+        sfd = fm._function_map
+        for addr in range(0x900000, 0x900000 + 100):
+            fm.function(addr=addr, create=True)
+        sfd._db_batch_size = 10
+
+        lock = sfd._lock
+        lock_was_free = []
+
+        def other_thread():
+            lock_was_free.append(lock.acquire(timeout=1))
+            if lock_was_free[-1]:
+                lock.release()
+
+        class Lock:
+            """Lets another thread take the lock right after the evicting thread released it."""
+
+            def __enter__(self):
+                lock.acquire()
+
+            def __exit__(self, *_):
+                lock.release()
+                thread = threading.Thread(target=other_thread)
+                thread.start()
+                thread.join()
+
+        with mock.patch.object(sfd, "_lock", Lock()):
+            sfd._cache_limit = 50
+            assert sfd._evict_lru()
+        assert sfd.cached_count == 50
+        assert len(lock_was_free) >= 5 and all(lock_was_free)
 
 
 if __name__ == "__main__":

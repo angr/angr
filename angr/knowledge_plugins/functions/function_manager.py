@@ -793,9 +793,12 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         :return: True if at least one function was successfully evicted, False otherwise.
         """
-        with self._lock:
-            evicted_any = False
-            while self.cached_count > self._cache_limit:
+        evicted_any = False
+        while True:
+            # Other threads can take the lock between two batches
+            with self._lock:
+                if self.cached_count <= self._cache_limit:
+                    break
                 # evict in batches, but keep the most recently used half of the cache: callers may still be holding
                 # on to recently loaded functions (e.g. a small cache_limit with a large batch size would otherwise
                 # evict a function right after loading it)
@@ -803,7 +806,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if self._evict_n(n) == 0:
                     break
                 evicted_any = True
-            return evicted_any
+        return evicted_any
 
     def _evict_n(self, n: int) -> int:
         """
