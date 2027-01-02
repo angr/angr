@@ -184,6 +184,11 @@ GO_STACK_GROWTH_NAMES: frozenset[str] = frozenset(
     {"runtime.morestack", "runtime.morestack_noctxt", "runtime.morestackc"}
 )
 
+#: The function the compiler calls at the end of every function that defers a call, and where a recovered panic
+#: resumes. Go declares it ``func deferreturn()`` since go1.17 and ``func deferreturn(arg0 uintptr)`` before.
+GO_DEFERRETURN_NAME = "runtime.deferreturn"
+_GO_DEFERRETURN_WITHOUT_ARGS_SINCE = (1, 17)
+
 # Suffixes the Go linker appends when a function has more than one ABI wrapper.
 _GO_ABI_SUFFIXES = (".abi0", ".abiinternal")
 
@@ -302,6 +307,17 @@ def is_go_stack_growth_function(project: Project, func) -> bool:
     if func.info.get("is_go_stack_growth", False):
         return True
     return func.name is not None and is_go_stack_growth_name(func.name) and project.is_go_binary
+
+
+def is_go_argless_deferreturn_function(project: Project, func) -> bool:
+    """
+    Check if a function is runtime.deferreturn of a Go release that declares it without parameters (go1.17 and newer).
+    Like go_cc_class, we assume a modern release when nothing identifies the release.
+    """
+    if func.name is None or normalize_go_func_name(func.name) != GO_DEFERRETURN_NAME or not project.is_go_binary:
+        return False
+    versions = project.go_version_range
+    return versions is None or versions[0] >= _GO_DEFERRETURN_WITHOUT_ARGS_SINCE
 
 
 @dataclass
