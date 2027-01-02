@@ -177,7 +177,6 @@ class VariableRecoverySSA(VariableRecoveryBase):
                 arch.byte_width,
                 arch.sp_offset,
                 arch.ip_offset,
-                arch.lr_offset,
                 arch.name in _QUAD_FP_ARCHES,
                 multi_value_returns,
                 loader.min_addr,

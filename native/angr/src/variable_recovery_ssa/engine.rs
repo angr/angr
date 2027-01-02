@@ -279,7 +279,6 @@ pub struct Config {
     pub byte_width: u32,
     pub sp_offset: Option<i64>,
     pub ip_offset: Option<i64>,
-    pub lr_offset: Option<i64>,
     pub quad_fp: bool,
     pub multi_value_returns: bool,
     pub loader_min: u64,

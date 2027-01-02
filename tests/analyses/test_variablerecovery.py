@@ -5,9 +5,11 @@ __package__ = __package__ or "tests.analyses"  # pylint:disable=redefined-builti
 
 import logging
 import os
+import re
 import unittest
 from typing import Any
 
+import networkx
 import pyvex
 
 import angr
@@ -20,7 +22,7 @@ from angr.analyses.variable_recovery.engine_vex import SimEngineVRVEX
 from angr.analyses.variable_recovery.variable_recovery_base import VariableRecoveryStateBase
 from angr.knowledge_plugins.variables import VariableType
 from angr.sim_variable import SimRegisterVariable, SimStackVariable
-from tests.common import bin_location, print_decompilation_result
+from tests.common import bin_location, load_project_with_scoped_cfg, print_decompilation_result
 
 test_location = os.path.join(bin_location, "tests")
 
@@ -33,6 +35,63 @@ l = logging.getLogger("test_variablerecovery")
 
 
 class TestVariableRecovery(unittest.TestCase):
+    def test_link_register_writes(self):
+        for analysis, virtual in (
+            ("VariableRecoveryFast", False),
+            ("VariableRecoveryFast", True),
+            ("VariableRecoverySSA", True),
+        ):
+            with self.subTest(analysis=analysis, virtual=virtual):
+                project = angr.Project(os.path.join(test_location, "armel", "checkbyte"), auto_load_libs=False)
+                func = project.kb.functions.function(addr=project.entry, create=True)
+                assert func is not None
+                arch = project.arch
+                offsets = (arch.lr_offset, arch.ip_offset, arch.sp_offset)
+                category = ailment.Expr.VirtualVariableCategory.REGISTER
+                writes = []
+                for idx, offset in enumerate(offsets):
+                    assert offset is not None
+                    if virtual:
+                        dst = ailment.Expr.VirtualVariable(idx, idx, arch.bits, category, oident=offset)
+                    else:
+                        dst = ailment.Expr.Register(idx, offset, arch.bits)
+                    writes.append(ailment.Stmt.Assignment(idx, dst, ailment.Expr.Const(None, 1, arch.bits)))
+
+                block = ailment.Block(func.addr, 4, statements=[*writes])
+                graph = networkx.DiGraph()
+                graph.add_node(block)
+                if analysis == "VariableRecoveryFast":
+                    with self.assertWarns(DeprecationWarning):
+                        recovery = project.analyses.VariableRecoveryFast(
+                            func, func_graph=graph, entry_node_addr=func.addr
+                        )
+                else:
+                    recovery = project.analyses.VariableRecoverySSA(func, func_graph=graph, entry_node_addr=func.addr)
+                manager = recovery.variable_manager[func.addr]
+                variables = manager.find_variables_by_atom(block.addr, 0, writes[0].dst, block_idx=block.idx)
+                self.assertEqual(len(variables), 1)
+                variable, _ = next(iter(variables))
+                assert isinstance(variable, SimRegisterVariable)
+                self.assertEqual(variable.reg, arch.lr_offset)
+                for idx in (1, 2):
+                    self.assertFalse(
+                        manager.find_variables_by_atom(block.addr, idx, writes[idx].dst, block_idx=block.idx)
+                    )
+
+    def test_link_register_byte_index(self):
+        # setBit computes the byte index in lr. The low three bits of the original argument select the bit.
+        binary = os.path.join(test_location, "armel", "decompiler", "cf2.elf")
+        project, cfg = load_project_with_scoped_cfg(binary, 0x803E61D, window=0x32, expand_call_tree=False)
+        dec = project.analyses.Decompiler(cfg.functions[0x803E61D], cfg=cfg.model)
+        self.assertFalse(dec.errors)
+        assert dec.codegen is not None and dec.codegen.text
+        text = dec.codegen.text
+        index = re.search(r"(\w+) = (\w+) >> 3;", text)
+        assert index is not None, text
+        self.assertNotEqual(index[1], index[2])
+        self.assertIn(f"[{index[1]}]", text)
+        self.assertIn(f"{index[2]} & 7", text)
+
     def _compare_memory_variable(self, variable, variable_info):
         if variable_info["location"] == "stack":
             if not isinstance(variable, SimStackVariable):

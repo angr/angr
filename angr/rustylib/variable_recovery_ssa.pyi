@@ -54,7 +54,7 @@ def run(
     blocks: list[Block],
     successors: list[list[int]],
     flags: list[tuple[bool, bool]],
-    config: tuple[int, int, int, int, int | None, int | None, int | None, bool, bool, int, int],
+    config: tuple[int, int, int, int, int | None, int | None, bool, bool, int, int],
     initial_registers: list[tuple[int, int, int, int]],
     return_address: tuple[Any, int] | None,
     arguments: list[tuple[int, Any, int, int, int]],
