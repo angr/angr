@@ -22,6 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PySet, PyTuple, PyType};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_graph::FunctionGraph;
 use crate::recovery_functions::RecoveryFunctions;
 use crate::shared_borrow::SharedBorrow;
@@ -837,6 +838,21 @@ pub struct FunctionIndex {
     plt_ranges: BTreeMap<u64, u64>,
     plt_addrs: FxHashSet<u64>,
     changes: ChangeLog,
+}
+
+impl Drop for FunctionIndex {
+    fn drop(&mut self) {
+        if self.names.len() >= BACKGROUND_DROP_MIN_LEN {
+            drop_in_background((
+                std::mem::take(&mut self.names),
+                std::mem::take(&mut self.name_to_addrs),
+                std::mem::take(&mut self.old_name_to_addrs),
+                std::mem::take(&mut self.addrs),
+                std::mem::take(&mut self.nonreturning),
+                std::mem::take(&mut self.unknown_returning),
+            ));
+        }
+    }
 }
 
 fn set_of<'py>(

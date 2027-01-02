@@ -20,6 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
 use rustc_hash::FxHashMap;
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_core::{ChangeCursor, ChangeLog, FunctionIndex, NetChanges};
 use crate::function_graph::{
     EdgeKind, EndpointKind, FunctionGraph, NodeKind, PRESENT_CONFIRMED, PRESENT_INS_ADDR,
@@ -876,6 +877,19 @@ pub struct RecoveryFunctions {
     last_binary_name: Option<Arc<str>>,
     /// How often creating a missing function ran Python code.
     python_calls: AtomicU64,
+}
+
+impl Drop for RecoveryFunctions {
+    fn drop(&mut self) {
+        if self.funcs.len() >= BACKGROUND_DROP_MIN_LEN {
+            drop_in_background((
+                std::mem::take(&mut self.funcs),
+                std::mem::take(&mut self.callgraph),
+                std::mem::take(&mut self.nonreturning),
+                std::mem::take(&mut self.unknown_returning),
+            ));
+        }
+    }
 }
 
 /// The data for creating plain functions.
