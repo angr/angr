@@ -247,6 +247,15 @@ class SimEnginePropagatorVEX(
         return self.state.top(expr.result_size(self.tyenv))
 
     def _handle_expr_ITE(self, expr):
+        cond = self._expr(expr.cond)
+        if cond is True or (isinstance(cond, claripy.ast.Base) and (cond != 0).is_true()):
+            return self._expr(expr.iftrue)
+        if cond is False or (isinstance(cond, claripy.ast.Base) and (cond == 0).is_true()):
+            return self._expr(expr.iffalse)
+        iftrue = self._expr(expr.iftrue)
+        iffalse = self._expr(expr.iffalse)
+        if not self._is_top(iftrue) and not self._is_top(iffalse) and (iftrue == iffalse).is_true():
+            return iftrue
         return self.state.top(expr.result_size(self.tyenv))
 
     def _handle_expr_GSPTR(self, expr):
