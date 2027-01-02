@@ -27,6 +27,7 @@ from angr.calling_conventions import (
     SimCCN32LinuxSyscall,
     SimCCN64,
     SimCCN64LinuxSyscall,
+    SimCCPowerPC,
     SimCCRISCV64,
     SimCCS390X,
     SimCCStdcall,
@@ -581,6 +582,17 @@ class TestCallingConvention(TestCase):
             n32 = self._mips_int_arg_locs(SimCCN32LinuxSyscall, archinfo.ArchMIPSN32(endness), args)
             n64 = self._mips_int_arg_locs(SimCCN64LinuxSyscall, archinfo.ArchMIPS64(endness), args)
             assert n32 == n64, f"{endness}: n32 {n32} != n64 {n64}"
+
+    def test_ppc32_double_argument_uses_the_full_fpr(self):
+        arch = archinfo.ArchPPC32()
+        cc = SimCCPowerPC(arch)
+
+        assert next(cc.fp_args) == SimRegArg("fpr1", 8)
+        proto = SimTypeFunction([SimTypeDouble(), SimTypeInt()], SimTypeInt()).with_arch(arch)
+        assert cc.arg_locs(proto) == [SimRegArg("fpr1", 8), SimRegArg("r3", 4)]
+
+        assert cc.arg_slot_size == 4
+        assert next(cc.memory_args) == SimStackArg(8, 4)
 
     def test_arm_linux_syscall_argument_registers(self):
         for endness in (archinfo.Endness.LE, archinfo.Endness.BE):
