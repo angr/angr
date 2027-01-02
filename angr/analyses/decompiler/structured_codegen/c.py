@@ -222,6 +222,12 @@ def int_width_and_signedness(ty: SimType | None) -> tuple[int, bool] | None:
     return size, ty.signed
 
 
+def c_reads_as_signed(ty: SimType) -> bool:
+    """The signedness a reader gives the printed type. Both signed and unsigned SimTypeChar print as char, which angr's
+    type parser and the x86-64 and MIPS compilers read as signed (ARM and AArch64 compilers read it as unsigned)."""
+    return True if isinstance(ty, SimTypeChar) else bool(ty.signed)
+
+
 def int_operand_signedness(expr: CExpression) -> bool | None:
     """
     The signedness of an integer expression as C reads it. Constants are neutral (None): an int literal does not make
@@ -249,6 +255,43 @@ def is_sign_fixing_cast(cast: CTypeCast) -> bool:
         return False
     sign = int_operand_signedness(cast.expr)
     return sign is not None and sign != d[1]
+
+
+def produces_zero_or_one(expr: CExpression) -> bool:
+    """C comparisons and logical operations produce zero or one."""
+    if isinstance(expr, CUnaryOp) and expr.op == "Not":
+        return True
+    return isinstance(expr, CBinaryOp) and (
+        expr.op in {"LogicalAnd", "LogicalOr"} or (expr.op.startswith("Cmp") and not expr.op.endswith("V"))
+    )
+
+
+def is_below_0x80(expr: CExpression) -> bool:
+    """Is the value between 0 and 0x7f? A byte holding it then extends to the same value signed or unsigned."""
+    if produces_zero_or_one(expr):
+        return True
+    return (
+        isinstance(expr, CBinaryOp)
+        and expr.op == "And"
+        and any(
+            isinstance(operand, CConstant) and isinstance(operand.value, int) and 0 <= operand.value < 0x80
+            for operand in (expr.lhs, expr.rhs)
+        )
+    )
+
+
+def widening_needs_cast(cast: CTypeCast, consumer_type: SimType | None) -> bool:
+    """Does the consumer widen a result whose value would change without this integer cast?"""
+    src = int_width_and_signedness(cast.src_type)
+    dst = int_width_and_signedness(cast.dst_type)
+    consumer = int_width_and_signedness(consumer_type)
+    if src is None or dst is None or consumer is None or consumer[0] <= dst[0]:
+        return False
+    # either extension gives the same value
+    if produces_zero_or_one(cast.expr):
+        return False
+    # An unsigned operand fits either signedness of a wider type. A negative signed operand does not.
+    return src[1] != dst[1] and (src[0] == dst[0] or src[1])
 
 
 def qualifies_for_implicit_cast(ty1, ty2):
@@ -924,9 +967,16 @@ class CFunction(CConstruct, FunctionNode):  # pylint:disable=abstract-method
             # TODO: The type selection should actually happen during variable unification
             vartypes = [x[1] for x in cvar_and_vartypes]
             count = Counter(vartypes)
+            # Break ties against a byte alias when the unified stack slot also has whole-word accesses.
+            has_word = isinstance(variable, SimStackVariable) and any(v.variable.size > 1 for v, _ in cvar_and_vartypes)
             vartypes = sorted(
-                count.copy(),
-                key=lambda x, ct=count: (isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)), ct[x], repr(x)),
+                count,
+                key=lambda x, ct=count, word=has_word: (
+                    isinstance(x, (SimTypeChar, SimTypeInt, SimTypeFloat)),
+                    ct[x],
+                    word and isinstance(x, SimTypeChar),
+                    repr(x),
+                ),
             )
 
             vla_dim = self.codegen._array_length_cexprs.get(variable)
@@ -2528,6 +2578,7 @@ _NON_ASSOCIATIVE_OPS = frozenset(
     {
         "Sub",
         "Div",
+        "Mod",
         "Shl",
         "Shr",
         "Sar",
@@ -2660,7 +2711,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
             ["CmpLE", "CmpLT", "CmpGT", "CmpGE", "CmpLEF", "CmpLTF", "CmpGTF", "CmpGEF"],
             ["Shl", "Shr", "Sar"],
             ["Add", "Sub", "AddF", "SubF"],
-            ["Mul", "Div", "MulF", "DivF"],
+            ["Mul", "Div", "Mod", "MulF", "DivF"],
             ["SBorrow", "SCarry", "Carry"],
             # highest precedence
         ]
@@ -2738,7 +2789,9 @@ class CBinaryOp(CExpression, BinaryOpNode):
 
     def _c_repr_chunks(self, op):
         # lhs
-        if isinstance(self.lhs, CBinaryOp) and self.op_precedence > self.lhs.op_precedence:
+        if isinstance(self.lhs, CBinaryOp) and (
+            self.op_precedence > self.lhs.op_precedence or (self.op == "Mod" and self.lhs.op in {"Mul", "Div"})
+        ):
             paren = CClosingObject("(")
             yield "(", paren
             yield from self._try_c_repr_chunks(self.lhs)
@@ -2752,7 +2805,7 @@ class CBinaryOp(CExpression, BinaryOpNode):
         # rhs
         # a same-precedence rhs needs parentheses when the operator is not associative: a - (b - c), a < (b < c)
         if isinstance(self.rhs, CBinaryOp) and self.op_precedence > self.rhs.op_precedence - (
-            1 if self.op in _NON_ASSOCIATIVE_OPS else 0
+            1 if self.op in _NON_ASSOCIATIVE_OPS or (self.op == "Mul" and self.rhs.op in {"Div", "Mod"}) else 0
         ):
             paren = CClosingObject("(")
             yield "(", paren
@@ -4689,9 +4742,6 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         # step 1 is split expr into a sum of terms, each of which is a product of a constant stride and an index
         # also identify the "kernel", the root of the expression
         constant, terms = o_constant, list(o_terms)
-        if constant < 0:
-            return bail_out()
-
         i = 0
         kernel = None
         while i < len(terms):
@@ -4713,6 +4763,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         if kernel is None:
             # Dereferencing a plain integer
+            return bail_out()
+
+        if constant < 0 and len(terms) != 1:
             return bail_out()
 
         terms.sort(key=lambda x: x[0])
@@ -4742,6 +4795,20 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
             # next, uh, check if there's an appropriately sized stride term that we can apply
             next_stride, next_term = terms[-1]
+            if constant < 0:
+                # Fold p + i * stride - k into p[i - k / stride] only for whole elements.
+                # A narrow i promotes to int. Even its minimum value must leave room to subtract.
+                if next_stride != kernel_stride or constant % kernel_stride:
+                    return bail_out()
+                index_ty = int_width_and_signedness(next_term.type)
+                int_bits = self.project.arch.sizeof["int"]
+                if index_ty is None or not 0 < index_ty[0] < int_bits:
+                    return bail_out()
+                delta = -constant // kernel_stride
+                if delta + (1 << (index_ty[0] - 1)) > 1 << (int_bits - 1):
+                    return bail_out()
+                next_term = CBinaryOp("Sub", next_term, CConstant(delta, SimTypeInt(), codegen=self), codegen=self)
+                constant = 0
             if next_stride % kernel_stride == 0:
                 index_multiplier = next_stride // kernel_stride
                 if index_multiplier != 1:
@@ -4758,6 +4825,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                     old_index = kernel.operand.index
                     kernel = kernel.operand.variable
                     if not isinstance(old_index, CConstant) or old_index.value != 0:
+                        # Combining indices can undo the promotion above, e.g. when old_index is unsigned.
+                        if o_constant < 0:
+                            return bail_out()
                         index = CBinaryOp("Add", old_index, index, codegen=self)
                 kernel = CUnaryOp("Reference", CIndexedVariable(kernel, index, codegen=self), codegen=self)
                 terms.pop()
@@ -5872,7 +5942,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             lhs = self._signed_operand(lhs, bits, op_signed)
             rhs = self._signed_operand(rhs, bits, op_signed)
 
-        return CBinaryOp(
+        result = CBinaryOp(
             expr.op,
             lhs,
             rhs,
@@ -5883,6 +5953,10 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             collapsed=expr.depth > self.binop_depth_cutoff
             and expr.op not in {BinaryOpKind.LogicalAnd, BinaryOpKind.LogicalOr},
         )
+        if expr.op == BinaryOpKind.Concat:
+            # A widening conversion reads the entire concatenation, not just one lane.
+            result._type = self.default_simtype_from_bits(expr.bits, signed=False)
+        return result
 
     def _signed_operand(self, operand: CExpression, bits: int, signed: bool) -> CExpression:
         """
@@ -6254,7 +6328,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
                 }.get(expr.bits)
                 if dst_type is not None:
                     dst_type = dst_type.with_arch(self.project.arch)
-                    return CTypeCast(src_type, dst_type, cvar, tags=expr.tags, codegen=self)
+                    # this cast reads the variable's storage at the vvar's width; it extends no value
+                    tags = {**expr.tags, "vvar_size_mismatch": True}
+                    return CTypeCast(src_type, dst_type, cvar, tags=tags, codegen=self)
             return cvar
 
         if expr.was_reg:
@@ -6458,9 +6534,14 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 if dst_ty.size <= start_ty.size and dst_ty.size <= intermediate_ty.size:
                     # this is a down- or neutral-cast with an intermediate step that doesn't matter
                     result = child.expr
-                elif dst_ty.size >= intermediate_ty.size >= start_ty.size and intermediate_ty.signed == start_ty.signed:
+                elif (
+                    dst_ty.size >= intermediate_ty.size >= start_ty.size
+                    and intermediate_ty.signed == start_ty.signed
+                    and c_reads_as_signed(start_ty) == bool(start_ty.signed)
+                ):
                     # this is an up- or neutral-cast which is monotonically ascending
                     # we can leave out the dst_ty.signed check
+                    # C must widen the start type the same way: an unsigned SimTypeChar prints as char, read as signed
                     result = child.expr
                 # more cases go here...
 
@@ -6470,19 +6551,44 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         return result
 
     def handle_CAssignment(self, obj):
-        obj.rhs = self.collapse(obj.lhs.type, obj.rhs)
-        return super().handle_CAssignment(obj)
+        obj.lhs = self.handle(obj.lhs)
+        obj.rhs = self._handle_converted(obj.rhs, obj.lhs.type)
+        return obj
 
     def handle_CFunctionCall(self, obj: CFunctionCall):
         prototype_args = [] if obj.prototype is None else obj.prototype.args
-        for i, (c_arg, arg_ty) in enumerate(zip(obj.args, prototype_args)):
-            obj.args[i] = self.collapse(arg_ty, c_arg)
-        return super().handle_CFunctionCall(obj)
+        obj.callee_target = self.handle(obj.callee_target)
+        obj.args = [
+            self._handle_converted(arg, prototype_args[i]) if i < len(prototype_args) else self.handle(arg)
+            for i, arg in enumerate(obj.args)
+        ]
+        return obj
 
     def handle_CReturn(self, obj: CReturn):
         assert obj.codegen._func.prototype is not None
-        obj.retval = self.collapse(obj.codegen._func.prototype.returnty, obj.retval)
-        return super().handle_CReturn(obj)
+        obj.retval = self._handle_converted(obj.retval, obj.codegen._func.prototype.returnty)
+        return obj
+
+    def handle_CSwitchCase(self, obj: CSwitchCase):
+        obj = super().handle_CSwitchCase(obj)
+        labels = [label for case, _ in obj.cases for label in (case if isinstance(case, tuple) else (case,))]
+        if (
+            isinstance(obj.switch, CTypeCast)
+            and obj.switch.tags.get("widens_unsigned_char", False)
+            and all(0 <= label < 0x80 for label in labels)
+        ):
+            # With every label below 0x80, a byte reaches the same case whichever way C extends it, and every other
+            # byte goes to the default.
+            obj.switch = obj.switch.expr
+        return obj
+
+    def _handle_converted(self, expr: CExpression, consumer_type: SimType | None) -> CExpression:
+        """Handle an expression whose value is converted to consumer_type, as an assigned, passed or returned value is."""
+        if consumer_type is not None:
+            expr = self.collapse(consumer_type, expr)
+        if isinstance(expr, CTypeCast):
+            return self._collapse_cast(expr, under_fp_cast=False, consumer_type=consumer_type)
+        return self.handle(expr)
 
     @staticmethod
     def _is_operand_sign_cast(obj: CBinaryOp, operand: CExpression) -> bool:
@@ -6503,6 +6609,16 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             return self._collapse_cast(operand, under_fp_cast=False)
         return self.handle(operand)
 
+    @classmethod
+    def _required_operand_cast(cls, obj: CBinaryOp, operand: CExpression) -> bool:
+        # A literal's inferred type can be wider than its C spelling. Keep the width of the other operand.
+        return cls._is_operand_sign_cast(obj, operand) or (
+            obj.op in {"Add", "Sub", "Mul"}
+            and isinstance(operand, CTypeCast)
+            and isinstance(operand.expr, CTypeCast)
+            and widening_needs_cast(operand.expr, operand.dst_type)
+        )
+
     def handle_CBinaryOp(self, obj: CBinaryOp):
         if obj.signed is not None:
             obj.lhs = self._handle_signed_operand(obj, obj.lhs)
@@ -6514,7 +6630,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
             assert obj.rhs.type is not None and new_lhs.type is not None
             if (
                 new_lhs is not obj.lhs
-                and not self._is_operand_sign_cast(obj, obj.lhs)
+                and not self._required_operand_cast(obj, obj.lhs)
                 and CBinaryOp.compute_common_type(obj.op, new_lhs.type, obj.rhs.type) == obj.common_type
             ):
                 obj.lhs = new_lhs
@@ -6523,7 +6639,7 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
                 assert new_rhs.type is not None and obj.lhs.type is not None
                 if (
                     new_rhs is not obj.rhs
-                    and not self._is_operand_sign_cast(obj, obj.rhs)
+                    and not self._required_operand_cast(obj, obj.rhs)
                     and CBinaryOp.compute_common_type(obj.op, obj.lhs.type, new_rhs.type) == obj.common_type
                 ):
                     obj.rhs = new_rhs
@@ -6535,9 +6651,40 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         # note that the expression that this method returns may no longer be a CTypeCast
         return self._collapse_cast(obj, under_fp_cast=False)
 
-    def _collapse_cast(self, obj: CTypeCast, under_fp_cast: bool) -> CExpression:
-        if isinstance(obj.dst_type, SimTypeFloat) and isinstance(obj.expr, CTypeCast):
-            obj.expr = self._collapse_cast(obj.expr, under_fp_cast=True)
+    @staticmethod
+    def _widens_unsigned_char(obj: CTypeCast) -> bool:
+        src_type = unpack_typeref(obj.src_type)
+        dst = int_width_and_signedness(obj.dst_type)
+        return (
+            isinstance(src_type, SimTypeChar)
+            and not src_type.signed
+            and not obj.tags.get("vvar_size_mismatch", False)
+            and not isinstance(obj.expr, CConstant)
+            and not is_below_0x80(obj.expr)
+            and dst is not None
+            and src_type.size is not None
+            and dst[0] > src_type.size
+        )
+
+    def _collapse_cast(self, obj: CTypeCast, under_fp_cast: bool, consumer_type: SimType | None = None) -> CExpression:
+        if obj.tags.get("widens_unsigned_char", False):
+            # The (uint8_t) inserted below. It casts between two types of one byte, so the checks below would drop it
+            # when an enclosing operation visits it again, as a signed compare visits its operands.
+            obj.expr = self.handle(obj.expr)
+            return obj
+        if isinstance(obj.expr, CTypeCast):
+            obj.expr = self._collapse_cast(
+                obj.expr, under_fp_cast=isinstance(obj.dst_type, SimTypeFloat), consumer_type=obj.dst_type
+            )
+            if (
+                isinstance(obj.expr, CTypeCast)
+                and isinstance(obj.src_type, SimTypeChar)
+                and isinstance(obj.expr.dst_type, SimTypeNum)
+                and obj.expr.dst_type.size == obj.src_type.size
+                and obj.expr.dst_type.signed == obj.src_type.signed
+            ):
+                # the inner cast now spells its char type uint8_t or int8_t; read this source as that type
+                obj.src_type = obj.expr.dst_type
         else:
             obj.expr = self.handle(obj.expr)
         inner = self.collapse(obj.dst_type, obj.expr)
@@ -6545,9 +6692,23 @@ class MakeTypecastsImplicit(CStructuredCodeWalker):
         if inner is not obj.expr:
             obj.src_type = inner.type
             obj.expr = inner
+        if consumer_type is None and isinstance(inner, CTypeCast) and widening_needs_cast(inner, obj.dst_type):
+            # In an arithmetic expression the widening itself can determine the operation's width.
+            return obj
         if under_fp_cast and is_sign_fixing_cast(obj):
             # the int->FP conversion reads its operand with this signedness; the cast is not implicit
             return obj
+        if widening_needs_cast(obj, consumer_type):
+            # Both signed and unsigned SimTypeChar print as char. Make the extension unambiguous.
+            if isinstance(obj.dst_type, SimTypeChar):
+                obj.dst_type = SimTypeNum(8, signed=obj.dst_type.signed).with_arch(obj.codegen.project.arch)
+            return obj
+        if self._widens_unsigned_char(obj):
+            # An unsigned SimTypeChar also prints as char, which angr's type parser and the x86-64 and MIPS compilers
+            # read as signed and would sign-extend. Widen it from uint8_t, as the conversion does.
+            byte = SimTypeNum(8, signed=False).with_arch(obj.codegen.project.arch)
+            obj.expr = CTypeCast(obj.src_type, byte, obj.expr, tags={"widens_unsigned_char": True}, codegen=obj.codegen)
+            obj.src_type = byte
         if obj.src_type == obj.dst_type or qualifies_for_implicit_cast(obj.src_type, obj.dst_type):
             return obj.expr
         return obj

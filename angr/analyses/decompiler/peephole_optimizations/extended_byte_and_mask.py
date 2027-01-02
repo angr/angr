@@ -29,10 +29,15 @@ class ExtendedByteAndMask(PeepholeOptimizationExprBase):
                 conv: Convert = expr.operands[0]
                 atom = conv.operand
                 if conv.from_bits <= to_bits:
-                    # this masking is useless
-                    return Convert(
-                        self.manager.next_atom(), conv.from_bits, expr.bits, conv.is_signed, atom, **conv.tags
-                    )
+                    signed = conv.is_signed
+                    if signed and to_bits < expr.bits:
+                        # The mask clears the bits a sign extension copied from the top bit. What is left is a zero
+                        # extension, but only when the mask is exactly as wide as the operand.
+                        if conv.from_bits < to_bits:
+                            return None
+                        signed = False
+                    # the mask keeps every bit the extension took from the operand
+                    return Convert(self.manager.next_atom(), conv.from_bits, expr.bits, signed, atom, **conv.tags)
 
             elif (
                 isinstance(expr.operands[0], BinaryOp)

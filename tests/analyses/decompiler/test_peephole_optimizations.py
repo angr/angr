@@ -48,6 +48,7 @@ from angr.analyses.decompiler.peephole_optimizations import (
     ConstantDereferences,
     EagerEvaluation,
     EvaluateConstConversions,
+    ExtendedByteAndMask,
     MagicDivisionSimplifier,
     OptimizedDivisionSimplifier,
     RemoveNoopConversions,
@@ -65,6 +66,131 @@ test_location = os.path.join(bin_location, "tests")
 
 
 class TestPeepholeOptimizations(unittest.TestCase):
+    def test_wide_constant_stays_outside_the_extension(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        for signed, value in ((False, 1 << 32), (True, 1 << 32), (True, 1)):
+            extended = Convert(1, 32, 64, signed, Register(0, 8, 32))
+            for op in (BinaryOpKind.Add, BinaryOpKind.Sub):
+                expr = BinaryOp(3, op, [extended, Const(2, value, 64)], False, bits=64)
+                assert opt.optimize(expr) is None
+
+    def test_arithmetic_after_zero_extension(self):
+        # A constant that fits in a byte can still cause a carry or borrow out of the byte.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        extended = Convert(1, 8, 32, False, Register(0, 8, 8))
+        for op in (BinaryOpKind.Sub, BinaryOpKind.Add):
+            with self.subTest(op=op):
+                expr = BinaryOp(3, op, [extended, Const(2, 3, 32)], False, bits=32)
+                assert opt.optimize(expr) is None
+
+    def test_truncated_extended_arithmetic(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        byte = Register(0, 8, 8)
+        extended = Convert(1, 8, 32, True, byte)
+        sub = BinaryOp(3, BinaryOpKind.Sub, [extended, Const(2, 259, 32)], False, bits=32)
+        narrow = opt.optimize(Convert(4, 32, 8, False, sub))
+        assert isinstance(narrow, BinaryOp) and narrow.op == BinaryOpKind.Sub and narrow.bits == 8
+        assert narrow.operands[0].likes(byte)
+        assert isinstance(narrow.operands[1], Const) and narrow.operands[1].value == 3
+        masked = BinaryOp(5, BinaryOpKind.And, [sub, Const(6, 255, 32)], False, bits=32)
+        result = opt.optimize(masked)
+        assert isinstance(result, Convert) and not result.is_signed and result.operand.likes(narrow)
+        for mask in (0xFE, 0xFFFF):
+            assert opt.optimize(BinaryOp(7, BinaryOpKind.And, [sub, Const(8, mask, 32)], False, bits=32)) is None
+
+    def test_sign_extension_of_narrow_product(self):
+        opt = RemoveRedundantConversions(None, None, Manager())
+        # 0xffffffff * 1 sign-extends to -1, whereas a 64-bit multiply would give 4294967295.
+        lhs = Convert(1, 64, 32, False, Register(0, 8, 64))
+        rhs = Convert(3, 64, 32, False, Register(2, 16, 64))
+        mul = BinaryOp(4, BinaryOpKind.Mul, [lhs, rhs], False, bits=32)
+        assert opt.optimize(Convert(5, 32, 64, True, mul)) is None
+
+    def test_extension_of_narrow_arithmetic(self):
+        # Widening a 32-bit result differs from the 64-bit operation on the wide inputs, e.g. 0xffffffff + 1 is 0
+        # in 32 bits but 0x100000000 in 64 bits, whichever extension follows.
+        manager = Manager()
+        opt = RemoveRedundantConversions(None, None, manager)
+        a = Register(manager.next_atom(), 8, 64)
+        b = Register(manager.next_atom(), 16, 64)
+        narrow = [Convert(manager.next_atom(), 64, 32, False, x) for x in (a, b)]
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul, BinaryOpKind.Shl):
+            for signed in (False, True):
+                with self.subTest(op=op, signed=signed):
+                    expr = BinaryOp(manager.next_atom(), op, narrow, False, bits=32)
+                    assert opt.optimize(Convert(manager.next_atom(), 32, 64, signed, expr)) is None
+
+    def test_low_mask_of_sign_extension(self):
+        # MIPS64 zero-extends a 32-bit difference with `subu; dsll32; dsrl32`. Masking a sign extension with a mask
+        # that fits in 32 bits clears the copied sign bits, so the result is a zero extension.
+        manager = Manager()
+        opts = [cls(None, None, manager) for cls in EXPR_OPTS]
+        rules = [cls(None, None, manager) for cls in (ExtendedByteAndMask, RemoveRedundantConversions)]
+        operands = [Register(manager.next_atom(), offset, 32) for offset in (8, 16)]
+        sub = BinaryOp(manager.next_atom(), BinaryOpKind.Sub, operands, False, bits=32)
+
+        def masked(ext, mask):
+            return BinaryOp(manager.next_atom(), BinaryOpKind.And, [ext, Const(manager.next_atom(), mask, 64)], False)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                ext = Convert(manager.next_atom(), 32, 64, signed, sub)
+                for rule in rules:
+                    result = rule.optimize(masked(ext, 0xFFFFFFFF))
+                    assert isinstance(result, Convert) and not result.is_signed
+                shl = BinaryOp(manager.next_atom(), BinaryOpKind.Shl, [ext, Const(manager.next_atom(), 32, 8)], False)
+                shr_by = Const(manager.next_atom(), 32, 8)
+                shifted = BinaryOp(manager.next_atom(), BinaryOpKind.Shr, [shl, shr_by], False)
+                for expr in (masked(ext, 0xFFFFFFFF), shifted):
+                    result = peephole_optimize_expr(expr, opts)
+                    assert isinstance(result, Convert) and not result.is_signed and result.operand.likes(sub)
+                # A mask that keeps bit 31 and every bit above it keeps the extension.
+                result = rules[1].optimize(masked(ext, 0xFFFFFFFF80000000))
+                assert isinstance(result, Convert) and result.is_signed == signed
+        # A 16-bit mask over a sign-extended byte keeps the byte's sign in bits 8 to 15.
+        byte = Convert(manager.next_atom(), 8, 64, True, Register(manager.next_atom(), 24, 8))
+        assert rules[0].optimize(masked(byte, 0xFFFF)) is None
+
+    def test_truncation_of_wide_arithmetic(self):
+        # The low 32 bits of a 64-bit sum, difference, product or left shift depend only on the low 32 bits of its
+        # inputs, so truncating the result is the 32-bit operation on the original values.
+        manager = Manager()
+        opt = RemoveRedundantConversions(None, None, manager)
+        operands = tuple(Register(manager.next_atom(), offset, 32) for offset in (8, 16))
+        for op in (BinaryOpKind.Add, BinaryOpKind.Sub, BinaryOpKind.Mul, BinaryOpKind.Shl):
+            for signed in (False, True):
+                with self.subTest(op=op, signed=signed):
+                    wide = [Convert(manager.next_atom(), 32, 64, signed, x) for x in operands]
+                    expr = BinaryOp(manager.next_atom(), op, wide, False, bits=64)
+                    result = opt.optimize(Convert(manager.next_atom(), 64, 32, False, expr))
+                    assert isinstance(result, BinaryOp) and result.op == op and result.bits == 32
+                    assert result.operands == operands
+
+    def test_fp_arithmetic_keeps_single_precision_rounding(self):
+        # (double)((float)a * (float)b) rounds both inputs and the product before widening.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        a = Register(1, 8, 64)
+        b = Register(2, 16, 64)
+        for signed in (False, True):
+            x = Convert(3, 64, 32, signed, a, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+            y = Convert(4, 64, 32, signed, b, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+            for op in (BinaryOpKind.MulF, BinaryOpKind.AddF, BinaryOpKind.SubF, BinaryOpKind.DivF):
+                with self.subTest(op=op, signed=signed):
+                    narrow = BinaryOp(5, op, [x, y], False, bits=32, rounding_mode=Const(6, 0, 32))
+                    wide = Convert(7, 32, 64, signed, narrow, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_FP)
+                    assert opt.optimize(wide) is None
+
+    def test_integer_arithmetic_on_converted_floats(self):
+        # (double)((unsigned int)a * (unsigned int)b) must still truncate each operand to an integer.
+        opt = RemoveRedundantConversions(None, None, Manager())
+        a = Register(1, 8, 64)
+        b = Register(2, 16, 64)
+        x = Convert(3, 64, 32, False, a, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_INT)
+        y = Convert(4, 64, 32, False, b, from_type=Convert.TYPE_FP, to_type=Convert.TYPE_INT)
+        mul = BinaryOp(5, BinaryOpKind.Mul, [x, y], False, bits=32)
+        result = Convert(6, 32, 64, False, mul, from_type=Convert.TYPE_INT, to_type=Convert.TYPE_FP)
+        assert opt.optimize(result) is None
+
     def test_narrow_division_preserves_signedness(self):
         manager = Manager()
         opt = RemoveRedundantConversions(None, None, manager)
@@ -283,8 +409,9 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert "866340489" not in text
 
         # (5 + *a0) - 12  ==>  *a0 - 7
+        # movzx zero-extends the byte, and *a0 is a char *, so the cast stays.
         text = decompile("load_const_plus_pointer_unequal")
-        assert "return *(*a0 - 7);" in text
+        assert "return (uint8_t)*(*a0 - 7);" in text
 
     def test_eager_eval_ite(self):
         proj = angr.load_shellcode(b"\x90", "AMD64")
@@ -647,6 +774,30 @@ class TestPeepholeOptimizations(unittest.TestCase):
         assert isinstance(r, BinaryOp) and r.op == BinaryOpKind.Div and r.signed
         assert r.operands[0] == x
         assert isinstance(r.operands[1], Const) and r.operands[1].value == 12
+
+    def test_optimized_division_simplifier_narrow_subtraction(self):
+        # gcc's `x % 0x7fffffff` for an unsigned 32-bit x computes n - q in 32 bits:
+        # mov ecx, edi; lea rsi, [rcx+rcx*2]; shr rsi, 32; sub ecx, esi; shr ecx, 1; add ecx, esi; shr ecx, 30
+        def quotient(mgr, n, extension_signed=False, subtracted=None):
+            wide = Convert(mgr.next_atom(), 32, 64, extension_signed, n)
+            mul = BinaryOp(mgr.next_atom(), BinaryOpKind.Mul, [wide, Const(mgr.next_atom(), 3, 64)], False)
+            q = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [mul, Const(mgr.next_atom(), 32, 8)], False)
+            low_q = [Convert(mgr.next_atom(), 64, 32, False, q) for _ in range(2)]
+            n_minus_q = BinaryOp(mgr.next_atom(), BinaryOpKind.Sub, [subtracted or n, low_q[0]], False)
+            half = BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [n_minus_q, Const(mgr.next_atom(), 1, 8)], False)
+            t = BinaryOp(mgr.next_atom(), BinaryOpKind.Add, [half, low_q[1]], False)
+            return BinaryOp(mgr.next_atom(), BinaryOpKind.Shr, [t, Const(mgr.next_atom(), 30, 8)], False)
+
+        mgr = Manager()
+        x = Register(mgr.next_atom(), 16, 32)
+        r = OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x))
+        assert isinstance(r, BinaryOp) and r.op == BinaryOpKind.Div and not r.signed and r.bits == 32
+        assert r.operands[0] == x
+        assert isinstance(r.operands[1], Const) and r.operands[1].value == 0x7FFFFFFF
+        # the product must zero-extend the same value the subtraction reads
+        assert OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x, extension_signed=True)) is None
+        y = Register(mgr.next_atom(), 24, 32)
+        assert OptimizedDivisionSimplifier(None, None, mgr).optimize(quotient(mgr, x, subtracted=y)) is None
 
     def test_remove_redundant_shifts_preserves_sign_extension(self):
         # (x << N) Sar N is a sign-extension of the low (bits - N) bits and must NOT be turned into a

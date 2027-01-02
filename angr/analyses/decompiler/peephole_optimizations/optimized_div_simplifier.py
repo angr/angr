@@ -262,6 +262,7 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
             n_minus_q = t.operands[1]
         else:
             return None
+        narrow_q = q
         if isinstance(q, Convert) and q.from_bits == 64 and q.to_bits == 32:
             q = q.operand
         if isinstance(n_minus_q, Convert) and n_minus_q.from_bits == 64 and n_minus_q.to_bits == 32:
@@ -278,7 +279,10 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
 
         if not (isinstance(n_minus_q, BinaryOp) and n_minus_q.op == BinaryOpKind.Sub):
             return None
-        if not q.likes(n_minus_q.operands[1]):
+        # n - q may be computed at 32 bits, on a 32-bit n and the low half of the 64-bit q:
+        # n - Conv(64->32, (Conv(32->64, n) * m) >> 32)
+        narrow = not q.likes(n_minus_q.operands[1])
+        if narrow and (narrow_q is q or not narrow_q.likes(n_minus_q.operands[1])):
             return None
 
         # q = (m * n) >> 32
@@ -300,6 +304,17 @@ class OptimizedDivisionSimplifier(PeepholeOptimizationExprBase):
         else:
             # this should never happen, because multiplication of two constants are eagerly evaluated
             return None
+        if narrow:
+            # the product zero-extends the same 32-bit n that the subtraction reads, so divide that n at 32 bits
+            if not (
+                isinstance(n, Convert)
+                and not n.is_signed
+                and n.from_bits == 32
+                and n.to_bits == 64
+                and n.operand.likes(n_minus_q.operands[0])
+            ):
+                return None
+            n = n.operand
 
         assert isinstance(m, int) and isinstance(p, int)
         divisor = math.ceil((2 ** (32 + p)) / (m + 0x1_0000_0000))
