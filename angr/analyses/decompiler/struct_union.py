@@ -13,6 +13,7 @@ from angr.sim_type import (
     SimTypePointer,
     TypeRef,
 )
+from angr.utils.types import field_needs_packing
 
 
 def _resolve(ty: SimType | None) -> SimType | None:
@@ -136,9 +137,7 @@ def _array_element(fields: dict[int, SimType], arch) -> SimType | None:
 
 def fill_struct(s: SimStruct, fields: dict[int, SimType], arch) -> None:
     """
-    Add fields to an empty packed SimStruct from a mapping from byte offsets to field types.
-
-    We fill the gaps between fields with padding fields, which are char arrays.
+    Fill an empty SimStruct at the given byte offsets, retaining natural alignment when the layout permits it.
     """
     next_offset = 0
     for offset in sorted(fields):
@@ -146,15 +145,18 @@ def fill_struct(s: SimStruct, fields: dict[int, SimType], arch) -> None:
             s.fields[f"padding_{next_offset:x}"] = SimTypeFixedSizeArray(
                 SimTypeChar(signed=False).with_arch(arch), offset - next_offset
             ).with_arch(arch)
-        field_ty = fields[offset]
+        field_ty = fields[offset].with_arch(arch)
         s.fields[f"field_{offset:x}"] = field_ty
-        next_offset = offset + (_byte_size(field_ty, arch) or 1)
+        size = _byte_size(field_ty, arch)
+        # Weak layouts may still contain overlapping accesses or fields of unknown size.
+        if offset < next_offset or not size or field_needs_packing(field_ty, offset):
+            s._pack = True
+        next_offset = offset + (size or 1)
 
 
 def _build_struct(fields: dict[int, SimType], arch, name: str | None) -> SimStruct:
     """Build a SimStruct from a mapping from byte offsets to field types."""
-    # we pack the struct and add explicit padding so that unaligned fields keep their offsets
-    s = SimStruct({}, name=name, pack=True).with_arch(arch)
+    s = SimStruct({}, name=name).with_arch(arch)
     fill_struct(s, fields, arch)
     return s
 

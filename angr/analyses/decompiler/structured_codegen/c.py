@@ -492,6 +492,13 @@ def _iter_struct_union_member_types(ty):
             yield member
 
 
+def _struct_packing(ty: SimStruct | SimUnion) -> str:
+    if not isinstance(ty, SimStruct) or not ty.packed:
+        return ""
+    align = f", aligned({ty.align})" if ty.align is not None else ""
+    return f"__attribute__((packed{align})) "
+
+
 def _is_anonymous_struct_or_union(ty) -> bool:
     """
     Returns True if ``ty`` is an anonymous struct or union.
@@ -525,7 +532,7 @@ def _anonymous_struct_union_to_c_repr_chunks(ty, name, name_type, indent_str: st
     memo.discard(id(ty))
 
     yield indent_str, None
-    yield "} ", None
+    yield "} " + _struct_packing(ty), None
     yield name, name_type
 
 
@@ -597,7 +604,7 @@ def type_to_c_repr_chunks(
             memo.discard(id(ty))
 
             # struct def postamble
-            yield "} ", None
+            yield "} " + _struct_packing(ty), None
             yield type_name, ty
             yield ";\n\n", None
 

@@ -35,6 +35,20 @@ test_location = os.path.join(bin_location, "tests")
 # pylint: disable=missing-class-docstring
 # pylint: disable=no-self-use
 class TestStructMemberAccess(unittest.TestCase):
+    def test_unaligned_field_after_padding(self):
+        proj = angr.Project(os.path.join(test_location, "i386", "libpthread.so.0"), auto_load_libs=False)
+        cfg = proj.analyses.CFGFast(normalize=True, data_references=True)
+        proj.analyses.CompleteCallingConventions(cfg=cfg.model, recover_variables=True)
+        dec = proj.analyses.Decompiler(cfg.functions["pthread_getconcurrency"], cfg=cfg.model)
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        # The load uses the sum of the two displacements after get_pc_thunk.cx.
+        offset = 0x10BAB + 0x2244
+        assert f"char padding_0[{offset}];" in text
+        assert f"unsigned int field_{offset:x};\n}} __attribute__((packed))" in text
+        assert f"->field_{offset:x};" in text
+
     def test_struct_member_write(self):
         self._check_struct_member_write(None)
 
