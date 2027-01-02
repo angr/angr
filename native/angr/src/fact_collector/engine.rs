@@ -1,6 +1,8 @@
 //! The abstract state of `FactCollector` and the engine that updates it with a VEX block.
 
 use indexmap::IndexMap;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyInt, PyTuple};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ailment::vex_ffi::{self, JumpKind};
@@ -28,6 +30,48 @@ pub struct Value {
     pub repr: OffRepr,
     pub sub: i128,
     pub off: i128,
+}
+
+/// A value converts to the tuple `(kind, sub, off)`; a `Fact` that is `None` converts to None.
+impl<'py> IntoPyObject<'py> for Value {
+    type Target = PyTuple;
+    type Output = Bound<'py, PyTuple>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        let off = match self.repr {
+            OffRepr::Int => self.off.into_pyobject(py)?.into_any(),
+            OffRepr::Float => f64::from_bits(self.off as u64)
+                .into_pyobject(py)?
+                .into_any(),
+            OffRepr::Unsigned => (self.off as u128).into_pyobject(py)?.into_any(),
+            OffRepr::ByteMask => {
+                let bytes: Vec<u8> = (0..64)
+                    .map(|i| if (self.off >> i) & 1 == 1 { 0xFF } else { 0 })
+                    .collect();
+                py.get_type::<PyInt>()
+                    .call_method1("from_bytes", (PyBytes::new(py, &bytes), "little"))?
+            }
+        };
+        PyTuple::new(
+            py,
+            [
+                self.kind.into_pyobject(py)?.into_any(),
+                self.sub.into_pyobject(py)?.into_any(),
+                off,
+            ],
+        )
+    }
+}
+
+impl<'py> IntoPyObject<'py> for &Value {
+    type Target = PyTuple;
+    type Output = Bound<'py, PyTuple>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        (*self).into_pyobject(py)
+    }
 }
 
 /// How `Value::off` encodes the constant of a `KIND_CONST` value.
@@ -214,7 +258,11 @@ impl Engine<'_> {
                 Stmt::Dirty {
                     helper, args, tmp, ..
                 } => self.dirty(state, &mut run, *helper, args, *tmp),
-                Stmt::NoOp | Stmt::AbiHint { .. } | Stmt::Exit { .. } | Stmt::Other { .. } => {}
+                Stmt::NoOp
+                | Stmt::AbiHint { .. }
+                | Stmt::Exit { .. }
+                | Stmt::PutI { .. }
+                | Stmt::Other { .. } => {}
             }
         }
         if block.jumpkind == JumpKind::Call {

@@ -20,7 +20,7 @@ from archinfo.arch_arm import is_arm_arch
 from angr import sim_type
 from angr.ailment import AILBlockRewriter
 from angr.ailment.block import Block
-from angr.ailment.expression import Call, DirtyExpression, Expression, Register, Tmp
+from angr.ailment.expression import Call, DirtyExpression, Expression, Register, Symbol, Tmp
 from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
@@ -91,7 +91,7 @@ def make_intrinsic_call(
 ) -> Call:
     tags = dict(tags)
     tags["is_prototype_guessed"] = False
-    call = Call(manager.next_atom(), name, args=args, bits=bits, **tags)
+    call = Call(manager.next_atom(), Symbol(None, name), args=args, bits=bits, **tags)
     returnty = sim_type.SimTypeNum(bits, signed=False) if bits else sim_type.SimTypeBottom(label="void")
     prototype = sim_type.SimTypeFunction([sim_type.SimTypeNum(arg.bits, signed=False) for arg in args], returnty)
     variable_map_of(manager).set_prototype(call, prototype.with_arch(project.arch))
@@ -175,8 +175,8 @@ def _fold_getter_tmps(statements: list[Statement]) -> None:
             isinstance(stmt, Assignment)
             and isinstance(stmt.dst, Tmp)
             and isinstance(stmt.src, Call)
-            and isinstance(stmt.src.target, str)
-            and stmt.src.target.startswith("__get_")
+            and isinstance(stmt.src.target, Symbol)
+            and stmt.src.target.name.startswith("__get_")
             and isinstance(nxt, Assignment)
             and isinstance(nxt.src, Tmp)
             and nxt.src.tmp_idx == stmt.dst.tmp_idx

@@ -19,6 +19,7 @@ from angr.analyses.cfg.cfg_fast_soot import PendingJobs
 from angr.analyses.cfg.indirect_jump_resolvers import ArmElfFastResolver, ConstantResolver, mips_elf_fast
 from angr.codenode import FuncNode
 from angr.knowledge_plugins.cfg import CFGModel, CFGNode, IndirectJump
+from angr.knowledge_plugins.propagations.propagation_model import PropagationModel
 from tests.common import bin_location, broken, python_indirect_jump_resolvers
 
 l = logging.getLogger("angr.tests.test_cfgfast")
@@ -442,6 +443,28 @@ class TestCfgfast(unittest.TestCase):
         )
         assert cfg.kb.functions[0x61C88].block_addrs_set == {0x61C88}
         assert cfg.kb.functions.contains_addr(0x61C98)
+
+    def test_normalize_compares_nodes_that_are_made_late(self):
+        # The nodes at 0x4ede5c, 0x4ede60 and 0x4ede64 overlap. We scan the node at 0x4ede60 before the function at 0x4ede68,
+        # so the node at 0x4ede60 only ends at 0x4ede68 after normalize() splits it.
+        proj = angr.Project(os.path.join(test_location, "mips64", "libc.so.6"), auto_load_libs=False)
+        model = None
+        for regions, function_starts in [
+            ([(0x4EDA78, 0x4EDA84), (0x4EDE60, 0x4EDE78)], [0x4EDA78]),
+            ([(0x4EDE68, 0x4EDE78)], [0x4EDE68]),
+            ([(0x4ED9D0, 0x4EE298)], [0x4ED9D0, 0x4EDE68]),
+        ]:
+            cfg = proj.analyses.CFGFast(
+                normalize=False, regions=regions, function_starts=function_starts, start_at_entry=False, model=model
+            )
+            model = cfg.model
+
+        def sizes():
+            return {n.addr: n.size for n in cfg.model.nodes() if 0x4EDE5C <= n.addr < 0x4EDE78}
+
+        assert sizes() == {0x4EDE5C: 12, 0x4EDE60: 24, 0x4EDE64: 4, 0x4EDE68: 16}
+        cfg.normalize()
+        assert sizes() == {0x4EDE5C: 4, 0x4EDE60: 4, 0x4EDE64: 4, 0x4EDE68: 16}
 
     def test_mips_indirect_call_with_several_predecessors(self):
         # 0x4d8274 and 0x4d841c are `jalr $t9`, and each of their predecessor blocks loads another callee into t9
@@ -1159,30 +1182,66 @@ class TestCfgfast(unittest.TestCase):
     def test_rust_constant_resolver_cache_is_discarded(self):
         # the Rust ConstantResolver caches its results in the resolver chain
         path = os.path.join(test_location, "x86_64", "fauxware")
-        proj = angr.Project(path, auto_load_libs=False)
-        discard = CFGFast._discard_constant_propagations
         release = CFGFast._release_ijr_chain
         discarded_func_addrs: set[int] = set()
         left: list[int] = []
 
-        def record_discard(cfg, func_addrs):
-            cached = set(cfg._ijr_chain.cached_functions())
-            discarded_func_addrs.update(cached.intersection(func_addrs))
-            discard(cfg, func_addrs)
-            assert not cached.intersection(func_addrs).intersection(cfg._ijr_chain.cached_functions())
+        class RecordingCFGFast(CFGFast):
+            """
+            A CFGFast that records the functions whose cached results are discarded.
+            """
+
+            def _discard_constant_propagations(self, func_addrs):
+                assert self._ijr_chain is not None
+                cached = set(self._ijr_chain.cached_functions())
+                discarded_func_addrs.update(cached.intersection(func_addrs))
+                super()._discard_constant_propagations(func_addrs)
+                assert not cached.intersection(func_addrs).intersection(self._ijr_chain.cached_functions())
 
         def record_release(cfg):
             left.extend(cfg._ijr_chain.cached_functions())
             release(cfg)
 
-        with (
-            mock.patch.object(CFGFast, "_discard_constant_propagations", record_discard),
-            mock.patch.object(CFGFast, "_release_ijr_chain", record_release),
-        ):
-            cfg = proj.analyses.CFGFast()
+        # the block scanner calls an overridden _discard_constant_propagations
+        proj = angr.Project(path, auto_load_libs=False)
+        with mock.patch.object(CFGFast, "_release_ijr_chain", record_release):
+            cfg = proj.analyses[RecordingCFGFast].prep()()
         assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
         assert discarded_func_addrs and not left
         assert not proj.kb.propagations._propagations
+
+        # the block scanner updates the resolver chain by itself when there is no propagation result
+        proj = angr.Project(path, auto_load_libs=False)
+        with mock.patch.object(CFGFast, "_release_ijr_chain", record_release):
+            cfg = proj.analyses.CFGFast()
+        assert cfg._ijr_stats.get("ConstantResolver:rust", 0) > 0
+        assert not left
+        assert not proj.kb.propagations._propagations
+
+    def test_constant_propagations_added_during_scan_are_discarded(self):
+        path = os.path.join(test_location, "x86_64", "fauxware")
+        proj = angr.Project(path, auto_load_libs=False)
+        propagations = proj.kb.propagations
+        main_addr = proj.loader.find_symbol("main").rebased_addr
+        discarded_func_addrs: set[int] = set()
+        discard = propagations.discard
+
+        def record_discard(prop_key):
+            if propagations.exists(prop_key):
+                discarded_func_addrs.add(prop_key[1])
+            discard(prop_key)
+
+        def add_propagation(*args, **kwargs):  # pylint:disable=unused-argument
+            if main_addr not in discarded_func_addrs:
+                propagations.update(("FCP", main_addr), PropagationModel(("FCP", main_addr)))
+
+        propagations.discard = record_discard
+        assert propagations.is_empty()
+        cfg = proj.analyses.CFGFast(progress_callback=add_propagation)
+        assert cfg._block_scan_stats["qe:B.newly_completed"] > 0
+        # the result is discarded when main is completed, not at the end of the analysis
+        assert discarded_func_addrs == {main_addr}
+        assert propagations.is_empty()
 
     def test_unresolvable_targets(self):
         path = os.path.join(test_location, "cgc", "CADET_00002")
@@ -1380,6 +1439,48 @@ class TestCfgfast(unittest.TestCase):
             assert cfg.kb.functions.callgraph.has_edge(0x49D36D, 0x415C71)
             assert cfg.kb.functions["__memcpy_chk"].returning is True
             assert cfg.kb.functions["__chk_fail"].returning is False
+
+    def _resolve_arm_plt_stub(self, *insns: int) -> list[list[int]]:
+        """
+        Get the targets that the Rust and the Python ArmElfFastResolver find for the jump in a block at 0. The word at
+        address x (after the block, below 0x40) holds x + 0x40, and there is a `bx lr` at x + 0x40.
+        """
+        size = len(insns) * 4
+        words = [*insns, *(addr + 0x40 for addr in range(size, 0x40, 4)), *([0xE12FFF1E] * 16)]
+        code = b"".join(word.to_bytes(4, "little") for word in words)
+        proj = angr.load_shellcode(code, "ARMEL")
+
+        targets = []
+        for use_rust in (True, False):
+            resolver = ArmElfFastResolver(proj)
+            resolver.use_rust = use_rust
+            cfg = proj.analyses.CFGFast(
+                regions=[(0, size), (0x40, 0x80)],
+                function_starts=[0],
+                indirect_jump_resolvers=[resolver],
+                normalize=True,
+            )
+            node = cfg.model.get_any_node(0)
+            assert node is not None
+            targets.append([succ.addr for succ in cfg.model.get_successors(node) if not succ.is_simprocedure])
+        return targets
+
+    def test_arm_plt_stub(self):
+        # add ip, pc, #0; add ip, ip, #4; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xE5BCF010) == [[0x5C], [0x5C]]
+
+    def test_arm_plt_stub_with_register_add(self):
+        # add ip, pc, #0; add ip, ip, #4; add r0, r1, r2; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xE0810002, 0xE5BCF010) == [[], []]
+
+    def test_arm_plt_stub_with_pc_relative_register_add(self):
+        # add ip, pc, #0; add r0, pc, r1; ldr pc, [ip, #0x10]!
+        # The second add is Add32(0xc, r1) in VEX. The constant is the value of pc, and not an offset.
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE08F0001, 0xE5BCF010) == [[], []]
+
+    def test_arm_plt_stub_with_vector_add(self):
+        # add ip, pc, #0; add ip, ip, #4; vadd.i32 d0, d1, d2; ldr pc, [ip, #0x10]!
+        assert self._resolve_arm_plt_stub(0xE28FC000, 0xE28CC004, 0xF2210802, 0xE5BCF010) == [[0x5C], [0x5C]]
 
     def test_kepler_server_armhf(self):
         binary_path = os.path.join(test_location, "armhf", "kepler_server")

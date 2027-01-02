@@ -717,7 +717,9 @@ class TestDeduplicateDoit(TestCase):
         for member in group.members:
             (stmt,) = (s for s in blocks[member.call_loc].statements if isinstance(s, Return))
             call = stmt.ret_exprs[0]
-            assert call.target == group.name and len(call.args) == 2 and all(isinstance(a, Const) for a in call.args)
+            assert (
+                call.target.name == group.name and len(call.args) == 2 and all(isinstance(a, Const) for a in call.args)
+            )
         assert graph_problems(self.dedup.result.graph, self.func.addr) == []
 
     def test_a_failed_merge_leaves_no_trace(self):

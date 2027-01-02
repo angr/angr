@@ -29,6 +29,13 @@ from angr.utils.ail import GraphVVarDefs, dirty_has_side_effects
 from angr.utils.ssa import has_reference_to_vvar
 
 from .block_walkers import HasCallExprWalker, HasCallNotification
+from .peephole_drivers import (
+    _PeepholeExprsWalker,
+    build_stmt_opts_by_kind,
+    peephole_optimize_exprs,
+    peephole_optimize_multistmts,
+    peephole_optimize_stmts,
+)
 from .peephole_optimizations import (
     EXPR_OPTS,
     MULTI_STMT_OPTS,
@@ -36,13 +43,6 @@ from .peephole_optimizations import (
     PeepholeOptimizationExprBase,
     PeepholeOptimizationMultiStmtBase,
     PeepholeOptimizationStmtBase,
-)
-from .utils import (
-    _PeepholeExprsWalker,
-    build_stmt_opts_by_kind,
-    peephole_optimize_exprs,
-    peephole_optimize_multistmts,
-    peephole_optimize_stmts,
 )
 
 if TYPE_CHECKING:

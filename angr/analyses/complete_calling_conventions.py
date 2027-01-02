@@ -166,24 +166,23 @@ class CompleteCallingConventionsAnalysis(Analysis):
         successors = self.kb.functions.callgraph.successor_map(selected)
         sorted_funcs = GraphUtils.quasi_topological_sort_successors(successors)
 
+        functions = self.kb.functions
         total_funcs = 0
         for func_addr in reversed(sorted_funcs):
             if self._target_functions is not None and func_addr not in self._target_functions:
                 continue
+            if functions.is_alignment_cached(func_addr):
+                continue
 
-            func = self.kb.functions.get_by_addr(func_addr)
+            func = functions.get_by_addr(func_addr, meta_only=True)
             if (func.calling_convention is None or func.get_prototype(self._flavor) is None) or self._force:
-                if func.is_alignment:
-                    # skip all alignments
-                    continue
-
                 if self._skip_signature_matched_functions and func.from_signature:
                     # this function matches against a known library function. skip it.
                     continue
 
                 if self._max_function_size is not None:
-                    func_size = sum(block.size for block in func.blocks if block.size is not None)
-                    if func_size > self._max_function_size:
+                    func_size = functions.get_func_size(func_addr)
+                    if func_size is not None and func_size > self._max_function_size:
                         _l.info(
                             "Skipping variable recovery for %r since its size (%d) is greater than the cutoff "
                             "size (%d).",
@@ -193,15 +192,17 @@ class CompleteCallingConventionsAnalysis(Analysis):
                         )
                         continue
 
-                if self._max_function_blocks is not None and len(func.block_addrs_set) > self._max_function_blocks:
-                    _l.info(
-                        "Skipping variable recovery for %r since its number of blocks (%d) is greater than the "
-                        "cutoff number (%d).",
-                        func,
-                        len(func.block_addrs_set),
-                        self._max_function_blocks,
-                    )
-                    continue
+                if self._max_function_blocks is not None:
+                    block_count = functions.get_func_block_count(func_addr)
+                    if block_count is not None and block_count > self._max_function_blocks:
+                        _l.info(
+                            "Skipping variable recovery for %r since its number of blocks (%d) is greater than the "
+                            "cutoff number (%d).",
+                            func,
+                            block_count,
+                            self._max_function_blocks,
+                        )
+                        continue
 
                 # if it's a normal function, we attempt to perform variable recovery
                 self._func_addrs.append(func_addr)

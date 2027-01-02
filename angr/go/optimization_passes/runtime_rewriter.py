@@ -25,6 +25,7 @@ from angr.ailment.expression import (
     Phi,
     StringLiteral,
     Struct,
+    Symbol,
     UnaryOp,
     VirtualVariable,
 )
@@ -373,7 +374,7 @@ class GoRuntimeRewriter(OptimizationPass):
     def _builtin(self, name: str, args: list, bits: int | None, tags: dict, **extra) -> Call:
         tags = {k: v for k, v in tags.items() if k not in ("go_render", "go_type_args")}
         tags.update(extra)
-        return Call(self._new_idx(), name, args=list(args), bits=bits, **tags)
+        return Call(self._new_idx(), Symbol(None, name), args=list(args), bits=bits, **tags)
 
     def _stmt(self, call: Call, idx: int | None = None, ret_expr=None) -> SideEffectStatement:
         # the code generator reads the render tags off the statement, not the call; variable recovery types the
@@ -1165,7 +1166,7 @@ class GoRuntimeRewriter(OptimizationPass):
         result_type = func_ty.go_repr() if func_ty is not None else "*runtime.funcval"
         call = Call(
             self._new_idx(),
-            "closure",
+            Symbol(None, "closure"),
             args=[self._const_bits(code), *[c.copy() for c in captures]],
             bits=self.project.arch.bits,
             go_render="closure",

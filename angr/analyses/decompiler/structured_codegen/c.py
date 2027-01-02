@@ -5167,8 +5167,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             # Try to handle it as a normal function call
             target = (
                 self._handle(stmt.expr.target, lvalue=True)
-                if not isinstance(stmt.expr.target, str)
-                else stmt.expr.target
+                if not isinstance(stmt.expr.target, Expr.Symbol)
+                else stmt.expr.target.name
             )
         except UnsupportedNodeTypeError:
             target = stmt.expr.target
@@ -5248,7 +5248,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
     def _handle_Expr_Call(self, expr: Expr.Call, **kwargs):
         """Handle a Call expression (not wrapped in SideEffectStatement)."""
         try:
-            target = self._handle(expr.target, lvalue=True) if not isinstance(expr.target, str) else expr.target
+            target = (
+                self._handle(expr.target, lvalue=True) if not isinstance(expr.target, Expr.Symbol) else expr.target.name
+            )
         except UnsupportedNodeTypeError:
             target = expr.target
 
@@ -5429,7 +5431,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             os_name = self.project.simos.name if self.project.simos is not None else None
             call = Expr.Call(
                 stmt.idx,
-                cas_intrinsic_name(f"cmpxchg{stmt.bits}", os_name),
+                Expr.Symbol(None, cas_intrinsic_name(f"cmpxchg{stmt.bits}", os_name)),
                 args=[stmt.addr, stmt.data_lo, stmt.expd_lo],
                 bits=stmt.bits,
                 **stmt.tags,
@@ -5493,8 +5495,8 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
         if not isinstance(expr, Expr.Call):
             return False
         target = expr.target
-        if isinstance(target, str):
-            return target in self.ERRNO_LOCATION_FUNCS
+        if isinstance(target, Expr.Symbol):
+            return target.name in self.ERRNO_LOCATION_FUNCS
         if not isinstance(target, Expr.Const) or not isinstance(target.value, int):
             return False
         func = self.kb.functions.function(addr=target.value)
@@ -5778,7 +5780,7 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
             if not isinstance(operand.type, SimTypeFloat):
                 prefix = "_mm256" if expr.operand.bits == 256 else "_mm"
                 name = f"{prefix}_movemask_{'ps' if expr.op == Expr.UnaryOpKind.MovMskPS else 'pd'}"
-        call = Expr.Call(expr.idx, name, args=[expr.operand], bits=max(expr.bits, 32), **expr.tags)
+        call = Expr.Call(expr.idx, Expr.Symbol(None, name), args=[expr.operand], bits=max(expr.bits, 32), **expr.tags)
         return self._handle(call)
 
     def _fp_constant(self, operand: CExpression, ail_operand: Expr.Expression, scalar: bool = True) -> CExpression:
@@ -5830,7 +5832,9 @@ class CStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializab
 
         if expr.op in {BinaryOpKind.CmpEQF, BinaryOpKind.CmpNEF} and expr.operands[0].likes(expr.operands[1]):
             # the self-compare is the NaN test
-            isnan = self._handle(Expr.Call(expr.idx, "isnan", args=[expr.operands[0]], bits=expr.bits, **expr.tags))
+            isnan = self._handle(
+                Expr.Call(expr.idx, Expr.Symbol(None, "isnan"), args=[expr.operands[0]], bits=expr.bits, **expr.tags)
+            )
             if expr.op == BinaryOpKind.CmpNEF:
                 return isnan
             return CUnaryOp("Not", isnan, tags=expr.tags, codegen=self)

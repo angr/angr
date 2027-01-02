@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from angr import sim_type
 from angr.ailment import AILBlockViewer, BinaryOpKind, Block, UnaryOpKind
-from angr.ailment.expression import BinaryOp, Call, Const, DirtyExpression, Expression, UnaryOp, VirtualVariable
+from angr.ailment.expression import BinaryOp, Call, Const, DirtyExpression, Expression, Symbol, UnaryOp, VirtualVariable
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Label, SideEffectStatement, Statement
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.utils.ssa import get_vvar_uselocs
@@ -172,7 +172,7 @@ class ExclusiveAccessLoopSimplifier(OptimizationPass):
         bits = loop.loaded.bits
         tags = dict(load_stmt.tags)
         tags["is_prototype_guessed"] = False
-        call = Call(self.manager.next_atom(), loop.call_name, args=list(loop.args), bits=bits, **tags)
+        call = Call(self.manager.next_atom(), Symbol(None, loop.call_name), args=list(loop.args), bits=bits, **tags)
         value_ty = sim_type.SimTypeNum(bits, signed=False)
         prototype = sim_type.SimTypeFunction(
             [sim_type.SimTypePointer(value_ty), sim_type.SimTypeNum(loop.args[1].bits, signed=False)], value_ty

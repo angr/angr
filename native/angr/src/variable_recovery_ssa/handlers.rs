@@ -1,5 +1,7 @@
 //! The statement and expression handlers of the native engine.
 
+use std::sync::Arc;
+
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 use pyo3::exceptions::PyKeyError;
@@ -10,7 +12,7 @@ use super::engine::{
     UNDETERMINED_SIZE, VVar, Val, VarKind, ce,
 };
 use super::types::{ConstKey, Constraint, Label, Ty, TyKey};
-use crate::ailment::ail_expr::{AilExpression, CFGTarget, ExprInner};
+use crate::ailment::ail_expr::{AilExpression, ExprInner};
 use crate::ailment::ail_stmt::{AilStatement, StmtInner};
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::enums::ConvertType;
@@ -164,7 +166,7 @@ fn is_lsb_extract(e: &AilExpression) -> bool {
         return const_is(offset, 0);
     }
     match const_i128(offset) {
-        Some(o) => o * 8 + e.header.bits as i128 == base.header.bits as i128,
+        Some(o) => o * 8 + e.bits as i128 == base.bits as i128,
         None => false,
     }
 }
@@ -190,7 +192,7 @@ fn is_lsb_overwrite(e: &AilExpression) -> bool {
     if endness == "Iend_LE" {
         return o == 0;
     }
-    o * 8 + value.header.bits as i128 == e.header.bits as i128
+    o * 8 + value.bits as i128 == e.bits as i128
 }
 
 fn is_x87_fp_widening(e: &AilExpression) -> Option<(&AilExpression, u32)> {
@@ -267,10 +269,10 @@ impl<'py> Engine<'py> {
             {
                 continue;
             }
-            let stmt = stmt.bind(self.py).borrow();
+            let stmt = &stmt.get().stmt;
             self.stmt_idx = stmt_idx;
-            self.ins_addr = stmt.stmt.header.tags.ins_addr;
-            self.stmt(&stmt.stmt)?;
+            self.ins_addr = stmt.tags.ins_addr;
+            self.stmt(stmt)?;
         }
         Ok(())
     }
@@ -320,7 +322,7 @@ impl<'py> Engine<'py> {
                 let addr_r = self.expr(addr)?;
                 let data_r = self.expr(data)?;
                 let size = *size as i64;
-                if tag_str(&s.header.tags, "data_type") == Some("Ity_F128")
+                if tag_str(&s.tags, "data_type") == Some("Ity_F128")
                     && let Some(tv) = data_r.tv
                     && let Some(ft) = self.fp_type(size as u32 * 8)
                 {
@@ -329,10 +331,11 @@ impl<'py> Engine<'py> {
                 self.store(&addr_r, &data_r, size, Some(Atom::Stmt(s)))
             }
             StmtInner::Jump { target, .. } => {
-                if let CFGTarget::Expr(e) = target
-                    && !matches!(e.inner, ExprInner::Const { .. })
-                {
-                    self.expr(e)?;
+                if !matches!(
+                    target.inner,
+                    ExprInner::Const { .. } | ExprInner::Symbol { .. }
+                ) {
+                    self.expr(target)?;
                 }
                 Ok(())
             }
@@ -351,7 +354,7 @@ impl<'py> Engine<'py> {
     fn is_artificial(&mut self, dst: &AilExpression) -> PyResult<bool> {
         match &dst.inner {
             ExprInner::Register { reg_offset } => {
-                self.is_artificial_register(*reg_offset, (dst.header.bits / 8) as i64)
+                self.is_artificial_register(*reg_offset, (dst.bits / 8) as i64)
             }
             ExprInner::VirtualVariable { .. } => {
                 let vv = VVar::of(dst).expect("a virtual variable");
@@ -375,18 +378,12 @@ impl<'py> Engine<'py> {
         }
         if self.is_artificial(dst)? {
             // The writes to flag thunks and other artificial registers say nothing about the types of the values
-            let top = self.top_r(dst.header.bits)?;
+            let top = self.top_r(dst.bits)?;
             if let Some(vv) = VVar::of(dst) {
                 let mapped = self.mapped_vvarid(vv.varid);
                 self.assign_to_vvar(&vv, &top, dst_atom, true, mapped)?;
             } else if let ExprInner::Register { reg_offset } = &dst.inner {
-                self.assign_to_register(
-                    *reg_offset,
-                    &top,
-                    (dst.header.bits / 8) as i64,
-                    None,
-                    false,
-                )?;
+                self.assign_to_register(*reg_offset, &top, (dst.bits / 8) as i64, None, false)?;
             }
             return Ok(());
         }
@@ -394,8 +391,8 @@ impl<'py> Engine<'py> {
         match &dst.inner {
             ExprInner::Register { reg_offset } => {
                 let data = self.expr(src)?;
-                let size = (src.header.bits / 8) as i64;
-                if let Some(TagExtra::Int(write_size)) = tag(&dst.header.tags, "write_size")
+                let size = (src.bits / 8) as i64;
+                if let Some(TagExtra::Int(write_size)) = tag(&dst.tags, "write_size")
                     && *write_size > size
                 {
                     let top = self.top_r(*write_size as u32 * 8)?;
@@ -434,7 +431,7 @@ impl<'py> Engine<'py> {
                 if vv.was_stack() {
                     // We store the value to the stack in case a later statement references the stack variable
                     let addr = R::new(self.stack_address(vv.stack_offset()?)?);
-                    let size = (dst.header.bits / self.cfg.byte_width) as i64;
+                    let size = (dst.bits / self.cfg.byte_width) as i64;
                     self.store(&addr, &data, size, dst_atom)?;
                 }
                 Ok(())
@@ -466,7 +463,7 @@ impl<'py> Engine<'py> {
         Ok(())
     }
 
-    fn eval_args(&mut self, args: &Option<Vec<AilExpression>>) -> PyResult<Vec<R>> {
+    fn eval_args(&mut self, args: &Option<Vec<Arc<AilExpression>>>) -> PyResult<Vec<R>> {
         let mut out = Vec::new();
         if let Some(args) = args {
             for arg in args {
@@ -479,14 +476,12 @@ impl<'py> Engine<'py> {
         Ok(out)
     }
 
-    fn dynamic_target(&mut self, target: &CFGTarget) -> PyResult<()> {
-        if let CFGTarget::Expr(t) = target
-            && !matches!(
-                t.inner,
-                ExprInner::Const { .. } | ExprInner::DirtyExpression(_)
-            )
-        {
-            let target_r = self.expr(t)?;
+    fn dynamic_target(&mut self, target: &AilExpression) -> PyResult<()> {
+        if !matches!(
+            target.inner,
+            ExprInner::Const { .. } | ExprInner::DirtyExpression(_) | ExprInner::Symbol { .. }
+        ) {
+            let target_r = self.expr(target)?;
             if let Some(tv) = target_r.tv
                 && tv.is_typevar()
             {
@@ -498,20 +493,20 @@ impl<'py> Engine<'py> {
     }
 
     #[expect(clippy::type_complexity)]
-    fn call_info(&mut self, call: &AilExpression, target: &CFGTarget) -> PyResult<CallInfo<'py>> {
-        let target_value = match target {
-            CFGTarget::Expr(t) => match &t.inner {
-                ExprInner::Const {
-                    value: ConstValue::Int(i),
-                } => Some(*i),
-                _ => None,
-            },
-            CFGTarget::Symbol(_) => None,
+    fn call_info(
+        &mut self,
+        call: &AilExpression,
+        target: &AilExpression,
+    ) -> PyResult<CallInfo<'py>> {
+        let target_value = match &target.inner {
+            ExprInner::Const {
+                value: ConstValue::Int(i),
+            } => Some(*i),
+            _ => None,
         };
-        let info = self.sup.call_method1(
-            intern!(self.py, "call_info"),
-            (call.header.idx, target_value),
-        )?;
+        let info = self
+            .sup
+            .call_method1(intern!(self.py, "call_info"), (call.idx, target_value))?;
         let (prototype, libname, func_name, refinable_addr, n_args): (
             Option<Bound<'py, PyAny>>,
             Bound<'py, PyAny>,
@@ -564,7 +559,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        arg_atoms: &[AilExpression],
+        arg_atoms: &[Arc<AilExpression>],
     ) -> PyResult<()> {
         let Some(prototype) = &info.prototype else {
             return Ok(());
@@ -665,7 +660,7 @@ impl<'py> Engine<'py> {
         &mut self,
         info: &CallInfo<'py>,
         args: &[R],
-        call_args: &Option<Vec<AilExpression>>,
+        call_args: &Option<Vec<Arc<AilExpression>>>,
     ) -> PyResult<()> {
         let (Some(func_name), Some(call_args)) = (&info.func_name, call_args) else {
             return Ok(());
@@ -674,7 +669,7 @@ impl<'py> Engine<'py> {
         if !name.contains("scanf") && !name.contains("printf") {
             return Ok(());
         }
-        let consts: Vec<Option<u64>> = call_args.iter().map(const_u64).collect();
+        let consts: Vec<Option<u64>> = call_args.iter().map(|a| const_u64(a)).collect();
         let found = self.sup.call_method1(
             intern!(self.py, "format_types"),
             (func_name, &info.prototype, consts),
@@ -739,11 +734,11 @@ impl<'py> Engine<'py> {
         let info = self.call_info(call, target)?;
         let mut ret_ty = None;
         if let Some(prototype) = &info.prototype {
-            let direct = match target {
-                CFGTarget::Expr(t) => matches!(t.inner, ExprInner::Const { .. }),
-                CFGTarget::Symbol(_) => true,
-            };
-            if direct || !prototype_guessed(&s.header.tags) {
+            let direct = matches!(
+                target.inner,
+                ExprInner::Const { .. } | ExprInner::Symbol { .. }
+            );
+            if direct || !prototype_guessed(&s.tags) {
                 let empty = Vec::new();
                 self.call_arg_constraints(&info, &arg_rs, args.as_ref().unwrap_or(&empty))?;
             }
@@ -785,11 +780,10 @@ impl<'py> Engine<'py> {
             unreachable!()
         };
         let arg_rs = self.eval_args(args)?;
-        let ret_bits = e.header.bits;
+        let ret_bits = e.bits;
 
-        match target {
-            CFGTarget::Expr(_) => self.dynamic_target(target)?,
-            CFGTarget::Symbol(name) => {
+        match &target.inner {
+            ExprInner::Symbol { name } => {
                 let exchange = matches!(
                     name.as_str(),
                     "InterlockedExchange8"
@@ -828,16 +822,17 @@ impl<'py> Engine<'py> {
                     return Ok(R::typed(self.top(ret_bits)?, Some(ret_ty)));
                 }
             }
+            _ => self.dynamic_target(target)?,
         }
 
         let info = self.call_info(e, target)?;
         let mut ret_ty = None;
         if let Some(prototype) = &info.prototype {
-            let direct = match target {
-                CFGTarget::Expr(t) => matches!(t.inner, ExprInner::Const { .. }),
-                CFGTarget::Symbol(_) => true,
-            };
-            let guessed = prototype_guessed(&e.header.tags);
+            let direct = matches!(
+                target.inner,
+                ExprInner::Const { .. } | ExprInner::Symbol { .. }
+            );
+            let guessed = prototype_guessed(&e.tags);
             if (direct || !guessed)
                 && let Some(call_args) = args
             {
@@ -869,7 +864,7 @@ impl<'py> Engine<'py> {
         Ok(R::typed(self.top(ret_bits)?, Some(ret_ty)))
     }
 
-    fn stmt_return(&mut self, ret_exprs: &[AilExpression]) -> PyResult<()> {
+    fn stmt_return(&mut self, ret_exprs: &[Arc<AilExpression>]) -> PyResult<()> {
         if ret_exprs.is_empty() {
             return Ok(());
         }
@@ -923,7 +918,7 @@ impl<'py> Engine<'py> {
             && is_parameter_vvar(inner_false)
             && from_true == from_false
         {
-            return self.ite(cond, inner_true, inner_false, inner_true.header.bits);
+            return self.ite(cond, inner_true, inner_false, inner_true.bits);
         }
         self.expr(e)
     }
@@ -932,7 +927,7 @@ impl<'py> Engine<'py> {
 
     fn operand(&mut self, e: &AilExpression, non_pointer: bool) -> PyResult<R> {
         if non_pointer && let Some(value) = const_int(e) {
-            return self.get_const(value, e.header.bits, Atom::Expr(e), true);
+            return self.get_const(value, e.bits, Atom::Expr(e), true);
         }
         self.expr(e)
     }
@@ -969,7 +964,7 @@ impl<'py> Engine<'py> {
     }
 
     pub fn expr(&mut self, e: &AilExpression) -> PyResult<R> {
-        let bits = e.header.bits;
+        let bits = e.bits;
         match &e.inner {
             ExprInner::Const { value } => self.get_const(value, bits, Atom::Expr(e), false),
             ExprInner::Tmp { tmp_idx } => match self.tmps.get(tmp_idx) {
@@ -1075,9 +1070,9 @@ impl<'py> Engine<'py> {
                 if size != UNDETERMINED_SIZE && 0 < size && size <= MAX_ACCESS_SIZE {
                     let mut result = self.load(&addr_r, size, Some(Atom::Expr(e)))?;
                     if let Some(tv) = result.tv {
-                        let ft = if tag_truthy(&e.header.tags, "long_double_load") {
+                        let ft = if tag_truthy(&e.tags, "long_double_load") {
                             Some(Self::float80())
-                        } else if is_fp_data_type(&e.header.tags) {
+                        } else if is_fp_data_type(&e.tags) {
                             self.fp_type(size as u32 * 8)
                         } else {
                             None
@@ -1194,7 +1189,7 @@ impl<'py> Engine<'py> {
                 self.top_r(bits)
             }
             ExprInner::StringLiteral { .. } => self.fresh(bits),
-            ExprInner::BasePointerOffset { .. } => self.top_r(bits),
+            ExprInner::BasePointerOffset { .. } | ExprInner::Symbol { .. } => self.top_r(bits),
             ExprInner::StackBaseOffset { offset } => {
                 let refbase = match self.stack_offset_tvs.get(offset) {
                     Some(tv) => *tv,
@@ -1337,8 +1332,7 @@ impl<'py> Engine<'py> {
             ExprInner::BinaryOp { op, .. } if is_float_binop(*op) => return true,
             ExprInner::UnaryOp { op, .. } if is_float_unop(*op) => return true,
             ExprInner::Load { .. }
-                if tag_truthy(&e.header.tags, "long_double_load")
-                    || is_fp_data_type(&e.header.tags) =>
+                if tag_truthy(&e.tags, "long_double_load") || is_fp_data_type(&e.tags) =>
             {
                 return true;
             }
@@ -1357,8 +1351,8 @@ impl<'py> Engine<'py> {
     // Unary operations
 
     fn unop(&mut self, e: &AilExpression, op: AilUnaryOp, operand: &AilExpression) -> PyResult<R> {
-        let bits = e.header.bits;
-        let arg_bits = operand.header.bits;
+        let bits = e.bits;
+        let arg_bits = operand.bits;
         match op {
             AilUnaryOp::Abs | AilUnaryOp::AbsF => {
                 let r = self.expr(operand)?;
@@ -1426,15 +1420,15 @@ impl<'py> Engine<'py> {
 
     fn unop_reference(&mut self, e: &AilExpression, operand: &AilExpression) -> PyResult<R> {
         let Some(vv) = VVar::of(operand) else {
-            return self.top_r(e.header.bits);
+            return self.top_r(e.bits);
         };
         // A stack-passed parameter is a stack variable of the frame of the caller
         let is_stack_param = vv.was_parameter() && vv.is_stack_parameter();
         if !(vv.was_stack() || is_stack_param) {
-            return self.top_r(e.header.bits);
+            return self.top_r(e.bits);
         }
         let vvar_id = self.mapped_vvarid(vv.varid);
-        if tag_truthy(&e.header.tags, "extra_def") {
+        if tag_truthy(&e.tags, "extra_def") {
             let top = self.top_r(vv.bits)?;
             self.assign_to_vvar(&vv, &top, Some(Atom::Expr(operand)), true, vvar_id)?;
         }
@@ -1587,8 +1581,8 @@ impl<'py> Engine<'py> {
         arg1: &AilExpression,
         signed: bool,
     ) -> PyResult<R> {
-        let bits = e.header.bits;
-        let (bits0, bits1) = (arg0.header.bits, arg1.header.bits);
+        let bits = e.bits;
+        let (bits0, bits1) = (arg0.bits, arg1.bits);
         match op {
             AilBinaryOp::Add => {
                 let r0 = self.expr(arg0)?;

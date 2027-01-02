@@ -5126,13 +5126,15 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
 
     def _handle_Stmt_SideEffectStatement(self, stmt: Stmt.SideEffectStatement, is_expr: bool = False, **kwargs):
         call = cast(Expr.Call, stmt.expr)  # the statements this handler sees wrap calls
-        if not is_expr and call.target == "memset":
+        if not is_expr and isinstance(call.target, Expr.Symbol) and call.target.name == "memset":
             cleared = self._whole_variable_clear(call)
             if cleared is not None:
                 return cleared
         try:
             # Try to handle it as a normal function call
-            target = self._handle(call.target, lvalue=True) if not isinstance(call.target, str) else call.target
+            target = (
+                self._handle(call.target, lvalue=True) if not isinstance(call.target, Expr.Symbol) else call.target.name
+            )
         except UnsupportedNodeTypeError:
             target = call.target
 
@@ -5192,7 +5194,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
                 site_proto is not None
                 and site_proto.returnty is not None
                 # indirect calls: only the result tuple GoCallResultBinder bound
-                and (isinstance(call.target, str) or isinstance(site_proto.returnty, GoSimTypeTuple))
+                and (isinstance(call.target, Expr.Symbol) or isinstance(site_proto.returnty, GoSimTypeTuple))
             ):
                 call_expr.site_returnty = site_proto.returnty.with_arch(self.project.arch)
 
@@ -5234,7 +5236,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
 
     def _handle_Expr_Call(self, expr: Expr.Call, **kwargs):
         """Handle a Call expression (not wrapped in SideEffectStatement)."""
-        if isinstance(expr.target, str):
+        if isinstance(expr.target, Expr.Symbol):
             kind = expr.tags.get("go_render")
             if kind == "box" and expr.args:
                 # the boxed value is read as its dynamic type
@@ -5242,7 +5244,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
                 value_type = site_proto.args[0].with_arch(self.project.arch) if site_proto and site_proto.args else None
                 return GoBoxedValue(
                     self._handle(expr.args[0], type_=value_type),
-                    expr.target,
+                    expr.target.name,
                     expr.tags.get("go_box_type"),
                     tags=expr.tags,
                     codegen=self,
@@ -5255,7 +5257,9 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
                     self._handle(expr.args[0]), expr.tags.get("go_assert_type", "any"), tags=expr.tags, codegen=self
                 )
         try:
-            target = self._handle(expr.target, lvalue=True) if not isinstance(expr.target, str) else expr.target
+            target = (
+                self._handle(expr.target, lvalue=True) if not isinstance(expr.target, Expr.Symbol) else expr.target.name
+            )
         except UnsupportedNodeTypeError:
             target = expr.target
 
@@ -5451,7 +5455,7 @@ class GoStructuredCodeGenerator(BaseStructuredCodeGenerator, Analysis, Serializa
             bits = stmt.bits  # pyright: ignore[reportAttributeAccessIssue]  # missing from the CAS stub
             call = Expr.Call(
                 stmt.idx,
-                cas_intrinsic_name(f"cmpxchg{bits}", os_name),
+                Expr.Symbol(None, cas_intrinsic_name(f"cmpxchg{bits}", os_name)),
                 args=[stmt.addr, stmt.data_lo, stmt.expd_lo],
                 bits=bits,
                 **stmt.tags,

@@ -11,6 +11,7 @@ use rustc_hash::FxHashSet;
 use crate::cfg::jobs::ScanState;
 use crate::cfg::scan::LinearSweepState;
 use crate::function_graph::{EdgeKind, FunctionGraph, NodeKind, SiteKind};
+use crate::gil_yield::GilYield;
 use crate::recovery_functions::RecoveryFunctions;
 
 /// Which addresses `simos.syscall_from_addr` can return a procedure for.
@@ -296,7 +297,9 @@ impl ReturningAnalyzer {
         let mut analyzed: FxHashSet<u64> = FxHashSet::default();
         let mut ret = Vec::new();
         let mut noret = Vec::new();
+        let mut gil = GilYield::new(py)?;
         while let Some(addr) = work.pop() {
+            gil.poll(py);
             analyzed.insert(addr);
             if !self.store.borrow(py).is_returning_unknown(addr) {
                 continue;

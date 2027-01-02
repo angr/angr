@@ -2,15 +2,16 @@
 //!
 //! Design:
 //!
-//! * [`AilExpression`] is a pure Rust struct holding the shared header
+//! * [`AilExpression`] is a pure Rust struct holding the shared fields
 //!   (idx, tags, bits, depth, cached hash) plus an [`ExprInner`] variant
 //!   carrying all variant-specific fields **inline**, with operand
 //!   subtrees stored as ``Arc<AilExpression>`` -- no ``Py<T>`` for
 //!   operand fields.
 //!
 //! * [`Expression`] is the single ``#[pyclass]`` exposed to Python. It
-//!   wraps an [`AilExpression`] and provides Rust-side getters/setters
-//!   that dispatch on the variant. Python-side marker classes
+//!   wraps an [`AilExpression`] and provides getters that dispatch on
+//!   the variant. It is immutable from Python: ``with_tags`` makes a
+//!   copy with different tags. Python-side marker classes
 //!   (``Const``, ``BinaryOp``, ``Load``, ...) override ``__new__`` to
 //!   call one of the per-variant ``_new_*`` factories below, and use a
 //!   metaclass to make ``isinstance(load, Load)`` work. The markers
@@ -22,139 +23,16 @@ use std::sync::{Arc, OnceLock};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
 
 use crate::ailment::ail_stmt::{AilStatement, Statement};
 use crate::ailment::const_value::ConstValue;
-use crate::ailment::enums::{ConvertType, ExpressionKind, RoundingMode, VirtualVariableCategory};
+use crate::ailment::enums::{ConvertType, ExpressionKind, VirtualVariableCategory};
 use crate::ailment::ops::{AilBinaryOp, AilUnaryOp};
 use crate::ailment::tags::{Tags, TagsView};
 use crate::ailment::{CmpMode, hash_of};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-
-// ---------------------------------------------------------------------------
-// Header
-// ---------------------------------------------------------------------------
-
-/// Shared header on every concrete AIL Expression variant. Not exposed
-/// to Python directly; lives inside [`AilExpression`].
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ExprHeader {
-    pub idx: i64,
-    pub tags: Tags,
-    pub bits: u32,
-    pub depth: u32,
-    #[serde(skip)]
-    pub cached_hash: OnceLock<i64>,
-}
-
-impl ExprHeader {
-    pub fn new(idx: i64, depth: u32, bits: u32, tags: Tags) -> Self {
-        Self {
-            idx,
-            tags,
-            bits,
-            depth,
-            cached_hash: OnceLock::new(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Rounding mode payload
-// ---------------------------------------------------------------------------
-
-/// The rounding mode of a float ``Convert`` / ``BinaryOp``: either the typed
-/// [`RoundingMode`] enum (the usual, resolved form) or an arbitrary AIL
-/// expression -- VEX sometimes carries the rounding mode in a tmp, which only
-/// becomes a constant later in the decompilation pipeline.
-///
-/// The rounding mode is significant to every comparison relation --
-/// ``__eq__`` / ``likes`` / ``matches`` all observe it, as the legacy
-/// Python AIL did (``Convert.likes`` and ``BinaryOp.likes`` both compared
-/// ``self.rounding_mode``). Two float conversions that round differently
-/// compute different values and are not the same expression.
-///
-/// It remains a payload rather than an operand in one narrow sense: the
-/// operand walks (``replace`` / recursive maps) still do not descend into
-/// the expression form.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum RoundingModeOrExpr {
-    Mode(RoundingMode),
-    Expr(Arc<AilExpression>),
-}
-
-impl RoundingModeOrExpr {
-    /// Compare two payloads under `MODE`. The expression form recurses
-    /// through [`AilExpression::cmp_ail`], so a rounding mode still held
-    /// in a tmp observes the same idx-awareness and SSA relaxations as
-    /// any other subtree.
-    pub fn cmp_ail<const MODE: u8>(&self, other: &RoundingModeOrExpr) -> bool {
-        match (self, other) {
-            (RoundingModeOrExpr::Mode(a), RoundingModeOrExpr::Mode(b)) => a == b,
-            (RoundingModeOrExpr::Expr(a), RoundingModeOrExpr::Expr(b)) => a.cmp_ail::<MODE>(b),
-            // A resolved mode and an unresolved tmp are not interchangeable
-            // even when the tmp would later resolve to that mode.
-            _ => false,
-        }
-    }
-
-    /// [`Self::cmp_ail`] lifted over the ``Option`` the variants store.
-    pub fn opt_cmp_ail<const MODE: u8>(a: &Option<Self>, b: &Option<Self>) -> bool {
-        match (a, b) {
-            (None, None) => true,
-            (Some(x), Some(y)) => x.cmp_ail::<MODE>(y),
-            _ => false,
-        }
-    }
-}
-
-impl Hash for RoundingModeOrExpr {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        match self {
-            RoundingModeOrExpr::Mode(m) => {
-                0u8.hash(h);
-                m.hash(h);
-            }
-            RoundingModeOrExpr::Expr(e) => {
-                1u8.hash(h);
-                e.cached_hash_or_compute().hash(h);
-            }
-        }
-    }
-}
-
-impl<'py> FromPyObject<'_, 'py> for RoundingModeOrExpr {
-    type Error = PyErr;
-
-    fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(m) = obj.extract::<RoundingMode>() {
-            return Ok(RoundingModeOrExpr::Mode(m));
-        }
-        if let Ok(e) = obj.cast::<Expression>() {
-            return Ok(RoundingModeOrExpr::Expr(Arc::new(e.borrow().expr.clone())));
-        }
-        Err(PyTypeError::new_err(
-            "rounding_mode must be a RoundingMode, an Expression, or None",
-        ))
-    }
-}
-
-impl<'py> IntoPyObject<'py> for &RoundingModeOrExpr {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            RoundingModeOrExpr::Mode(m) => Ok(m.into_pyobject(py)?.into_any()),
-            RoundingModeOrExpr::Expr(e) => Ok(Expression::wrap((**e).clone())
-                .into_pyobject(py)?
-                .into_any()),
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Variant payload
@@ -181,7 +59,7 @@ pub struct StructExpr {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DirtyExpr {
     pub callee: String,
-    pub operands: Vec<AilExpression>,
+    pub operands: Vec<Arc<AilExpression>>,
     pub guard: Option<Arc<AilExpression>>,
     pub mfx: Option<String>,
     pub maddr: Option<Arc<AilExpression>>,
@@ -202,7 +80,7 @@ pub enum ExprInner {
     ComboRegister {
         /// Each element must be an AIL ``Register``. The variant invariant
         /// is enforced by ``_new_combo_register`` at construction time.
-        registers: Vec<AilExpression>,
+        registers: Vec<Arc<AilExpression>>,
     },
     /// SSA phi node. ``src_and_vvars`` is a list of
     /// ``((block_addr, block_idx), vvar_id)`` triples; consumers only
@@ -238,7 +116,8 @@ pub enum ExprInner {
         is_signed: bool,
         from_type: ConvertType,
         to_type: ConvertType,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        /// A VEX ``IRRoundingMode`` value: usually a ``Const``, sometimes a tmp.
+        rounding_mode: Option<Arc<AilExpression>>,
         /// lane count of a vector conversion; from_bits/to_bits stay the total widths
         vector_count: Option<u32>,
     },
@@ -253,32 +132,30 @@ pub enum ExprInner {
         op: AilBinaryOp,
         operands: [Arc<AilExpression>; 2],
         signed: bool,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        /// A VEX ``IRRoundingMode`` value: usually a ``Const``, sometimes a tmp.
+        rounding_mode: Option<Arc<AilExpression>>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
     },
     Load {
         addr: Arc<AilExpression>,
-        /// The load size lives in ``header.bits`` -- see the ``size`` getter.
+        /// The load size lives in ``bits`` -- see the ``size`` getter.
         endness: String,
         guard: Option<Arc<AilExpression>>,
         alt: Option<Arc<AilExpression>>,
     },
     Call {
-        /// Expression (typically Const for direct calls) or str (for
-        /// symbolic SimProcedure targets). Promoted from ``Py<PyAny>`` to
-        /// a typed sum so ``likes`` / ``matches`` / ``replace_ail`` /
-        /// ``Hash`` can dispatch without re-extracting from
-        /// Python on every call.
-        target: CFGTarget,
-        args: Option<Vec<AilExpression>>,
-        arg_vvars: Option<Vec<AilExpression>>,
+        /// Typically a ``Const`` for a direct call, or a ``Symbol`` for a
+        /// named intrinsic / SimProcedure.
+        target: Arc<AilExpression>,
+        args: Option<Vec<Arc<AilExpression>>>,
+        arg_vvars: Option<Vec<Arc<AilExpression>>>,
     },
     /// Boxed: the payload is large and rare.
     DirtyExpression(Box<DirtyExpr>),
     VEXCCallExpression {
         callee: String,
-        operands: Vec<AilExpression>,
+        operands: Vec<Arc<AilExpression>>,
     },
     MultiStatementExpression {
         stmts: Vec<AilStatement>,
@@ -372,6 +249,12 @@ pub enum ExprInner {
         array_n_elems: i64,
         array_shift: u32,
     },
+    /// A named entity with no address: an intrinsic, a builtin or a
+    /// SimProcedure (``"memcpy"``, ``"__builtin_bswap32"``). It is the
+    /// target of a call that does not go through a concrete address.
+    Symbol {
+        name: String,
+    },
 }
 
 impl ExprInner {
@@ -407,147 +290,7 @@ impl ExprInner {
             ExprInner::BasePointerOffset { .. } => ExpressionKind::BasePointerOffset,
             ExprInner::StackBaseOffset { .. } => ExpressionKind::StackBaseOffset,
             ExprInner::IRegister { .. } => ExpressionKind::IRegister,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// CFGTarget -- typed sum used by Jump.target,
-// ConditionalJump.{true,false}_target, and Call.target
-// ---------------------------------------------------------------------------
-
-/// A control-flow target slot. Three AIL constructs carry this shape:
-/// ``Jump.target``, ``ConditionalJump.{true,false}_target``, and
-/// ``Call.target``. Targets are either AIL expressions (typically a
-/// ``Const`` for resolved jumps/calls; ``Register`` / ``VirtualVariable``
-/// for indirect calls) or a plain string (SimProcedure name / symbolic
-/// label that doesn't bind to a concrete address).
-///
-/// Legacy AIL stored these as untyped ``Py<PyAny>``; promoting them to a
-/// typed enum encodes the polymorphism Rust-side so ``likes`` /
-/// ``matches`` / ``replace_ail`` / ``Hash`` dispatch without
-/// re-extracting from Python on every call, and removes the
-/// ``py_target_likes`` / ``py_slot_likes`` helper chains that previously
-/// sat in each comparison method.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum CFGTarget {
-    Expr(Arc<AilExpression>),
-    Symbol(String),
-}
-
-/// Extract from a Python value. Accepts an ``Expression`` wrapper or
-/// a ``str``; rejects everything else.
-impl<'py> FromPyObject<'_, 'py> for CFGTarget {
-    type Error = PyErr;
-
-    fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(s) = obj.extract::<String>() {
-            return Ok(CFGTarget::Symbol(s));
-        }
-        if let Ok(cell) = obj.cast::<Expression>() {
-            return Ok(CFGTarget::Expr(Arc::new(cell.borrow().expr.clone())));
-        }
-        Err(PyTypeError::new_err(
-            "CFG target must be an Expression or str",
-        ))
-    }
-}
-
-/// Materialize as a Python object: an ``Expression`` wrapper for
-/// ``Expr``, a ``str`` for ``Symbol``.
-impl<'py> IntoPyObject<'py> for CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, Self::Target>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((*e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, &s).into_any()),
-        }
-    }
-}
-
-impl<'py> IntoPyObject<'py> for &CFGTarget {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            CFGTarget::Expr(e) => Ok(Bound::new(py, Expression::wrap((**e).clone()))?.into_any()),
-            CFGTarget::Symbol(s) => Ok(PyString::new(py, s).into_any()),
-        }
-    }
-}
-
-impl CFGTarget {
-    /// Structural-with-identity equality (idx-strict via inner
-    /// ``AilExpression::likes``).
-    pub fn likes(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Likes.as_u8() }>(other)
-    }
-
-    /// Compare two targets under `MODE`, deferring to the inner
-    /// expression's [`AilExpression::cmp_ail`]. Symbol targets are leaves
-    /// and compare by name in every mode.
-    pub fn cmp_ail<const MODE: u8>(&self, other: &CFGTarget) -> bool {
-        match (self, other) {
-            (CFGTarget::Expr(a), CFGTarget::Expr(b)) => a.cmp_ail::<MODE>(b),
-            (CFGTarget::Symbol(a), CFGTarget::Symbol(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    /// Structural-only equality (idx-agnostic via inner
-    /// ``AilExpression::matches``).
-    pub fn matches(&self, other: &CFGTarget) -> bool {
-        self.cmp_ail::<{ CmpMode::Matches.as_u8() }>(other)
-    }
-
-    /// Recursively substitute ``old`` with ``new`` inside an ``Expr``
-    /// target. Walks operand subtrees only -- the top-level target is
-    /// NOT checked against ``old``. This mirrors the legacy Jump /
-    /// ConditionalJump / Call target handling where the slot itself
-    /// isn't a substitution candidate; only nodes underneath it are.
-    /// Symbol targets are leaves.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, CFGTarget) {
-        match self {
-            CFGTarget::Expr(e) => {
-                let (c, r) = e.replace_ail(old, new);
-                if c {
-                    (true, CFGTarget::Expr(Arc::new(r)))
-                } else {
-                    (false, self.clone())
-                }
-            }
-            CFGTarget::Symbol(_) => (false, self.clone()),
-        }
-    }
-
-    /// True iff this target is an expression that ``likes``-matches
-    /// ``atom`` or contains an inner sub-expression that does.
-    pub fn has_atom_ail(&self, atom: &AilExpression, identity: bool) -> bool {
-        match self {
-            CFGTarget::Expr(e) => e.has_atom_ail(atom, identity),
-            CFGTarget::Symbol(_) => false,
-        }
-    }
-}
-
-/// Mixes into the parent node's hash. An expression target contributes
-/// its memoized structural hash rather than being re-walked.
-impl Hash for CFGTarget {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        match self {
-            CFGTarget::Expr(e) => {
-                0u8.hash(h);
-                e.cached_hash_or_compute().hash(h);
-            }
-            CFGTarget::Symbol(s) => {
-                1u8.hash(h);
-                s.hash(h);
-            }
+            ExprInner::Symbol { .. } => ExpressionKind::Symbol,
         }
     }
 }
@@ -755,15 +498,20 @@ pub struct PhiEntry {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AilExpression {
-    pub header: ExprHeader,
+    pub idx: i64,
+    pub tags: Tags,
+    pub bits: u32,
+    pub depth: u32,
+    #[serde(skip)]
+    pub cached_hash: OnceLock<i64>,
     pub inner: ExprInner,
 }
 
-/// Structural hash. Cached on [`ExprHeader::cached_hash`] via
+/// Structural hash. Cached on [`AilExpression::cached_hash`] via
 /// [`AilExpression::cached_hash_or_compute`], which is what callers
 /// should normally use.
 ///
-/// ``header.idx`` is folded in for **every** variant so that
+/// ``idx`` is folded in for **every** variant so that
 /// ``__hash__`` stays consistent with the idx-aware ``__eq__``: two
 /// structurally identical expressions with distinct SSA ``idx`` are
 /// unequal, so they must not share a hash bucket (otherwise idx-keyed
@@ -779,8 +527,8 @@ impl Hash for AilExpression {
         // (the memoization that keeps hashing amortized O(1) per node);
         // children are never re-walked.
         self.kind().hash(h);
-        self.header.idx.hash(h);
-        let bits = self.header.bits;
+        self.idx.hash(h);
+        let bits = self.bits;
         match &self.inner {
             ExprInner::Const { value, .. } => {
                 value.hash(h);
@@ -846,7 +594,10 @@ impl Hash for AilExpression {
                 is_signed.hash(h);
                 from_type.hash(h);
                 to_type.hash(h);
-                rounding_mode.hash(h);
+                rounding_mode
+                    .as_ref()
+                    .map(|rm| rm.cached_hash_or_compute())
+                    .hash(h);
                 vector_count.hash(h);
             }
             ExprInner::Reinterpret {
@@ -875,7 +626,10 @@ impl Hash for AilExpression {
                 operands[1].cached_hash_or_compute().hash(h);
                 bits.hash(h);
                 signed.hash(h);
-                rounding_mode.hash(h);
+                rounding_mode
+                    .as_ref()
+                    .map(|rm| rm.cached_hash_or_compute())
+                    .hash(h);
             }
             ExprInner::Load { addr, endness, .. } => {
                 addr.cached_hash_or_compute().hash(h);
@@ -962,7 +716,7 @@ impl Hash for AilExpression {
                 expr.cached_hash_or_compute().hash(h);
             }
             ExprInner::Call { target, args, .. } => {
-                target.hash(h);
+                target.cached_hash_or_compute().hash(h);
                 match args {
                     Some(a) => {
                         true.hash(h);
@@ -1020,6 +774,9 @@ impl Hash for AilExpression {
                 offset.hash(h);
                 bits.hash(h);
             }
+            ExprInner::Symbol { name } => {
+                name.hash(h);
+            }
             ExprInner::IRegister {
                 reg_offset,
                 array_base,
@@ -1040,6 +797,19 @@ impl Hash for AilExpression {
 }
 
 impl AilExpression {
+    /// Build an expression with an empty hash cache. ``depth`` is taken as
+    /// given; see [`Self::compute_depth`] for the per-variant formulas.
+    pub fn new(idx: i64, depth: u32, bits: u32, tags: Tags, inner: ExprInner) -> Self {
+        Self {
+            idx,
+            tags,
+            bits,
+            depth,
+            cached_hash: OnceLock::new(),
+            inner,
+        }
+    }
+
     pub fn kind(&self) -> ExpressionKind {
         self.inner.kind()
     }
@@ -1060,52 +830,42 @@ impl AilExpression {
             | ExprInner::ComboRegister { .. }
             | ExprInner::Phi { .. }
             | ExprInner::VirtualVariable { .. }
-            | ExprInner::StringLiteral { .. } => 0,
+            | ExprInner::StringLiteral { .. }
+            | ExprInner::Symbol { .. } => 0,
             ExprInner::BasePointerOffset { .. }
             | ExprInner::StackBaseOffset { .. }
             | ExprInner::DirtyExpression(..)
             | ExprInner::Macro { .. }
             | ExprInner::FunctionLikeMacro { .. } => 1,
-            ExprInner::IRegister { reg_offset, .. } => reg_offset.header.depth + 1,
+            ExprInner::IRegister { reg_offset, .. } => reg_offset.depth + 1,
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
-            | ExprInner::Reinterpret { operand, .. } => operand.header.depth + 1,
-            ExprInner::BinaryOp { operands, .. } => {
-                operands[0].header.depth.max(operands[1].header.depth) + 1
-            }
-            ExprInner::Load { addr, .. } => addr.header.depth + 1,
-            ExprInner::Call { target, .. } => match target {
-                CFGTarget::Expr(e) => e.header.depth + 1,
-                CFGTarget::Symbol(_) => 1,
-            },
+            | ExprInner::Reinterpret { operand, .. } => operand.depth + 1,
+            ExprInner::BinaryOp { operands, .. } => operands[0].depth.max(operands[1].depth) + 1,
+            ExprInner::Load { addr, .. } => addr.depth + 1,
+            ExprInner::Call { target, .. } => target.depth + 1,
             ExprInner::VEXCCallExpression { operands, .. } => {
-                operands.iter().map(|o| o.header.depth).max().unwrap_or(0)
+                operands.iter().map(|o| o.depth).max().unwrap_or(0)
             }
-            ExprInner::MultiStatementExpression { expr, .. } => expr.header.depth + 1,
+            ExprInner::MultiStatementExpression { expr, .. } => expr.depth + 1,
             ExprInner::Struct(boxed_) => {
                 let StructExpr { fields, .. } = &**boxed_;
-                fields.values().map(|f| f.header.depth).max().unwrap_or(0) + 1
+                fields.values().map(|f| f.depth).max().unwrap_or(0) + 1
             }
             ExprInner::RustEnum { fields, .. } => {
-                fields.iter().map(|f| f.header.depth).max().unwrap_or(0) + 1
+                fields.iter().map(|f| f.depth).max().unwrap_or(0) + 1
             }
             ExprInner::Array { elements } => {
-                elements.iter().map(|e| e.header.depth).max().unwrap_or(0) + 1
+                elements.iter().map(|e| e.depth).max().unwrap_or(0) + 1
             }
-            ExprInner::Let { src, .. } => src.header.depth + 1,
+            ExprInner::Let { src, .. } => src.depth + 1,
             ExprInner::ITE {
                 cond,
                 iffalse,
                 iftrue,
-            } => {
-                cond.header
-                    .depth
-                    .max(iffalse.header.depth)
-                    .max(iftrue.header.depth)
-                    + 1
-            }
+            } => cond.depth.max(iffalse.depth).max(iftrue.depth) + 1,
             ExprInner::Extract { base, offset, .. } | ExprInner::Insert { base, offset, .. } => {
-                base.header.depth.max(offset.header.depth) + 1
+                base.depth.max(offset.depth) + 1
             }
         }
     }
@@ -1113,19 +873,11 @@ impl AilExpression {
     /// Build the replacement for this node after some of its children
     /// changed: keep ``idx`` / ``bits`` / ``tags``, but recompute
     /// ``depth`` from the new children and reset the cached hash --
-    /// cloning the old header would carry a depth and hash describing
+    /// reusing the old ones would carry a depth and hash describing
     /// the *pre-substitution* subtree.
     fn rebuilt(&self, inner: ExprInner) -> AilExpression {
-        let mut e = AilExpression {
-            header: ExprHeader::new(
-                self.header.idx,
-                0,
-                self.header.bits,
-                self.header.tags.clone(),
-            ),
-            inner,
-        };
-        e.header.depth = e.compute_depth();
+        let mut e = AilExpression::new(self.idx, 0, self.bits, self.tags.clone(), inner);
+        e.depth = e.compute_depth();
         e
     }
 
@@ -1149,10 +901,11 @@ impl AilExpression {
 
     /// Recursive ``replace`` -- walk the operand subtrees, substituting
     /// any node that ``__eq__``-matches ``old`` (same kind + same idx +
-    /// structural ``likes``). Returns ``(changed, rebuilt)`` -- when
-    /// nothing changed, callers can short-circuit and reuse the original
-    /// Python wrapper instead of allocating a new one.
-    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> (bool, AilExpression) {
+    /// structural ``likes``). Returns the rebuilt expression, or ``None``
+    /// when nothing changed -- callers can then short-circuit and reuse
+    /// the original (and its Python wrapper) instead of allocating a new
+    /// one.
+    pub fn replace_ail(&self, old: &AilExpression, new: &AilExpression) -> Option<AilExpression> {
         // Match by ``__eq__`` (idx-aware), mirroring the legacy Python
         // ``replace``: ``BinaryOp.replace`` etc. test ``operand == old``,
         // and ``==`` requires a matching ``idx``. Using bare ``likes``
@@ -1160,45 +913,28 @@ impl AilExpression {
         // sibling, e.g. collapsing two distinct phi source operands that
         // read the same register on different incoming edges.
         if self.eq_ail(old) {
-            return (true, new.clone());
+            return Some(new.clone());
         }
-        let walk = |child: &AilExpression| -> (bool, Arc<AilExpression>) {
-            let (c, r) = child.replace_ail(old, new);
-            (c, Arc::new(r))
+        // Each walker yields the rebuilt child, or ``None`` when the child
+        // is unchanged; an unchanged child is then shared with the original
+        // rather than copied.
+        let walk = |child: &Arc<AilExpression>| child.replace_ail(old, new).map(Arc::new);
+        let walk_opt = |o: &Option<Arc<AilExpression>>| o.as_ref().and_then(walk);
+        let walk_vec = |v: &[Arc<AilExpression>]| {
+            let replaced: Vec<_> = v.iter().map(walk).collect();
+            replaced.iter().any(Option::is_some).then(|| {
+                replaced
+                    .into_iter()
+                    .zip(v)
+                    .map(|(r, x)| r.unwrap_or_else(|| x.clone()))
+                    .collect::<Vec<_>>()
+            })
         };
-        let walk_vec = |v: &Vec<AilExpression>| -> (bool, Vec<AilExpression>) {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(v.len());
-            for x in v {
-                let (c, r) = x.replace_ail(old, new);
-                changed |= c;
-                out.push(r);
-            }
-            (changed, out)
-        };
-        let walk_opt = |o: &Option<Arc<AilExpression>>| -> (bool, Option<Arc<AilExpression>>) {
-            match o {
-                None => (false, None),
-                Some(c) => {
-                    let (changed, r) = c.replace_ail(old, new);
-                    (changed, Some(Arc::new(r)))
-                }
-            }
-        };
-        match &self.inner {
-            ExprInner::UnaryOp { op, operand } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::UnaryOp {
-                        op: *op,
-                        operand: r,
-                    }),
-                )
-            }
+        let inner = match &self.inner {
+            ExprInner::UnaryOp { op, operand } => ExprInner::UnaryOp {
+                op: *op,
+                operand: walk(operand)?,
+            },
             ExprInner::Convert {
                 operand,
                 from_bits,
@@ -1208,47 +944,29 @@ impl AilExpression {
                 to_type,
                 rounding_mode,
                 vector_count,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Convert {
-                        operand: r,
-                        from_bits: *from_bits,
-                        to_bits: *to_bits,
-                        is_signed: *is_signed,
-                        from_type: *from_type,
-                        to_type: *to_type,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                    }),
-                )
-            }
+            } => ExprInner::Convert {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                to_bits: *to_bits,
+                is_signed: *is_signed,
+                from_type: *from_type,
+                to_type: *to_type,
+                rounding_mode: rounding_mode.clone(),
+                vector_count: *vector_count,
+            },
             ExprInner::Reinterpret {
                 operand,
                 from_bits,
                 from_type,
                 to_bits,
                 to_type,
-            } => {
-                let (c, r) = walk(operand);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Reinterpret {
-                        operand: r,
-                        from_bits: *from_bits,
-                        from_type: from_type.clone(),
-                        to_bits: *to_bits,
-                        to_type: to_type.clone(),
-                    }),
-                )
-            }
+            } => ExprInner::Reinterpret {
+                operand: walk(operand)?,
+                from_bits: *from_bits,
+                from_type: from_type.clone(),
+                to_bits: *to_bits,
+                to_type: to_type.clone(),
+            },
             ExprInner::BinaryOp {
                 op,
                 operands,
@@ -1257,22 +975,22 @@ impl AilExpression {
                 vector_count,
                 vector_size,
             } => {
-                let (cl, rl) = walk(&operands[0]);
-                let (cr, rr) = walk(&operands[1]);
-                if !cl && !cr {
-                    return (false, self.clone());
+                let rl = walk(&operands[0]);
+                let rr = walk(&operands[1]);
+                if rl.is_none() && rr.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::BinaryOp {
-                        op: *op,
-                        operands: [rl, rr],
-                        signed: *signed,
-                        rounding_mode: rounding_mode.clone(),
-                        vector_count: *vector_count,
-                        vector_size: *vector_size,
-                    }),
-                )
+                ExprInner::BinaryOp {
+                    op: *op,
+                    operands: [
+                        rl.unwrap_or_else(|| operands[0].clone()),
+                        rr.unwrap_or_else(|| operands[1].clone()),
+                    ],
+                    signed: *signed,
+                    rounding_mode: rounding_mode.clone(),
+                    vector_count: *vector_count,
+                    vector_size: *vector_size,
+                }
             }
             ExprInner::Load {
                 addr,
@@ -1280,60 +998,51 @@ impl AilExpression {
                 guard,
                 alt,
             } => {
-                let (ca, ra) = walk(addr);
-                let (cg, rg) = walk_opt(guard);
-                let (cal, ral) = walk_opt(alt);
-                if !ca && !cg && !cal {
-                    return (false, self.clone());
+                let ra = walk(addr);
+                let rg = walk_opt(guard);
+                let ral = walk_opt(alt);
+                if ra.is_none() && rg.is_none() && ral.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Load {
-                        addr: ra,
-                        endness: endness.clone(),
-                        guard: rg,
-                        alt: ral,
-                    }),
-                )
+                ExprInner::Load {
+                    addr: ra.unwrap_or_else(|| addr.clone()),
+                    endness: endness.clone(),
+                    guard: rg.or_else(|| guard.clone()),
+                    alt: ral.or_else(|| alt.clone()),
+                }
             }
             ExprInner::ITE {
                 cond,
                 iffalse,
                 iftrue,
             } => {
-                let (cc, rc) = walk(cond);
-                let (cf, rf) = walk(iffalse);
-                let (ct, rt) = walk(iftrue);
-                if !cc && !cf && !ct {
-                    return (false, self.clone());
+                let rc = walk(cond);
+                let rf = walk(iffalse);
+                let rt = walk(iftrue);
+                if rc.is_none() && rf.is_none() && rt.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ITE {
-                        cond: rc,
-                        iffalse: rf,
-                        iftrue: rt,
-                    }),
-                )
+                ExprInner::ITE {
+                    cond: rc.unwrap_or_else(|| cond.clone()),
+                    iffalse: rf.unwrap_or_else(|| iffalse.clone()),
+                    iftrue: rt.unwrap_or_else(|| iftrue.clone()),
+                }
             }
             ExprInner::Extract {
                 base,
                 offset,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                if !cb && !co {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                if rb.is_none() && ro.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Extract {
-                        base: rb,
-                        offset: ro,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Extract {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Insert {
                 base,
@@ -1341,55 +1050,35 @@ impl AilExpression {
                 value,
                 endness,
             } => {
-                let (cb, rb) = walk(base);
-                let (co, ro) = walk(offset);
-                let (cv, rv) = walk(value);
-                if !cb && !co && !cv {
-                    return (false, self.clone());
+                let rb = walk(base);
+                let ro = walk(offset);
+                let rv = walk(value);
+                if rb.is_none() && ro.is_none() && rv.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Insert {
-                        base: rb,
-                        offset: ro,
-                        value: rv,
-                        endness: endness.clone(),
-                    }),
-                )
+                ExprInner::Insert {
+                    base: rb.unwrap_or_else(|| base.clone()),
+                    offset: ro.unwrap_or_else(|| offset.clone()),
+                    value: rv.unwrap_or_else(|| value.clone()),
+                    endness: endness.clone(),
+                }
             }
             ExprInner::Call {
                 target,
                 args,
                 arg_vvars,
             } => {
-                // Walk the polymorphic ``target`` slot. ``CFGTarget::replace_ail``
-                // recurses into the inner ``Expr`` and leaves ``Symbol`` alone.
-                let (ct, rt) = target.replace_ail(old, new);
-                let (ca, ra) = match args {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                let (cav, rav) = match arg_vvars {
-                    Some(v) => {
-                        let (c, r) = walk_vec(v);
-                        (c, Some(r))
-                    }
-                    None => (false, None),
-                };
-                if !ct && !ca && !cav {
-                    return (false, self.clone());
+                let rt = walk(target);
+                let ra = args.as_deref().and_then(walk_vec);
+                let rav = arg_vvars.as_deref().and_then(walk_vec);
+                if rt.is_none() && ra.is_none() && rav.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Call {
-                        target: rt,
-                        args: ra,
-                        arg_vvars: rav,
-                    }),
-                )
+                ExprInner::Call {
+                    target: rt.unwrap_or_else(|| target.clone()),
+                    args: ra.or_else(|| args.clone()),
+                    arg_vvars: rav.or_else(|| arg_vvars.clone()),
+                }
             }
             ExprInner::DirtyExpression(boxed_) => {
                 let DirtyExpr {
@@ -1400,47 +1089,28 @@ impl AilExpression {
                     maddr,
                     msize,
                 } = &**boxed_;
-                let (co, ro) = walk_vec(operands);
-                let (cg, rg) = walk_opt(guard);
-                let (cm, rm) = walk_opt(maddr);
-                if !co && !cg && !cm {
-                    return (false, self.clone());
+                let ro = walk_vec(operands);
+                let rg = walk_opt(guard);
+                let rm = walk_opt(maddr);
+                if ro.is_none() && rg.is_none() && rm.is_none() {
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::DirtyExpression(Box::new(DirtyExpr {
-                        callee: callee.clone(),
-                        operands: ro,
-                        guard: rg,
-                        mfx: mfx.clone(),
-                        maddr: rm,
-                        msize: *msize,
-                    }))),
-                )
+                ExprInner::DirtyExpression(Box::new(DirtyExpr {
+                    callee: callee.clone(),
+                    operands: ro.unwrap_or_else(|| operands.clone()),
+                    guard: rg.or_else(|| guard.clone()),
+                    mfx: mfx.clone(),
+                    maddr: rm.or_else(|| maddr.clone()),
+                    msize: *msize,
+                }))
             }
-            ExprInner::VEXCCallExpression { callee, operands } => {
-                let (co, ro) = walk_vec(operands);
-                if !co {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::VEXCCallExpression {
-                        callee: callee.clone(),
-                        operands: ro,
-                    }),
-                )
-            }
-            ExprInner::ComboRegister { registers } => {
-                let (cr, rr) = walk_vec(registers);
-                if !cr {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::ComboRegister { registers: rr }),
-                )
-            }
+            ExprInner::VEXCCallExpression { callee, operands } => ExprInner::VEXCCallExpression {
+                callee: callee.clone(),
+                operands: walk_vec(operands)?,
+            },
+            ExprInner::ComboRegister { registers } => ExprInner::ComboRegister {
+                registers: walk_vec(registers)?,
+            },
             ExprInner::Struct(boxed_) => {
                 let StructExpr {
                     name,
@@ -1450,114 +1120,45 @@ impl AilExpression {
                 } = &**boxed_;
                 // Walk the value map; rebuild only if any field needs
                 // replacement. Offsets/names are scalar metadata.
-                let mut changed = false;
-                let mut new_fields: IndexMap<i64, Arc<AilExpression>> =
-                    IndexMap::with_capacity(fields.len());
-                for (off, e) in fields {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.insert(*off, Arc::new(r));
-                    } else {
-                        new_fields.insert(*off, e.clone());
-                    }
+                let replaced: Vec<_> = fields.values().map(walk).collect();
+                if replaced.iter().all(Option::is_none) {
+                    return None;
                 }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Struct(Box::new(StructExpr {
-                        name: name.clone(),
-                        fields: new_fields,
-                        field_offsets: field_offsets.clone(),
-                        field_names: field_names.clone(),
-                    }))),
-                )
+                let new_fields: IndexMap<i64, Arc<AilExpression>> = fields
+                    .iter()
+                    .zip(replaced)
+                    .map(|((off, e), r)| (*off, r.unwrap_or_else(|| e.clone())))
+                    .collect();
+                ExprInner::Struct(Box::new(StructExpr {
+                    name: name.clone(),
+                    fields: new_fields,
+                    field_offsets: field_offsets.clone(),
+                    field_names: field_names.clone(),
+                }))
             }
-            ExprInner::RustEnum { name, fields } => {
-                let mut changed = false;
-                let mut new_fields: Vec<Arc<AilExpression>> = Vec::with_capacity(fields.len());
-                for f in fields {
-                    let (c, r) = f.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_fields.push(Arc::new(r));
-                    } else {
-                        new_fields.push(f.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::RustEnum {
-                        name: name.clone(),
-                        fields: new_fields,
-                    }),
-                )
-            }
-            ExprInner::Array { elements } => {
-                let mut changed = false;
-                let mut new_elements: Vec<Arc<AilExpression>> = Vec::with_capacity(elements.len());
-                for e in elements {
-                    let (c, r) = e.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_elements.push(Arc::new(r));
-                    } else {
-                        new_elements.push(e.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Array {
-                        elements: new_elements,
-                    }),
-                )
-            }
+            ExprInner::RustEnum { name, fields } => ExprInner::RustEnum {
+                name: name.clone(),
+                fields: walk_vec(fields)?,
+            },
+            ExprInner::Array { elements } => ExprInner::Array {
+                elements: walk_vec(elements)?,
+            },
             ExprInner::FunctionLikeMacro {
                 name,
                 delimiter,
                 args,
-            } => {
-                let Some(l) = args else {
-                    return (false, self.clone());
-                };
-                let mut changed = false;
-                let mut new_args: Vec<Arc<AilExpression>> = Vec::with_capacity(l.len());
-                for a in l {
-                    let (c, r) = a.replace_ail(old, new);
-                    if c {
-                        changed = true;
-                        new_args.push(Arc::new(r));
-                    } else {
-                        new_args.push(a.clone());
-                    }
-                }
-                if !changed {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::FunctionLikeMacro {
-                        name: name.clone(),
-                        delimiter: delimiter.clone(),
-                        args: Some(new_args),
-                    }),
-                )
-            }
+            } => ExprInner::FunctionLikeMacro {
+                name: name.clone(),
+                delimiter: delimiter.clone(),
+                args: Some(walk_vec(args.as_deref()?)?),
+            },
             ExprInner::Phi { src_and_vvars } => {
                 // Phi entries hold ``VirtualVariable`` expressions in
                 // the vvar slot; ``replace_ail(old, new)`` is meaningful
                 // only when ``new`` is itself a ``VirtualVariable`` (Phi
                 // semantics require the slot to stay a VVar or None).
                 if !matches!(new.inner, ExprInner::VirtualVariable { .. }) {
-                    return (false, self.clone());
+                    return None;
                 }
                 let mut changed = false;
                 let new_entries: Vec<PhiEntry> = src_and_vvars
@@ -1580,14 +1181,11 @@ impl AilExpression {
                     })
                     .collect();
                 if !changed {
-                    return (false, self.clone());
+                    return None;
                 }
-                (
-                    true,
-                    self.rebuilt(ExprInner::Phi {
-                        src_and_vvars: new_entries,
-                    }),
-                )
+                ExprInner::Phi {
+                    src_and_vvars: new_entries,
+                }
             }
             ExprInner::IRegister {
                 reg_offset,
@@ -1595,25 +1193,17 @@ impl AilExpression {
                 array_bias,
                 array_n_elems,
                 array_shift,
-            } => {
-                let (c, r) = walk(reg_offset);
-                if !c {
-                    return (false, self.clone());
-                }
-                (
-                    true,
-                    self.rebuilt(ExprInner::IRegister {
-                        reg_offset: r,
-                        array_base: *array_base,
-                        array_bias: *array_bias,
-                        array_n_elems: *array_n_elems,
-                        array_shift: *array_shift,
-                    }),
-                )
-            }
+            } => ExprInner::IRegister {
+                reg_offset: walk(reg_offset)?,
+                array_base: *array_base,
+                array_bias: *array_bias,
+                array_n_elems: *array_n_elems,
+                array_shift: *array_shift,
+            },
             // Leaf-like variants (no operand subtrees to recurse into).
-            _ => (false, self.clone()),
-        }
+            _ => return None,
+        };
+        Some(self.rebuilt(inner))
     }
 
     /// Recursive ``has_atom`` -- walk operand subtrees looking for a
@@ -1622,7 +1212,7 @@ impl AilExpression {
     pub fn has_atom_ail(&self, atom: &AilExpression, identity: bool) -> bool {
         let matches_atom = |x: &AilExpression| -> bool {
             if identity {
-                x.kind() == atom.kind() && x.header.idx == atom.header.idx && x.likes(atom)
+                x.kind() == atom.kind() && x.idx == atom.idx && x.likes(atom)
             } else {
                 x.likes(atom)
             }
@@ -1632,7 +1222,7 @@ impl AilExpression {
         }
         let any =
             |children: &[&AilExpression]| children.iter().any(|c| c.has_atom_ail(atom, identity));
-        let any_vec = |v: &[AilExpression]| v.iter().any(|c| c.has_atom_ail(atom, identity));
+        let any_vec = |v: &[Arc<AilExpression>]| v.iter().any(|c| c.has_atom_ail(atom, identity));
         match &self.inner {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
@@ -1734,31 +1324,18 @@ impl AilExpression {
         // associations.
         let vmap = manager.getattr("variable_map")?;
         if !vmap.is_none() {
-            vmap.call_method1("transfer", (self.header.idx, new_idx))?;
+            vmap.call_method1("transfer", (self.idx, new_idx))?;
         }
-        let new_header = ExprHeader::new(
-            new_idx,
-            self.header.depth,
-            self.header.bits,
-            self.header.tags.clone(),
-        );
         let recurse = |child: &AilExpression| -> PyResult<Arc<AilExpression>> {
             Ok(Arc::new(child.deep_copy_ail(manager)?))
         };
-        let recurse_vec = |v: &Vec<AilExpression>| -> PyResult<Vec<AilExpression>> {
-            v.iter().map(|x| x.deep_copy_ail(manager)).collect()
+        let recurse_vec = |v: &Vec<Arc<AilExpression>>| -> PyResult<Vec<Arc<AilExpression>>> {
+            v.iter().map(|x| recurse(x)).collect()
         };
         let recurse_opt = |o: &Option<Arc<AilExpression>>| -> PyResult<Option<Arc<AilExpression>>> {
             match o {
                 None => Ok(None),
                 Some(c) => Ok(Some(Arc::new(c.deep_copy_ail(manager)?))),
-            }
-        };
-        // Deep copy a CFGTarget: recursively deep-copy the inner expr.
-        let dc_target = |t: &CFGTarget| -> PyResult<CFGTarget> {
-            match t {
-                CFGTarget::Expr(e) => Ok(CFGTarget::Expr(Arc::new(e.deep_copy_ail(manager)?))),
-                CFGTarget::Symbol(s) => Ok(CFGTarget::Symbol(s.clone())),
             }
         };
         let inner = match &self.inner {
@@ -1856,7 +1433,7 @@ impl AilExpression {
                 args,
                 arg_vvars,
             } => ExprInner::Call {
-                target: dc_target(target)?,
+                target: recurse(target)?,
                 args: match args {
                     Some(v) => Some(recurse_vec(v)?),
                     None => None,
@@ -1896,6 +1473,7 @@ impl AilExpression {
                 endness: endness.clone(),
             },
             ExprInner::StringLiteral { data } => ExprInner::StringLiteral { data: data.clone() },
+            ExprInner::Symbol { name } => ExprInner::Symbol { name: name.clone() },
             ExprInner::BasePointerOffset { base, offset } => ExprInner::BasePointerOffset {
                 base: base.clone(),
                 offset: *offset,
@@ -1982,19 +1560,22 @@ impl AilExpression {
                     .transpose()?,
             },
         };
-        Ok(AilExpression {
-            header: new_header,
+        Ok(AilExpression::new(
+            new_idx,
+            self.depth,
+            self.bits,
+            self.tags.clone(),
             inner,
-        })
+        ))
     }
 
     /// Lazy-compute the cached hash and return it.
     pub fn cached_hash_or_compute(&self) -> i64 {
-        if let Some(&h) = self.header.cached_hash.get() {
+        if let Some(&h) = self.cached_hash.get() {
             return h;
         }
         let h = hash_of(self);
-        let _ = self.header.cached_hash.set(h);
+        let _ = self.cached_hash.set(h);
         h
     }
 
@@ -2024,9 +1605,9 @@ impl AilExpression {
         // ``__eq__`` is ``likes`` plus ``idx`` equality at *every* node,
         // enforced here -- once, uniformly, so a new variant cannot forget
         // it. This is what keeps ``__eq__`` consistent with the ``Hash``
-        // impl, which likewise folds ``header.idx`` in at every node: two
+        // impl, which likewise folds ``idx`` in at every node: two
         // expressions that compare equal must hash equal.
-        if mode == CmpMode::Eq && self.header.idx != other.header.idx {
+        if mode == CmpMode::Eq && self.idx != other.idx {
             return false;
         }
         // Treat ``NaN`` as equal to ``NaN`` to mirror the legacy Python
@@ -2045,15 +1626,15 @@ impl AilExpression {
         }
         match (&self.inner, &other.inner) {
             (ExprInner::Const { value: a, .. }, ExprInner::Const { value: b, .. }) => {
-                const_values_eq(a, b) && self.header.bits == other.header.bits
+                const_values_eq(a, b) && self.bits == other.bits
             }
             (ExprInner::Tmp { tmp_idx: a, .. }, ExprInner::Tmp { tmp_idx: b, .. }) => {
-                a == b && self.header.bits == other.header.bits
+                a == b && self.bits == other.bits
             }
             (
                 ExprInner::Register { reg_offset: a, .. },
                 ExprInner::Register { reg_offset: b, .. },
-            ) => a == b && self.header.bits == other.header.bits,
+            ) => a == b && self.bits == other.bits,
             (
                 ExprInner::ComboRegister { registers: a, .. },
                 ExprInner::ComboRegister { registers: b, .. },
@@ -2066,7 +1647,7 @@ impl AilExpression {
                     src_and_vvars: b, ..
                 },
             ) => {
-                if self.header.bits != other.header.bits || a.len() != b.len() {
+                if self.bits != other.bits || a.len() != b.len() {
                     return false;
                 }
                 if mode == CmpMode::Matches {
@@ -2113,7 +1694,7 @@ impl AilExpression {
                 // relaxation. It lets the dedup passes recognize the same
                 // source-level read across two SSA branches.
                 (mode == CmpMode::Matches || a_id == b_id)
-                    && self.header.bits == other.header.bits
+                    && self.bits == other.bits
                     && a_c == b_c
                     && a_o == b_o
             }
@@ -2126,11 +1707,7 @@ impl AilExpression {
                     op: b_op,
                     operand: b_op_,
                 },
-            ) => {
-                a_op == b_op
-                    && self.header.bits == other.header.bits
-                    && a_op_.cmp_ail::<MODE>(b_op_)
-            }
+            ) => a_op == b_op && self.bits == other.bits && a_op_.cmp_ail::<MODE>(b_op_),
             (
                 ExprInner::Convert {
                     operand: a_o,
@@ -2159,8 +1736,12 @@ impl AilExpression {
                     && a_ft == b_ft
                     && a_tt == b_tt
                     && a_vc == b_vc
-                    && self.header.bits == other.header.bits
-                    && RoundingModeOrExpr::opt_cmp_ail::<MODE>(a_rm, b_rm)
+                    && self.bits == other.bits
+                    && match (a_rm, b_rm) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.cmp_ail::<MODE>(b),
+                        _ => false,
+                    }
                     && a_o.cmp_ail::<MODE>(b_o)
             }
             (
@@ -2205,8 +1786,12 @@ impl AilExpression {
             ) => {
                 op_a == op_b
                     && s_a == s_b
-                    && self.header.bits == other.header.bits
-                    && RoundingModeOrExpr::opt_cmp_ail::<MODE>(rm_a, rm_b)
+                    && self.bits == other.bits
+                    && match (rm_a, rm_b) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.cmp_ail::<MODE>(b),
+                        _ => false,
+                    }
                     && ops_a[0].cmp_ail::<MODE>(&ops_b[0])
                     && ops_a[1].cmp_ail::<MODE>(&ops_b[1])
             }
@@ -2221,11 +1806,7 @@ impl AilExpression {
                     endness: b_end,
                     ..
                 },
-            ) => {
-                self.header.bits == other.header.bits
-                    && a_end == b_end
-                    && a_addr.cmp_ail::<MODE>(b_addr)
-            }
+            ) => self.bits == other.bits && a_end == b_end && a_addr.cmp_ail::<MODE>(b_addr),
             (ExprInner::Struct(a_s), ExprInner::Struct(b_s)) => {
                 let StructExpr {
                     name: a_n,
@@ -2239,11 +1820,7 @@ impl AilExpression {
                     field_offsets: b_o,
                     ..
                 } = &**b_s;
-                if a_n != b_n
-                    || a_f.len() != b_f.len()
-                    || a_o != b_o
-                    || self.header.bits != other.header.bits
-                {
+                if a_n != b_n || a_f.len() != b_f.len() || a_o != b_o || self.bits != other.bits {
                     return false;
                 }
                 for (off, e) in a_f {
@@ -2267,7 +1844,7 @@ impl AilExpression {
                 },
             ) => {
                 a_n == b_n
-                    && self.header.bits == other.header.bits
+                    && self.bits == other.bits
                     && a_f.len() == b_f.len()
                     && a_f
                         .iter()
@@ -2275,7 +1852,7 @@ impl AilExpression {
                         .all(|(a, b)| a.cmp_ail::<MODE>(b))
             }
             (ExprInner::Array { elements: a_e }, ExprInner::Array { elements: b_e }) => {
-                self.header.bits == other.header.bits
+                self.bits == other.bits
                     && a_e.len() == b_e.len()
                     && a_e
                         .iter()
@@ -2296,7 +1873,7 @@ impl AilExpression {
                     delimiter: b_d,
                     ..
                 },
-            ) => a_n == b_n && a_d == b_d && self.header.bits == other.header.bits,
+            ) => a_n == b_n && a_d == b_d && self.bits == other.bits,
             (
                 ExprInner::FunctionLikeMacro {
                     name: a_n,
@@ -2311,7 +1888,7 @@ impl AilExpression {
                     ..
                 },
             ) => {
-                if a_n != b_n || a_d != b_d || self.header.bits != other.header.bits {
+                if a_n != b_n || a_d != b_d || self.bits != other.bits {
                     return false;
                 }
                 match (a_a, b_a) {
@@ -2340,11 +1917,7 @@ impl AilExpression {
                     maddr: b_ma,
                     msize: b_ms,
                 } = &**b_d;
-                if a_c != b_c
-                    || a_mfx != b_mfx
-                    || a_ms != b_ms
-                    || self.header.bits != other.header.bits
-                {
+                if a_c != b_c || a_mfx != b_mfx || a_ms != b_ms || self.bits != other.bits {
                     return false;
                 }
                 let opt_likes =
@@ -2372,7 +1945,7 @@ impl AilExpression {
                 },
             ) => {
                 a_c == b_c
-                    && self.header.bits == other.header.bits
+                    && self.bits == other.bits
                     && a_ops.len() == b_ops.len()
                     && a_ops
                         .iter()
@@ -2408,8 +1981,6 @@ impl AilExpression {
                     ..
                 },
             ) => {
-                // ``CFGTarget::likes`` already dispatches structurally;
-                // for the Expr arm it routes through ``AilExpression::likes``.
                 if !a_t.cmp_ail::<MODE>(b_t) {
                     return false;
                 }
@@ -2436,7 +2007,7 @@ impl AilExpression {
                     ..
                 },
             ) => {
-                self.header.bits == other.header.bits
+                self.bits == other.bits
                     && ac.cmp_ail::<MODE>(bc)
                     && af.cmp_ail::<MODE>(bf)
                     && at.cmp_ail::<MODE>(bt)
@@ -2453,7 +2024,7 @@ impl AilExpression {
                     endness: be,
                 },
             ) => {
-                self.header.bits == other.header.bits
+                self.bits == other.bits
                     && ae == be
                     && ab.cmp_ail::<MODE>(bb)
                     && ao.cmp_ail::<MODE>(bo)
@@ -2478,8 +2049,9 @@ impl AilExpression {
                     && av.cmp_ail::<MODE>(bv)
             }
             (ExprInner::StringLiteral { data: a }, ExprInner::StringLiteral { data: b }) => {
-                a == b && self.header.bits == other.header.bits
+                a == b && self.bits == other.bits
             }
+            (ExprInner::Symbol { name: a }, ExprInner::Symbol { name: b }) => a == b,
             (
                 ExprInner::BasePointerOffset {
                     base: a_b,
@@ -2491,11 +2063,11 @@ impl AilExpression {
                     offset: b_o,
                     ..
                 },
-            ) => self.header.bits == other.header.bits && a_b == b_b && a_o == b_o,
+            ) => self.bits == other.bits && a_b == b_b && a_o == b_o,
             (
                 ExprInner::StackBaseOffset { offset: a },
                 ExprInner::StackBaseOffset { offset: b },
-            ) => a == b && self.header.bits == other.header.bits,
+            ) => a == b && self.bits == other.bits,
             (
                 ExprInner::IRegister {
                     reg_offset: a,
@@ -2512,7 +2084,7 @@ impl AilExpression {
                     array_shift: b_shift,
                 },
             ) => {
-                self.header.bits == other.header.bits
+                self.bits == other.bits
                     && a_base == b_base
                     && a_bias == b_bias
                     && a_n == b_n
@@ -2580,7 +2152,7 @@ impl AilExpression {
 // Expression pyclass -- the only Python-facing class
 // ---------------------------------------------------------------------------
 
-#[pyclass(name = "Expression", module = "angr.rustylib.ailment")]
+#[pyclass(name = "Expression", module = "angr.rustylib.ailment", frozen)]
 #[derive(Clone, Debug)]
 pub struct Expression {
     pub expr: AilExpression,
@@ -2604,20 +2176,26 @@ impl Expression {
     #[pyo3(signature = (idx, value, bits, **kwargs))]
     fn _new_const(idx: i64, value: ConstValue, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::Const { value },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::Const { value },
+        )))
     }
 
     #[staticmethod]
     #[pyo3(signature = (idx, tmp_idx, bits, **kwargs))]
     fn _new_tmp(idx: i64, tmp_idx: i64, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::Tmp { tmp_idx },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::Tmp { tmp_idx },
+        )))
     }
 
     #[staticmethod]
@@ -2658,15 +2236,18 @@ impl Expression {
             (VirtualVariableCategory::ComboRegister, None) => Some(Vec::new()),
             (_, v) => v,
         };
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::VirtualVariable {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::VirtualVariable {
                 varid,
                 category,
                 oident,
                 reg_vvars,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2680,47 +2261,58 @@ impl Expression {
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
         let entries = extract_phi_entries(py, &src_and_vvars)?;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::Phi {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::Phi {
                 src_and_vvars: entries,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
-    #[pyo3(signature = (idx, registers, **kwargs))]
+    #[pyo3(signature = (idx, registers, *, bits=None, **kwargs))]
     fn _new_combo_register(
         idx: i64,
         registers: Vec<AilExpression>,
+        bits: Option<u32>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // Each element must be an AIL Register Expression.
-        let mut bits: u32 = 0;
+        // Each element must be an AIL Register Expression. ``bits`` defaults to their total width.
+        let mut total_bits: u32 = 0;
         for ail in &registers {
             if !matches!(ail.inner, ExprInner::Register { .. }) {
                 return Err(PyTypeError::new_err(
                     "ComboRegister elements must be Register expressions",
                 ));
             }
-            bits = bits.saturating_add(ail.header.bits);
+            total_bits = total_bits.saturating_add(ail.bits);
         }
-        let regs = registers;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::ComboRegister { registers: regs },
-        }))
+        let bits = bits.unwrap_or(total_bits);
+        let regs = registers.into_iter().map(Arc::new).collect();
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::ComboRegister { registers: regs },
+        )))
     }
 
     #[staticmethod]
     #[pyo3(signature = (idx, reg_offset, bits, **kwargs))]
     fn _new_register(idx: i64, reg_offset: i64, bits: u32, kwargs: Option<Tags>) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::Register { reg_offset },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::Register { reg_offset },
+        )))
     }
 
     #[staticmethod]
@@ -2742,17 +2334,20 @@ impl Expression {
             ));
         }
         let tags = kwargs.unwrap_or_default();
-        let depth = reg_offset.header.depth + 1;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::IRegister {
+        let depth = reg_offset.depth + 1;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::IRegister {
                 reg_offset: Arc::new(reg_offset),
                 array_base,
                 array_bias,
                 array_n_elems: array_nElems,
                 array_shift,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2765,15 +2360,18 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = operand.header.depth + 1;
-        let final_bits = bits.unwrap_or(operand.header.bits);
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, final_bits, tags),
-            inner: ExprInner::UnaryOp {
+        let depth = operand.depth + 1;
+        let final_bits = bits.unwrap_or(operand.bits);
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            final_bits,
+            tags,
+            ExprInner::UnaryOp {
                 op,
                 operand: Arc::new(operand),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2791,25 +2389,28 @@ impl Expression {
         operand: AilExpression,
         from_type: Option<ConvertType>,
         to_type: Option<ConvertType>,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        rounding_mode: Option<AilExpression>,
         vector_count: Option<u32>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = operand.header.depth + 1;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, to_bits, tags),
-            inner: ExprInner::Convert {
+        let depth = operand.depth + 1;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            to_bits,
+            tags,
+            ExprInner::Convert {
                 operand: Arc::new(operand),
                 from_bits,
                 to_bits,
                 is_signed,
                 from_type: from_type.unwrap_or(ConvertType::TypeInt),
                 to_type: to_type.unwrap_or(ConvertType::TypeInt),
-                rounding_mode,
+                rounding_mode: rounding_mode.map(Arc::new),
                 vector_count,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2824,17 +2425,20 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = operand.header.depth + 1;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, to_bits, tags),
-            inner: ExprInner::Reinterpret {
+        let depth = operand.depth + 1;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            to_bits,
+            tags,
+            ExprInner::Reinterpret {
                 operand: Arc::new(operand),
                 from_bits,
                 from_type,
                 to_bits,
                 to_type,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2850,7 +2454,7 @@ impl Expression {
         operands: [AilExpression; 2],
         signed: bool,
         bits: Option<u32>,
-        rounding_mode: Option<RoundingModeOrExpr>,
+        rounding_mode: Option<AilExpression>,
         vector_count: Option<i64>,
         vector_size: Option<i64>,
         kwargs: Option<Tags>,
@@ -2859,20 +2463,23 @@ impl Expression {
 
         let [lhs_ail, rhs_ail] = operands;
 
-        let depth = lhs_ail.header.depth.max(rhs_ail.header.depth) + 1;
-        let final_bits = bits.unwrap_or(lhs_ail.header.bits);
+        let depth = lhs_ail.depth.max(rhs_ail.depth) + 1;
+        let final_bits = bits.unwrap_or(lhs_ail.bits);
 
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, final_bits, tags),
-            inner: ExprInner::BinaryOp {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            final_bits,
+            tags,
+            ExprInner::BinaryOp {
                 op,
                 operands: [Arc::new(lhs_ail), Arc::new(rhs_ail)],
                 signed,
-                rounding_mode,
+                rounding_mode: rounding_mode.map(Arc::new),
                 vector_count,
                 vector_size,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2885,21 +2492,19 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = cond
-            .header
-            .depth
-            .max(iftrue.header.depth)
-            .max(iffalse.header.depth)
-            + 1;
-        let bits = iftrue.header.bits;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::ITE {
+        let depth = cond.depth.max(iftrue.depth).max(iffalse.depth) + 1;
+        let bits = iftrue.bits;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::ITE {
                 cond: Arc::new(cond),
                 iffalse: Arc::new(iffalse),
                 iftrue: Arc::new(iftrue),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2913,15 +2518,18 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = base.header.depth.max(offset.header.depth) + 1;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Extract {
+        let depth = base.depth.max(offset.depth) + 1;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Extract {
                 base: Arc::new(base),
                 offset: Arc::new(offset),
                 endness,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2935,17 +2543,33 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = base.header.depth.max(offset.header.depth) + 1;
-        let bits = base.header.bits;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Insert {
+        let depth = base.depth.max(offset.depth) + 1;
+        let bits = base.bits;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Insert {
                 base: Arc::new(base),
                 offset: Arc::new(offset),
                 value: Arc::new(value),
                 endness,
             },
-        }))
+        )))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (idx, name, **kwargs))]
+    fn _new_symbol(idx: i64, name: String, kwargs: Option<Tags>) -> PyResult<Self> {
+        let tags = kwargs.unwrap_or_default();
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            0,
+            tags,
+            ExprInner::Symbol { name },
+        )))
     }
 
     #[staticmethod]
@@ -2957,10 +2581,13 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 0, bits, tags),
-            inner: ExprInner::StringLiteral { data },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            0,
+            bits,
+            tags,
+            ExprInner::StringLiteral { data },
+        )))
     }
 
     #[staticmethod]
@@ -2974,13 +2601,16 @@ impl Expression {
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
         let off = crate::ailment::to_signed_i(offset as i128, bits as u32);
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 1, bits as u32, tags),
-            inner: ExprInner::BasePointerOffset {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            1,
+            bits as u32,
+            tags,
+            ExprInner::BasePointerOffset {
                 base,
                 offset: off as i64,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -2993,10 +2623,13 @@ impl Expression {
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
         let off = crate::ailment::to_signed_i(offset, bits as u32);
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 1, bits as u32, tags),
-            inner: ExprInner::StackBaseOffset { offset: off as i64 },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            1,
+            bits as u32,
+            tags,
+            ExprInner::StackBaseOffset { offset: off as i64 },
+        )))
     }
 
     #[staticmethod]
@@ -3011,50 +2644,51 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = addr.header.depth + 1;
-        // the size is kept as a bit width in an unsigned 32-bit header, so sizes outside [0, 2**32 / 8) do not
+        let depth = addr.depth + 1;
+        // the size is kept as a bit width in an unsigned 32-bit field, so sizes outside [0, 2**32 / 8) do not
         // round-trip through the ``size`` getter -- see ``angr.ailment.constant.UNDETERMINED_SIZE``
         let bits = (size.wrapping_mul(8)) as u32;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Load {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Load {
                 addr: Arc::new(addr),
                 endness,
                 guard: guard.map(Arc::new),
                 alt: alt.map(Arc::new),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
     #[pyo3(signature = (idx, target, args=None, bits=None, arg_vvars=None, **kwargs))]
     fn _new_call(
         idx: i64,
-        target: CFGTarget,
+        target: AilExpression,
         args: Option<Vec<AilExpression>>,
         bits: Option<u32>,
         arg_vvars: Option<Vec<AilExpression>>,
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        // target depth +1 -- for expression targets, use the operand's
-        // depth; for symbol targets (str), depth = 1.
-        let target_depth = match &target {
-            CFGTarget::Expr(e) => e.header.depth,
-            CFGTarget::Symbol(_) => 0,
-        };
-        let depth = target_depth + 1;
+        let depth = target.depth + 1;
         let bits = bits.unwrap_or(0);
-        let args_vec = args;
-        let arg_vvars_vec = arg_vvars;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Call {
-                target,
+        let arcs = |v: Vec<AilExpression>| v.into_iter().map(Arc::new).collect();
+        let args_vec = args.map(arcs);
+        let arg_vvars_vec = arg_vvars.map(arcs);
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Call {
+                target: Arc::new(target),
                 args: args_vec,
                 arg_vvars: arg_vvars_vec,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3073,17 +2707,20 @@ impl Expression {
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
         let ops = operands;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 1, bits, tags),
-            inner: ExprInner::DirtyExpression(Box::new(DirtyExpr {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            1,
+            bits,
+            tags,
+            ExprInner::DirtyExpression(Box::new(DirtyExpr {
                 callee,
-                operands: ops,
+                operands: ops.into_iter().map(Arc::new).collect(),
                 guard: guard.map(Arc::new),
                 mfx,
                 maddr: maddr.map(Arc::new),
                 msize,
             })),
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3096,15 +2733,18 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = operands.iter().map(|o| o.header.depth).max().unwrap_or(0);
+        let depth = operands.iter().map(|o| o.depth).max().unwrap_or(0);
         let ops = operands;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::VEXCCallExpression {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::VEXCCallExpression {
                 callee,
-                operands: ops,
+                operands: ops.into_iter().map(Arc::new).collect(),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3117,15 +2757,18 @@ impl Expression {
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
         let stmt_vec = stmts;
-        let depth = expr.header.depth + 1;
-        let bits = expr.header.bits;
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::MultiStatementExpression {
+        let depth = expr.depth + 1;
+        let bits = expr.bits;
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::MultiStatementExpression {
                 stmts: stmt_vec,
                 expr: Arc::new(expr),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3139,22 +2782,25 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = fields.values().map(|f| f.header.depth).max().unwrap_or(0) + 1;
+        let depth = fields.values().map(|f| f.depth).max().unwrap_or(0) + 1;
         let decoded_fields: IndexMap<i64, Arc<AilExpression>> =
             fields.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
         let decoded_names: IndexMap<i64, String> = field_offsets
             .iter()
             .map(|(name, off)| (*off, name.clone()))
             .collect();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Struct(Box::new(StructExpr {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Struct(Box::new(StructExpr {
                 name,
                 fields: decoded_fields,
                 field_offsets,
                 field_names: decoded_names,
             })),
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3167,15 +2813,18 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = fields.iter().map(|f| f.header.depth).max().unwrap_or(0) + 1;
+        let depth = fields.iter().map(|f| f.depth).max().unwrap_or(0) + 1;
         let decoded: Vec<Arc<AilExpression>> = fields.into_iter().map(Arc::new).collect();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::RustEnum {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::RustEnum {
                 name,
                 fields: decoded,
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3187,12 +2836,15 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = elements.iter().map(|e| e.header.depth).max().unwrap_or(0) + 1;
+        let depth = elements.iter().map(|e| e.depth).max().unwrap_or(0) + 1;
         let decoded: Vec<Arc<AilExpression>> = elements.into_iter().map(Arc::new).collect();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Array { elements: decoded },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Array { elements: decoded },
+        )))
     }
 
     #[staticmethod]
@@ -3204,16 +2856,19 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        let depth = src.header.depth + 1;
-        let bits = src.header.bits;
+        let depth = src.depth + 1;
+        let bits = src.bits;
         let decoded_defs: Vec<Box<AilStatement>> = defs.into_iter().map(Box::new).collect();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, depth, bits, tags),
-            inner: ExprInner::Let {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            depth,
+            bits,
+            tags,
+            ExprInner::Let {
                 defs: decoded_defs,
                 src: Arc::new(src),
             },
-        }))
+        )))
     }
 
     #[staticmethod]
@@ -3225,10 +2880,13 @@ impl Expression {
         kwargs: Option<Tags>,
     ) -> PyResult<Self> {
         let tags = kwargs.unwrap_or_default();
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 1, 0, tags),
-            inner: ExprInner::Macro { name, delimiter },
-        }))
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            1,
+            0,
+            tags,
+            ExprInner::Macro { name, delimiter },
+        )))
     }
 
     #[staticmethod]
@@ -3248,61 +2906,40 @@ impl Expression {
                 .map(Arc::new)
                 .collect::<Vec<Arc<AilExpression>>>()
         });
-        Ok(Self::wrap(AilExpression {
-            header: ExprHeader::new(idx, 1, bits, tags),
-            inner: ExprInner::FunctionLikeMacro {
+        Ok(Self::wrap(AilExpression::new(
+            idx,
+            1,
+            bits,
+            tags,
+            ExprInner::FunctionLikeMacro {
                 name,
                 delimiter,
                 args: args_decoded,
             },
-        }))
+        )))
     }
 
-    // --- Universal header accessors -----------------------------------
+    // --- Universal field accessors -----------------------------------
 
     #[getter]
     fn idx(&self) -> i64 {
-        self.expr.header.idx
-    }
-    #[setter]
-    fn set_idx(&mut self, v: i64) {
-        self.expr.header.idx = v;
-        self.expr.header.cached_hash.take();
+        self.expr.idx
     }
     #[getter]
     fn bits(&self) -> u32 {
-        self.expr.header.bits
-    }
-    #[setter]
-    fn set_bits(&mut self, v: u32) {
-        self.expr.header.bits = v;
-        self.expr.header.cached_hash.take();
+        self.expr.bits
     }
     #[getter]
     fn depth(&self) -> u32 {
-        self.expr.header.depth
-    }
-    #[setter]
-    fn set_depth(&mut self, v: u32) {
-        self.expr.header.depth = v;
-        self.expr.header.cached_hash.take();
+        self.expr.depth
     }
     #[getter]
     fn size(&self) -> u32 {
-        self.expr.header.bits / 8
+        self.expr.bits / 8
     }
     #[getter]
-    fn tags(slf: Bound<'_, Self>) -> TagsView {
-        let inner = slf.borrow().expr.header.tags.clone();
-        TagsView::with_parent(inner, slf.into_any().unbind())
-    }
-    /// Tags writeback hook for the parent-link on TagsView. ``TagsView``
-    /// mutations flush back via ``setattr(parent, "tags", new_view)``.
-    #[setter]
-    fn set_tags(&mut self, value: Tags) -> PyResult<()> {
-        self.expr.header.tags = value;
-        self.expr.header.cached_hash.take();
-        Ok(())
+    fn tags(&self) -> TagsView {
+        TagsView::read_only(self.expr.tags.clone())
     }
     /// Variant discriminator. Python-side metaclass uses this for
     /// ``isinstance(load, Load)`` dispatch.
@@ -3315,10 +2952,6 @@ impl Expression {
     #[getter]
     fn kind_name(&self) -> &'static str {
         self.expr.kind().as_str()
-    }
-
-    fn clear_hash(&mut self) {
-        self.expr.header.cached_hash.take();
     }
 
     // --- Per-variant accessors ----------------------------------------
@@ -3337,24 +2970,6 @@ impl Expression {
                 Ok(Py::new(py, Expression::wrap((**value).clone()))?
                     .into_bound(py)
                     .into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'value' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_value(&mut self, new_value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Const { value, .. } => {
-                let new = new_value.extract::<ConstValue>()?;
-                self.expr.header.cached_hash.take();
-                *value = new;
-                Ok(())
-            }
-            ExprInner::Insert { value, .. } => {
-                let new = new_value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *value = Arc::new(new);
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'value' on this Expression")),
         }
@@ -3419,7 +3034,7 @@ impl Expression {
                         "Sign bit is only available for int constants.",
                     ));
                 }
-                let bits = self.expr.header.bits;
+                let bits = self.expr.bits;
                 if bits == 0 {
                     return Ok(0);
                 }
@@ -3480,20 +3095,6 @@ impl Expression {
             },
             _ => Err(PyAttributeError::new_err(
                 "no 'reg_offset' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_reg_offset(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::IRegister { reg_offset, .. } => {
-                self.expr.header.cached_hash.take();
-                *reg_offset = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "'reg_offset' is read-only on this Expression",
             )),
         }
     }
@@ -3574,30 +3175,10 @@ impl Expression {
 
     /// ComboRegister.registers -- list of Register Expression instances.
     #[getter]
-    fn registers(&self) -> PyResult<&[AilExpression]> {
+    fn registers(&self) -> PyResult<Vec<&AilExpression>> {
         match &self.expr.inner {
-            ExprInner::ComboRegister { registers, .. } => Ok(registers),
-            _ => Err(PyAttributeError::new_err(
-                "no 'registers' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_registers(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        for ail in &value {
-            if !matches!(ail.inner, ExprInner::Register { .. }) {
-                return Err(PyTypeError::new_err(
-                    "ComboRegister elements must be Register expressions",
-                ));
-            }
-        }
-        let regs = value;
-        match &mut self.expr.inner {
             ExprInner::ComboRegister { registers, .. } => {
-                self.expr.header.cached_hash.take();
-                *registers = regs;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
+                Ok(registers.iter().map(|r| &**r).collect())
             }
             _ => Err(PyAttributeError::new_err(
                 "no 'registers' on this Expression",
@@ -3614,22 +3195,6 @@ impl Expression {
     fn src_and_vvars<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         match &self.expr.inner {
             ExprInner::Phi { src_and_vvars, .. } => PyList::new(py, src_and_vvars),
-            _ => Err(PyAttributeError::new_err(
-                "no 'src_and_vvars' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_src_and_vvars(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        let py = value.py();
-        let entries = extract_phi_entries(py, &value)?;
-        match &mut self.expr.inner {
-            ExprInner::Phi { src_and_vvars, .. } => {
-                self.expr.header.cached_hash.take();
-                *src_and_vvars = entries;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err(
                 "no 'src_and_vvars' on this Expression",
             )),
@@ -3819,22 +3384,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'callee' on this Expression")),
         }
     }
-    #[setter]
-    fn set_callee(&mut self, value: String) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.callee = value;
-                Ok(())
-            }
-            ExprInner::VEXCCallExpression { callee, .. } => {
-                self.expr.header.cached_hash.take();
-                *callee = value;
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'callee' on this Expression")),
-        }
-    }
 
     /// DirtyExpression.operands / VEXCCallExpression.operands /
     /// BinaryOp.operands / UnaryOp.operands (single-element list,
@@ -3848,10 +3397,10 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::DirtyExpression(boxed_) => {
                 let DirtyExpr { operands, .. } = &**boxed_;
-                Ok(PyList::new(py, operands)?.into_any())
+                Ok(PyList::new(py, operands.iter().map(|o| &**o))?.into_any())
             }
             ExprInner::VEXCCallExpression { operands, .. } => {
-                Ok(PyTuple::new(py, operands)?.into_any())
+                Ok(PyTuple::new(py, operands.iter().map(|o| &**o))?.into_any())
             }
             ExprInner::BinaryOp { operands, .. } => {
                 Ok(PyTuple::new(py, [&*operands[0], &*operands[1]])?.into_any())
@@ -3863,41 +3412,6 @@ impl Expression {
                 // as ``[self.operand]`` so callers doing
                 // ``expr.operands[0]`` could uniformly index.
                 Ok(PyList::new(py, [&**operand])?.into_any())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'operands' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_operands(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        let mut v = value;
-        match &mut self.expr.inner {
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.operands = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::VEXCCallExpression { operands, .. } => {
-                self.expr.header.cached_hash.take();
-                *operands = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BinaryOp { operands, .. } => {
-                if v.len() != 2 {
-                    return Err(PyTypeError::new_err(format!(
-                        "BinaryOp.operands requires exactly 2, got {}",
-                        v.len()
-                    )));
-                }
-                self.expr.header.cached_hash.take();
-                let rhs = Arc::new(v.pop().unwrap());
-                let lhs = Arc::new(v.pop().unwrap());
-                *operands = [lhs, rhs];
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err(
                 "no 'operands' on this Expression",
@@ -3933,8 +3447,7 @@ impl Expression {
     }
 
     /// MultiStatementExpression.stmts -- materializes a fresh
-    /// ``list[Statement]`` on each read; setter accepts any iterable
-    /// of ``Statement`` instances.
+    /// ``list[Statement]`` on each read.
     #[getter]
     fn stmts(&self) -> PyResult<&[AilStatement]> {
         match &self.expr.inner {
@@ -3942,26 +3455,14 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'stmts' on this Expression")),
         }
     }
-    #[setter]
-    fn set_stmts(&mut self, value: Vec<AilStatement>) -> PyResult<()> {
-        let v = value;
-        match &mut self.expr.inner {
-            ExprInner::MultiStatementExpression { stmts, .. } => {
-                self.expr.header.cached_hash.take();
-                *stmts = v;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'stmts' on this Expression")),
-        }
-    }
 
-    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name
+    /// Struct.name / RustEnum.name / Macro.name / FunctionLikeMacro.name / Symbol.name
     #[getter]
     fn name(&self) -> PyResult<String> {
         match &self.expr.inner {
             ExprInner::Struct(st) => Ok(st.name.clone()),
             ExprInner::RustEnum { name, .. }
+            | ExprInner::Symbol { name }
             | ExprInner::Macro { name, .. }
             | ExprInner::FunctionLikeMacro { name, .. } => Ok(name.clone()),
             _ => Err(PyAttributeError::new_err("no 'name' on this Expression")),
@@ -3982,35 +3483,6 @@ impl Expression {
             }
             ExprInner::RustEnum { fields, .. } => {
                 Ok(PyList::new(py, fields.iter().map(|f| &**f))?.into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'fields' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_fields(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Struct(boxed_) => {
-                let StructExpr { fields, .. } = &mut **boxed_;
-                let decoded: IndexMap<i64, Arc<AilExpression>> = value
-                    .extract::<IndexMap<i64, AilExpression>>()?
-                    .into_iter()
-                    .map(|(k, v)| (k, Arc::new(v)))
-                    .collect();
-                self.expr.header.cached_hash.take();
-                *fields = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::RustEnum { fields, .. } => {
-                let decoded: Vec<Arc<AilExpression>> = value
-                    .extract::<Vec<AilExpression>>()?
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect();
-                self.expr.header.cached_hash.take();
-                *fields = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'fields' on this Expression")),
         }
@@ -4080,21 +3552,6 @@ impl Expression {
             )),
         }
     }
-    #[setter]
-    fn set_elements(&mut self, value: Vec<AilExpression>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Array { elements } => {
-                let decoded: Vec<Arc<AilExpression>> = value.into_iter().map(Arc::new).collect();
-                self.expr.header.cached_hash.take();
-                *elements = decoded;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err(
-                "no 'elements' on this Expression",
-            )),
-        }
-    }
 
     /// Array.length
     #[getter]
@@ -4148,31 +3605,12 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::Call { args, .. } => match args {
                 None => Ok(None),
-                Some(v) => Ok(Some(PyTuple::new(py, v)?.into_any())),
+                Some(v) => Ok(Some(PyTuple::new(py, v.iter().map(|a| &**a))?.into_any())),
             },
             ExprInner::FunctionLikeMacro { args, .. } => match args {
                 None => Ok(None),
                 Some(v) => Ok(Some(PyList::new(py, v.iter().map(|a| &**a))?.into_any())),
             },
-            _ => Err(PyAttributeError::new_err("no 'args' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_args(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Call { args, .. } => {
-                self.expr.header.cached_hash.take();
-                *args = value;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::FunctionLikeMacro { args, .. } => {
-                let new_vec = value.map(|v| v.into_iter().map(Arc::new).collect());
-                self.expr.header.cached_hash.take();
-                *args = new_vec;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'args' on this Expression")),
         }
     }
@@ -4185,39 +3623,17 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'expr' on this Expression")),
         }
     }
-    #[setter]
-    fn set_expr(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::MultiStatementExpression { expr, .. } => {
-                self.expr.header.cached_hash.take();
-                *expr = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'expr' on this Expression")),
-        }
-    }
 
-    /// Call.target / Macro.target (legacy returns name as PyString -- analyses
-    /// that branch on ``isinstance(target, str)`` keep working).
+    /// Call.target / Macro.target. The ``Call`` marker class also matches
+    /// macros, whose target is a ``Symbol`` of the macro's name.
     #[getter]
-    fn target<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    fn target(&self) -> PyResult<AilExpression> {
         match &self.expr.inner {
-            ExprInner::Call { target, .. } => target.into_pyobject(py),
+            ExprInner::Call { target, .. } => Ok((**target).clone()),
             ExprInner::Macro { name, .. } | ExprInner::FunctionLikeMacro { name, .. } => {
-                Ok(pyo3::types::PyString::new(py, name).into_any())
-            }
-            _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_target(&mut self, value: CFGTarget) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Call { target, .. } => {
-                self.expr.header.cached_hash.take();
-                *target = value;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
+                // idx 0 is what Python's ``Symbol(None, name)`` gets
+                let inner = ExprInner::Symbol { name: name.clone() };
+                Ok(AilExpression::new(0, 0, 0, Tags::default(), inner))
             }
             _ => Err(PyAttributeError::new_err("no 'target' on this Expression")),
         }
@@ -4230,23 +3646,9 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::Call { arg_vvars, .. } => match arg_vvars {
                 None => Ok(None),
-                Some(v) => Ok(Some(PyTuple::new(py, v)?)),
+                Some(v) => Ok(Some(PyTuple::new(py, v.iter().map(|a| &**a))?)),
             },
             ExprInner::Macro { .. } | ExprInner::FunctionLikeMacro { .. } => Ok(None),
-            _ => Err(PyAttributeError::new_err(
-                "no 'arg_vvars' on this Expression",
-            )),
-        }
-    }
-    #[setter]
-    fn set_arg_vvars(&mut self, value: Option<Vec<AilExpression>>) -> PyResult<()> {
-        let new_vec = value;
-        match &mut self.expr.inner {
-            ExprInner::Call { arg_vvars, .. } => {
-                *arg_vvars = new_vec;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err(
                 "no 'arg_vvars' on this Expression",
             )),
@@ -4260,20 +3662,6 @@ impl Expression {
             ExprInner::UnaryOp { operand, .. }
             | ExprInner::Convert { operand, .. }
             | ExprInner::Reinterpret { operand, .. } => Ok(&**operand),
-            _ => Err(PyAttributeError::new_err("no 'operand' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_operand(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::UnaryOp { operand, .. }
-            | ExprInner::Convert { operand, .. }
-            | ExprInner::Reinterpret { operand, .. } => {
-                self.expr.header.cached_hash.take();
-                *operand = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'operand' on this Expression")),
         }
     }
@@ -4337,14 +3725,17 @@ impl Expression {
         }
     }
 
-    /// Convert.rounding_mode / BinaryOp.rounding_mode -- a ``RoundingMode``
-    /// enum member, an ``Expression`` (unresolved, e.g. a VEX tmp rounding
-    /// mode before constant propagation), or ``None``.
+    /// Convert.rounding_mode / BinaryOp.rounding_mode -- an ``Expression``
+    /// evaluating to a VEX ``IRRoundingMode`` value (usually a ``Const``; a
+    /// VEX tmp rounding mode stays a tmp until constant propagation), or
+    /// ``None``.
     #[getter]
-    fn rounding_mode(&self) -> Option<&RoundingModeOrExpr> {
+    fn rounding_mode(&self) -> Option<AilExpression> {
         match &self.expr.inner {
             ExprInner::Convert { rounding_mode, .. }
-            | ExprInner::BinaryOp { rounding_mode, .. } => rounding_mode.as_ref(),
+            | ExprInner::BinaryOp { rounding_mode, .. } => {
+                rounding_mode.as_ref().map(|e| (**e).clone())
+            }
             _ => None,
         }
     }
@@ -4389,18 +3780,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'addr' on this Expression")),
         }
     }
-    #[setter]
-    fn set_addr(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Load { addr, .. } => {
-                self.expr.header.cached_hash.take();
-                *addr = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'addr' on this Expression")),
-        }
-    }
 
     /// Load.endness / Extract.endness / Insert.endness
     #[getter]
@@ -4422,42 +3801,12 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'guard' on this Expression")),
         }
     }
-    #[setter]
-    fn set_guard(&mut self, value: Option<AilExpression>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Load { guard, .. } => {
-                self.expr.header.cached_hash.take();
-                *guard = value.map(Arc::new);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::DirtyExpression(d) => {
-                self.expr.header.cached_hash.take();
-                d.guard = value.map(Arc::new);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'guard' on this Expression")),
-        }
-    }
 
     /// ITE.cond
     #[getter]
     fn cond(&self) -> PyResult<&AilExpression> {
         match &self.expr.inner {
             ExprInner::ITE { cond, .. } => Ok(&**cond),
-            _ => Err(PyAttributeError::new_err("no 'cond' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_cond(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { cond, .. } => {
-                self.expr.header.cached_hash.take();
-                *cond = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'cond' on this Expression")),
         }
     }
@@ -4470,36 +3819,12 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'iftrue' on this Expression")),
         }
     }
-    #[setter]
-    fn set_iftrue(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { iftrue, .. } => {
-                self.expr.header.cached_hash.take();
-                *iftrue = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'iftrue' on this Expression")),
-        }
-    }
 
     /// ITE.iffalse
     #[getter]
     fn iffalse(&self) -> PyResult<&AilExpression> {
         match &self.expr.inner {
             ExprInner::ITE { iffalse, .. } => Ok(&**iffalse),
-            _ => Err(PyAttributeError::new_err("no 'iffalse' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_iffalse(&mut self, value: AilExpression) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::ITE { iffalse, .. } => {
-                self.expr.header.cached_hash.take();
-                *iffalse = Arc::new(value);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
             _ => Err(PyAttributeError::new_err("no 'iffalse' on this Expression")),
         }
     }
@@ -4522,28 +3847,6 @@ impl Expression {
             _ => Err(PyAttributeError::new_err("no 'base' on this Expression")),
         }
     }
-    #[setter]
-    fn set_base(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Extract { base, .. } | ExprInner::Insert { base, .. } => {
-                let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *base = Arc::new(ail);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BasePointerOffset { base, .. } => {
-                let s: String = value
-                    .extract()
-                    .map_err(|_| PyTypeError::new_err("BasePointerOffset base must be a str"))?;
-                self.expr.header.cached_hash.take();
-                *base = s;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            _ => Err(PyAttributeError::new_err("no 'base' on this Expression")),
-        }
-    }
 
     /// Extract.offset (Expression) / Insert.offset (Expression) /
     /// BasePointerOffset.offset (int) /
@@ -4561,36 +3864,6 @@ impl Expression {
             ExprInner::StackBaseOffset { offset } => {
                 let i = (*offset).into_bound_py_any(py)?;
                 Ok(i.unbind())
-            }
-            _ => Err(PyAttributeError::new_err("no 'offset' on this Expression")),
-        }
-    }
-    #[setter]
-    fn set_offset(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        match &mut self.expr.inner {
-            ExprInner::Extract { offset, .. } | ExprInner::Insert { offset, .. } => {
-                let ail = value.extract::<AilExpression>()?;
-                self.expr.header.cached_hash.take();
-                *offset = Arc::new(ail);
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::BasePointerOffset { offset, .. } => {
-                let i: i64 = value
-                    .extract()
-                    .map_err(|_| PyTypeError::new_err("BasePointerOffset offset must be an int"))?;
-                self.expr.header.cached_hash.take();
-                *offset = i;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
-            }
-            ExprInner::StackBaseOffset { offset } => {
-                self.expr.header.cached_hash.take();
-                *offset =
-                    crate::ailment::to_signed_i(value.extract::<i128>()?, self.expr.header.bits)
-                        as i64;
-                self.expr.header.depth = self.expr.compute_depth();
-                Ok(())
             }
             _ => Err(PyAttributeError::new_err("no 'offset' on this Expression")),
         }
@@ -4628,7 +3901,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        Ok(self.expr.likes(&o.borrow().expr))
+        Ok(self.expr.likes(&o.get().expr))
     }
 
     /// Structural-only equality. See ``AilExpression::matches`` for the
@@ -4641,7 +3914,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        Ok(self.expr.matches(&o.borrow().expr))
+        Ok(self.expr.matches(&o.get().expr))
     }
 
     /// ``replace(old, new)`` -- substitute any ``__eq__``-matching node
@@ -4649,7 +3922,7 @@ impl Expression {
     /// ``(replaced, new_expr)`` to match the legacy contract; analyses
     /// use ``replaced`` to gate further work.
     fn replace<'py>(
-        slf: PyRef<'py, Self>,
+        slf: &Bound<'py, Self>,
         old_expr: &Bound<'py, Expression>,
         new_expr: &Bound<'py, Expression>,
     ) -> PyResult<(bool, Py<PyAny>)> {
@@ -4658,22 +3931,32 @@ impl Expression {
         // object verbatim so callers that check ``replacement is new``
         // keep working. Match by ``__eq__`` (idx-aware), mirroring the
         // legacy Python ``replace``.
-        if slf.expr.eq_ail(&old_expr.borrow().expr) {
+        if slf.get().expr.eq_ail(&old_expr.get().expr) {
             return Ok((true, new_expr.clone().into_any().unbind()));
         }
-        let (changed, rebuilt) = slf
+        match slf
+            .get()
             .expr
-            .replace_ail(&old_expr.borrow().expr, &new_expr.borrow().expr);
-        if !changed {
-            return Ok((false, slf.into_pyobject(py)?.into_any().unbind()));
+            .replace_ail(&old_expr.get().expr, &new_expr.get().expr)
+        {
+            Some(rebuilt) => Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any())),
+            None => Ok((false, slf.clone().into_any().unbind())),
         }
-        Ok((true, Py::new(py, Expression::wrap(rebuilt))?.into_any()))
     }
 
     /// ``has_atom(atom, identity=True)`` -- recursive subtree search.
     #[pyo3(signature = (atom, identity=true))]
-    fn has_atom(&self, atom: PyRef<'_, Expression>, identity: bool) -> PyResult<bool> {
-        Ok(self.expr.has_atom_ail(&atom.expr, identity))
+    fn has_atom(&self, atom: &Bound<'_, Expression>, identity: bool) -> PyResult<bool> {
+        Ok(self.expr.has_atom_ail(&atom.get().expr, identity))
+    }
+
+    /// ``with_tags(tags)`` -- a copy that carries ``tags`` in place of its own. Expressions are immutable, tags
+    /// included, so this is how an expression gets different tags.
+    fn with_tags(&self, tags: Tags) -> Self {
+        let mut new = self.clone();
+        new.expr.tags = tags;
+        new.expr.cached_hash.take();
+        new
     }
 
     /// ``copy()`` -- shallow clone (same ``idx``). Mirrors the legacy
@@ -4701,7 +3984,7 @@ impl Expression {
         slf: Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyBytes>,))> {
         let py = slf.py();
-        let bytes = slf.borrow().to_bytes(py)?;
+        let bytes = slf.get().to_bytes(py)?;
         let from_bytes = py.get_type::<Expression>().getattr("from_bytes")?;
         Ok((from_bytes, (bytes,)))
     }
@@ -4713,9 +3996,7 @@ impl Expression {
         let Ok(o) = other.cast::<Expression>() else {
             return Ok(false);
         };
-        let s = slf.borrow();
-        let o = o.borrow();
-        Ok(s.expr.eq_ail(&o.expr))
+        Ok(slf.get().expr.eq_ail(&o.get().expr))
     }
 
     // --- Repr ---------------------------------------------------------
@@ -4749,20 +4030,20 @@ impl Expression {
         match &self.expr.inner {
             ExprInner::Const { value, .. } => {
                 let v = value.clone().into_pyobject(py)?;
-                Ok(format!("{}<{}>", v.str()?, self.expr.header.bits))
+                Ok(format!("{}<{}>", v.str()?, self.expr.bits))
             }
             ExprInner::Tmp { tmp_idx, .. } => Ok(format!("t{}", tmp_idx)),
             ExprInner::Register { reg_offset, .. } => {
-                Ok(format!("reg{}<{}>", reg_offset, self.expr.header.bits))
+                Ok(format!("reg{}<{}>", reg_offset, self.expr.bits))
             }
             ExprInner::IRegister { reg_offset, .. } => {
                 let o = Expression::wrap((**reg_offset).clone()).__str__(py)?;
-                Ok(format!("ireg_{}<{}>", o, self.expr.header.bits / 8))
+                Ok(format!("ireg_{}<{}>", o, self.expr.bits / 8))
             }
             ExprInner::ComboRegister { registers, .. } => {
                 let parts = registers
                     .iter()
-                    .map(|r| Expression::wrap(r.clone()).__str__(py))
+                    .map(|r| Expression::wrap((**r).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("ComboRegister({})", parts.join(", ")))
             }
@@ -4792,7 +4073,7 @@ impl Expression {
                 oident,
                 ..
             } => {
-                let size = self.expr.header.bits / 8;
+                let size = self.expr.bits / 8;
                 let ori_str = match (category, oident) {
                     (VirtualVariableCategory::Register, OIdent::Int(v)) => {
                         format!("{{r{}|{}b}}", v, size)
@@ -4882,15 +4163,12 @@ impl Expression {
                     Some(v) => {
                         let parts = v
                             .iter()
-                            .map(|x| Expression::wrap(x.clone()).__str__(py))
+                            .map(|x| Expression::wrap((**x).clone()).__str__(py))
                             .collect::<PyResult<Vec<String>>>()?;
                         format!("({})", parts.join(", "))
                     }
                 };
-                let target_str = match target {
-                    CFGTarget::Expr(e) => Expression::wrap((**e).clone()).__str__(py)?,
-                    CFGTarget::Symbol(s) => s.clone(),
-                };
+                let target_str = Expression::wrap((**target).clone()).__str__(py)?;
                 Ok(format!("Call({}, {})", target_str, args_str))
             }
             ExprInner::ITE {
@@ -4907,10 +4185,7 @@ impl Expression {
             ExprInner::Extract { base, offset, .. } => {
                 let b = Expression::wrap((**base).clone()).__str__(py)?;
                 let o = Expression::wrap((**offset).clone()).__str__(py)?;
-                Ok(format!(
-                    "Extract({}, {}bits@{})",
-                    b, self.expr.header.bits, o
-                ))
+                Ok(format!("Extract({}, {}bits@{})", b, self.expr.bits, o))
             }
             ExprInner::Insert {
                 base,
@@ -4924,6 +4199,7 @@ impl Expression {
                 Ok(format!("Insert({}, {}, {})", b, o, v))
             }
             ExprInner::StringLiteral { data } => Ok(format!("StringLiteral({:?})", data)),
+            ExprInner::Symbol { name } => Ok(name.clone()),
             ExprInner::BasePointerOffset { base, offset, .. } => {
                 Ok(format!("{}{:+}", base, offset))
             }
@@ -4934,14 +4210,14 @@ impl Expression {
                 } = &**boxed_;
                 let parts = operands
                     .iter()
-                    .map(|o| Expression::wrap(o.clone()).__str__(py))
+                    .map(|o| Expression::wrap((**o).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("[D] {}({})", callee, parts.join(", ")))
             }
             ExprInner::VEXCCallExpression { callee, operands } => {
                 let parts = operands
                     .iter()
-                    .map(|o| Expression::wrap(o.clone()).__str__(py))
+                    .map(|o| Expression::wrap((**o).clone()).__str__(py))
                     .collect::<PyResult<Vec<String>>>()?;
                 Ok(format!("{}({})", callee, parts.join(", ")))
             }
@@ -5134,7 +4410,7 @@ fn extract_phi_entries(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<P
         let vvar: Option<Arc<AilExpression>> = if vvar_obj.is_none() {
             None
         } else if let Ok(e) = vvar_obj.cast::<Expression>() {
-            let inner = e.borrow().expr.clone();
+            let inner = e.get().expr.clone();
             if !matches!(inner.inner, ExprInner::VirtualVariable { .. }) {
                 return Err(phi_validation_error(
                     py,
@@ -5188,11 +4464,10 @@ impl<'py> FromPyObject<'_, 'py> for AilExpression {
     type Error = PyErr;
 
     fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
-        let e: PyRef<'_, Expression> = obj
+        let e = obj
             .cast::<Expression>()
-            .map_err(|_| PyTypeError::new_err("expected an Expression"))?
-            .borrow();
-        Ok(e.expr.clone())
+            .map_err(|_| PyTypeError::new_err("expected an Expression"))?;
+        Ok(e.get().expr.clone())
     }
 }
 

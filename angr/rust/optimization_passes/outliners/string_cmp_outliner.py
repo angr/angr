@@ -115,7 +115,15 @@ class StringCmpOutliner(OptimizationPass):
                 #     **stmt.condition.tags,
                 # )
                 # call.bits = 1
-                new_stmt = stmt.copy_with(condition=new_cond)
+                new_stmt = ConditionalJump(
+                    stmt.idx,
+                    new_cond,
+                    stmt.true_target,
+                    stmt.false_target,
+                    true_target_idx=stmt.true_target_idx,
+                    false_target_idx=stmt.false_target_idx,
+                    **stmt.tags,
+                )
                 block.statements[stmt_idx] = new_stmt
                 return new_stmt
         return stmt

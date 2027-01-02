@@ -39,6 +39,7 @@ class VecOutliner(OptimizationPass):
                         self.manager.next_atom(),
                         StringLiteral(self.manager.next_atom(), "Vec::new", self.project.arch.bits),
                         args=[],
+                        bits=3 * self.project.arch.bits,
                         ret_expr=None,
                         **stmt.src.tags,
                     )
@@ -50,8 +51,7 @@ class VecOutliner(OptimizationPass):
                         .with_arch(self.project.arch)
                         .normalize(),
                     )
-                    call.bits = 3 * self.project.arch.bits
-                    new_stmt = stmt.copy_with(src=call)
+                    new_stmt = Assignment(stmt.idx, stmt.dst, call, **stmt.tags)
                     block.statements[stmt_idx] = new_stmt
                     return new_stmt
             return stmt

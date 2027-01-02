@@ -6,7 +6,7 @@ import unittest
 import networkx
 
 from angr.ailment import Block
-from angr.ailment.expression import Call, Const
+from angr.ailment.expression import Call, Const, Symbol
 from angr.ailment.statement import Jump, Label, Return, SideEffectStatement
 from angr.analyses.decompiler.utils import to_ail_supergraph
 
@@ -16,12 +16,12 @@ def _label(addr):
 
 
 def _call(addr, name):
-    return SideEffectStatement(0, Call(0, name, args=[], bits=64), ins_addr=addr)
+    return SideEffectStatement(0, Call(0, Symbol(None, name), args=[], bits=64), ins_addr=addr)
 
 
 def _call_target(stmt: SideEffectStatement) -> str:
     assert isinstance(stmt.expr, Call)
-    return stmt.expr.target
+    return stmt.expr.target.name
 
 
 class TestAILSupergraph(unittest.TestCase):

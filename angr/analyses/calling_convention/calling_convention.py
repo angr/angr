@@ -43,7 +43,7 @@ from angr.knowledge_plugins.key_definitions.tag import ReturnValueTag
 from angr.knowledge_plugins.variables.variable_access import VariableAccessSort
 from angr.knowledge_plugins.variables.variable_manager import VariableManagerInternal, VariableType
 from angr.procedures import SIM_LIBRARIES, SIM_PROCEDURES
-from angr.procedures.definitions import SimSyscallLibrary
+from angr.procedures.definitions import libraries_with_prototype_name
 from angr.sim_type import (
     PointerDisposition,
     SimType,
@@ -72,11 +72,11 @@ from angr.utils.ssa import get_reg_offset_base, get_reg_offset_base_and_size
 from angr.utils.vex import block_branch_ins_addr
 from angr.utils.x87 import X87StackModel
 
-from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData
+from .fact_collector import KIND_REG, KIND_STACKVAL, FactCollector, FactData, FPReturnHints
 from .utils import is_sane_register_variable, merge_overlapping_register_spans, reg_arg_from_span
 
 if TYPE_CHECKING:
-    from angr.knowledge_plugins.cfg import CFGModel
+    from angr.knowledge_plugins.cfg import CFGModel, CFGNode
     from angr.knowledge_plugins.key_definitions.definition import Definition
     from angr.knowledge_plugins.key_definitions.uses import Uses
 
@@ -166,9 +166,13 @@ class CallingConventionAnalysis(Analysis):
         self._retval_size = retval_size
         self._retval_incidental: bool | None = None
         self._facts: FactCollector | None = None
+        # (offset range of the floating-point return register, result of FactCollector.fp_return_hints)
+        self._fp_hints: tuple[tuple[int, int] | None, FPReturnHints | None] | None = None
         # x87 stack pointer at each return site and x87 arguments, computed on demand by _x87_scan
         self._x87_ret_ftops: dict[int, int | None] | None = None
         self._x87_args: tuple[int, bool] | None = None
+        # (maximum number of callers, result of _callsite_candidates_of)
+        self._callsite_candidates: tuple[int, list[tuple[int, list[tuple[int, int]]]]] | None = None
         self._extra_pop: int | None = extra_pop
         self._collect_facts = collect_facts
         self._collect_facts_arg_uses = collect_facts_arg_uses
@@ -819,42 +823,15 @@ class CallingConventionAnalysis(Analysis):
             l.warning("%r is not in the CFG. Skip calling convention analysis at call sites.", self._function)
 
         facts = []
-        in_edges = self._cfg.graph.in_edges(node, data=True)
-
-        call_sites_by_function: dict[Function, list[tuple[int, int]]] = defaultdict(list)
-
-        if len(in_edges) == 1:
-            src, _, data = next(iter(in_edges))
-            if (
-                data.get("jumpkind", "Ijk_Call") == "Ijk_Boring"
-                and self.kb.functions.contains_addr(src.function_address)
-                and self.kb.functions[src.function_address].is_plt
-            ):
-                # find callers to the PLT stub instead
-                in_edges = self._cfg.graph.in_edges(src, data=True)
-
-        for src, _, data in sorted(in_edges, key=lambda x: x[0].addr):
-            edge_type = data.get("jumpkind", "Ijk_Call")
-            if not (edge_type == "Ijk_Call" or (edge_type == "Ijk_Boring" and self._cfg.graph.out_degree[src] == 1)):
-                continue
-            if not self.kb.functions.contains_addr(src.function_address):
-                continue
-            caller = self.kb.functions[src.function_address]
-            if caller.is_simprocedure or caller.is_alignment:
-                # do not analyze SimProcedures or alignment stubs
-                continue
-            if not isinstance(src.addr, int):
-                continue
-            call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
-            if call_insn_addr is not None:
-                call_sites_by_function[caller].append((src.addr, call_insn_addr))
-
-        call_sites_by_function_list = sorted(call_sites_by_function.items(), key=lambda x: x[0].addr)[
-            :max_analyzing_callsites
-        ]
+        if self._callsite_candidates is None or self._callsite_candidates[0] != max_analyzing_callsites:
+            self._callsite_candidates = (
+                max_analyzing_callsites,
+                self._callsite_candidates_of(node, max_analyzing_callsites),
+            )
+        call_sites_by_function_list = self._callsite_candidates[1]
         ctr = 0
 
-        for caller, call_site_tuples in call_sites_by_function_list:
+        for caller_addr, call_site_tuples in call_sites_by_function_list:
             if ctr >= max_analyzing_callsites:
                 break
 
@@ -863,7 +840,7 @@ class CallingConventionAnalysis(Analysis):
             for call_site_tuple in call_site_tuples:
                 caller_block_addr, call_insn_addr = call_site_tuple
                 fact = self._analyze_callsite(
-                    caller.addr,
+                    caller_addr,
                     caller_block_addr,
                     call_insn_addr,
                     include_preds=include_callsite_preds,
@@ -877,6 +854,60 @@ class CallingConventionAnalysis(Analysis):
                     break
 
         return facts
+
+    def _callsite_candidates_of(
+        self, node: CFGNode | None, max_callers: int
+    ) -> list[tuple[int, list[tuple[int, int]]]]:
+        """
+        Find the call sites of the function in its first callers.
+
+        :param node:        The CFG node of the function.
+        :param max_callers: The maximum number of callers.
+        :return:            A list of (caller address, a list of (call site block address, call instruction address)),
+                            in the order of caller addresses.
+        """
+        assert self._cfg is not None
+        in_edges = self._cfg.graph.in_edges(node, data=True)
+
+        if len(in_edges) == 1:
+            src, _, data = next(iter(in_edges))
+            if (
+                data.get("jumpkind", "Ijk_Call") == "Ijk_Boring"
+                and self.kb.functions.contains_addr(src.function_address)
+                and self.kb.functions[src.function_address].is_plt
+            ):
+                # find callers to the PLT stub instead
+                in_edges = self._cfg.graph.in_edges(src, data=True)
+
+        edges_by_caller: defaultdict[int, list[tuple[CFGNode, dict]]] = defaultdict(list)
+        for src, _, data in sorted(in_edges, key=lambda x: x[0].addr):
+            edges_by_caller[src.function_address].append((src, data))
+
+        functions = self.kb.functions
+        candidates: list[tuple[int, list[tuple[int, int]]]] = []
+        for caller_addr in sorted(edges_by_caller):
+            if len(candidates) >= max_callers:
+                break
+            if not functions.contains_addr(caller_addr):
+                continue
+            if functions.is_simprocedure_cached(caller_addr) or functions.is_alignment_cached(caller_addr):
+                # do not analyze SimProcedures or alignment stubs
+                continue
+            call_sites: list[tuple[int, int]] = []
+            for src, data in edges_by_caller[caller_addr]:
+                edge_type = data.get("jumpkind", "Ijk_Call")
+                if not (
+                    edge_type == "Ijk_Call" or (edge_type == "Ijk_Boring" and self._cfg.graph.out_degree[src] == 1)
+                ):
+                    continue
+                if not isinstance(src.addr, int):
+                    continue
+                call_insn_addr = block_branch_ins_addr(src.instruction_addrs, src.addr, src.size, self.project.arch)
+                if call_insn_addr is not None:
+                    call_sites.append((src.addr, call_insn_addr))
+            if call_sites:
+                candidates.append((caller_addr, call_sites))
+        return candidates
 
     def _generate_callsite_subgraph(
         self,
@@ -1713,16 +1744,7 @@ class CallingConventionAnalysis(Analysis):
         name = self._function.name
         binary_name = self._function.binary_name
         own = SIM_LIBRARIES.get(binary_name) if binary_name is not None else None
-        if own is not None:
-            libs = list(own)
-        else:
-            libs = []
-            seen: set[int] = set()
-            for lib_name in sorted(SIM_LIBRARIES):
-                for lib in SIM_LIBRARIES[lib_name]:
-                    if id(lib) not in seen and not isinstance(lib, SimSyscallLibrary):
-                        seen.add(id(lib))
-                        libs.append(lib)
+        libs = list(own) if own is not None else libraries_with_prototype_name(name)
         for lib in libs:
             if lib.has_prototype(name):
                 proto = lib.get_prototype(name, arch=self.project.arch)
@@ -2157,7 +2179,8 @@ class CallingConventionAnalysis(Analysis):
             if isinstance(cc.FP_RETURN_VAL, SimRegArg) and cc.FP_RETURN_VAL.reg_name in self.project.arch.registers:
                 _fp_ret_off, _fp_ret_sz = self.project.arch.registers[cc.FP_RETURN_VAL.reg_name]
                 fp_ret_range = (_fp_ret_off, _fp_ret_off + _fp_ret_sz)
-            for ret_block in self._function.ret_sites:
+            ret_sites = self._function.ret_sites if self._may_return_fp(fp_ret_range) else []
+            for ret_block in ret_sites:
                 fpretval_updated, retval_updated, fpreg_puti = False, False, False
                 fp_reg_size = 0
                 try:
@@ -2406,6 +2429,29 @@ class CallingConventionAnalysis(Analysis):
 
         return SimTypeBottom(label="void")
 
+    def _fp_return_hints(self, fp_ret_range: tuple[int, int] | None) -> FPReturnHints | None:
+        if self._facts is None:
+            return None
+        if self._fp_hints is None or self._fp_hints[0] != fp_ret_range:
+            self._fp_hints = fp_ret_range, self._facts.fp_return_hints(fp_ret_range)
+        return self._fp_hints[1]
+
+    def _may_return_fp(self, fp_ret_range: tuple[int, int] | None) -> bool:
+        """
+        :return: False if no block of the function tells a floating-point return value. True otherwise.
+        """
+        hints = self._fp_return_hints(fp_ret_range)
+        if hints is None or hints.writer_blocks:
+            return True
+        for callee_addr in hints.ret_callees:
+            callee_func = self.project.kb.functions.function(addr=callee_addr)
+            if callee_func is None:
+                continue
+            callee_proto = callee_func.get_prototype(self._flavor)
+            if callee_proto is not None and isinstance(callee_proto.returnty, (SimTypeFloat, SimTypeDouble)):
+                return True
+        return False
+
     def _int_retval_feeds_fp_write(self, irsb, data, retval_put_idx: int) -> int | None:
         """Whether the value written to the FP return register derives from the integer return register as written
         by the Put at ``retval_put_idx`` (its tmp or constant, or a later read of the register). Returns the byte
@@ -2498,7 +2544,11 @@ class CallingConventionAnalysis(Analysis):
         has_double_op = False
 
         assert self._function is not None
+        hints = self._fp_return_hints(fp_ret_range)
+        writers = None if hints is None else hints.writer_blocks
         for block_node in self._function.graph.nodes():
+            if writers is not None and block_node.addr not in writers:
+                continue
             try:
                 irsb = self.project.factory.block(block_node.addr, size=block_node.size).vex
             except Exception:
@@ -2544,6 +2594,8 @@ class CallingConventionAnalysis(Analysis):
         import pyvex
 
         assert self._function is not None
+        if self._fp_hints is not None and self._fp_hints[1] is not None:
+            return self._fp_hints[1].narrows_float
         for block_node in self._function.graph.nodes():
             try:
                 irsb = self.project.factory.block(block_node.addr, size=block_node.size).vex
@@ -2683,6 +2735,9 @@ class CallingConventionAnalysis(Analysis):
             capstone.x86.X86_REG_XMM7,
         ]
         for blk in func.blocks:
+            if blk.bytes is None or blk.bytes.count(b"\x0f\x29") < len(xmm_regs):
+                # each movaps [base+disp], xmm_i is encoded as 0f 29 /r
+                continue
             run: list[tuple[int, int]] = []  # (base, disp)
             for insn in blk.capstone.insns:
                 if not (

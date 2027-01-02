@@ -13,7 +13,7 @@ repository = { workspace = true }
 num-bigint = { version = "0.4.6", features = ["serde"] }
 num-traits = "0.2"
 serde = { version = "1.0.228", features = ["derive"] }
-smallvec = { version = "1.15.1", features = ["serde"] }
+smallvec = { version = "2.0.0", features = ["serde"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

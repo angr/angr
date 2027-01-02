@@ -33,6 +33,7 @@ from angr.ailment.expression import (
     Load,
     Phi,
     Reinterpret,
+    Symbol,
     UnaryOp,
     VirtualVariable,
 )
@@ -378,8 +379,8 @@ class PatternGenerator:
 
     def _callee_names(self, call: Call) -> frozenset[str]:
         target = call.target
-        if isinstance(target, str):
-            return frozenset((target,))
+        if isinstance(target, Symbol):
+            return frozenset((target.name,))
         if not isinstance(target, Const) or not isinstance(target.value, int):
             return frozenset()
         functions = self.codegen.kb.functions

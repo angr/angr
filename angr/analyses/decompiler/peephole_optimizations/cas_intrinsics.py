@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from angr.ailment import BinaryOpKind, Const
-from angr.ailment.expression import ITE, BinaryOp, Call, Expression, Load, Tmp
+from angr.ailment.expression import ITE, BinaryOp, Call, Expression, Load, Symbol, Tmp
 from angr.ailment.statement import CAS, Assignment, ConditionalJump, Statement
 
 from .base import PeepholeOptimizationMultiStmtBase
@@ -103,7 +103,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
                             # lock inc
                             call_expr = Call(
                                 cas_stmt.idx,
-                                self._get_instrincs_name(f"lock_inc{cas_stmt.bits}"),
+                                Symbol(None, self._get_instrincs_name(f"lock_inc{cas_stmt.bits}")),
                                 args=[cas_stmt.addr],
                                 bits=cas_stmt.bits,
                                 ins_addr=cas_stmt.tags["ins_addr"],
@@ -112,7 +112,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
                             # lock xadd
                             call_expr = Call(
                                 cas_stmt.idx,
-                                self._get_instrincs_name(f"lock_xadd{cas_stmt.bits}"),
+                                Symbol(None, self._get_instrincs_name(f"lock_xadd{cas_stmt.bits}")),
                                 args=[cas_stmt.addr, cas_stmt.data_lo.operands[1]],
                                 bits=cas_stmt.bits,
                                 ins_addr=cas_stmt.tags["ins_addr"],
@@ -126,7 +126,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
                         # lock dec
                         call_expr = Call(
                             cas_stmt.idx,
-                            self._get_instrincs_name(f"lock_dec{cas_stmt.bits}"),
+                            Symbol(None, self._get_instrincs_name(f"lock_dec{cas_stmt.bits}")),
                             args=[cas_stmt.addr],
                             bits=cas_stmt.bits,
                             ins_addr=cas_stmt.tags["ins_addr"],
@@ -135,7 +135,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
                 if call_expr is None:
                     call_expr = Call(
                         cas_stmt.idx,
-                        self._get_instrincs_name(f"xchg{cas_stmt.bits}"),
+                        Symbol(None, self._get_instrincs_name(f"xchg{cas_stmt.bits}")),
                         args=[addr, cas_stmt.data_lo],
                         bits=cas_stmt.bits,
                         ins_addr=cas_stmt.tags["ins_addr"],
@@ -156,7 +156,7 @@ class CASIntrinsics(PeepholeOptimizationMultiStmtBase):
             # Case 2
             call_expr = Call(
                 cas_stmt.idx,
-                self._get_instrincs_name(f"cmpxchg{cas_stmt.bits}"),
+                Symbol(None, self._get_instrincs_name(f"cmpxchg{cas_stmt.bits}")),
                 args=[
                     cas_stmt.addr,
                     cas_stmt.data_lo,

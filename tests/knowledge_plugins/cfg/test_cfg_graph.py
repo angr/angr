@@ -55,6 +55,26 @@ class TestCfgGraph(unittest.TestCase):
         with self.assertRaises(KeyError):
             g.add_edge(a, 99, 0)
 
+    def test_sole_boring_successors(self):
+        g = CfgGraph()
+        jump, _ = g.add_node(0x1000, 2)
+        call, _ = g.add_node(0x1010, 5)
+        branch, _ = g.add_node(0x1020, 2)
+        ret, _ = g.add_node(0x1030, 1)
+        target, _ = g.add_node(0x900, 4)
+        g.add_edge(jump, target, PRESENT_JUMPKIND, "Ijk_Boring")
+        g.add_edge(call, target, PRESENT_JUMPKIND, "Ijk_Call")
+        g.add_edge(call, ret, PRESENT_JUMPKIND, "Ijk_FakeRet")
+        g.add_edge(branch, target, PRESENT_JUMPKIND, "Ijk_Boring")
+        g.add_edge(branch, ret, PRESENT_JUMPKIND, "Ijk_Boring")
+        g.add_edge(ret, target, PRESENT_JUMPKIND, "Ijk_Boring")
+        g.add_edge(ret, call, PRESENT_JUMPKIND, "Ijk_FakeRet")
+        assert g.sole_boring_successors([0x1030, 0x1000, 0x1010, 0x2000, 0x1020, 0x900]) == [
+            (0x1030, 0x900),
+            (0x1000, 0x900),
+            (0x2000, None),
+        ]
+
     def test_remove_node_and_reinsert_order(self):
         g = CfgGraph()
         a, _ = g.add_node(1, 1)

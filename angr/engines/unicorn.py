@@ -339,9 +339,10 @@ class SimEngineUnicorn(SuccessorsEngine):
             # The value may be partially concrete. Set the symbolic bitmap to read correct value and restore it
             mem_read_addr = state.solver.eval(state.inspect.attrs.mem_read_address)
             mem_read_len = state.inspect.attrs.mem_read_length
+            addr_mask = (1 << state.arch.bits) - 1
             saved_taints = []
             for offset in range(mem_read_len):
-                page_num, page_off = state.memory._divide_addr(mem_read_addr + offset)
+                page_num, page_off = state.memory._divide_addr((mem_read_addr + offset) & addr_mask)
                 page_obj = state.memory._get_page(page_num, writing=False)
                 saved_taints.append(page_obj.symbolic_bitmap.get(page_off))
 
@@ -351,7 +352,7 @@ class SimEngineUnicorn(SuccessorsEngine):
                 restore_taints = True
                 for offset, expected_taint in enumerate(taint_map):
                     if expected_taint != -1:
-                        page_num, page_off = state.memory._divide_addr(mem_read_addr + offset)
+                        page_num, page_off = state.memory._divide_addr((mem_read_addr + offset) & addr_mask)
                         page_obj = state.memory._get_page(page_num, writing=False)
                         page_obj.symbolic_bitmap.set(page_off, expected_taint)
 
@@ -360,7 +361,7 @@ class SimEngineUnicorn(SuccessorsEngine):
             )
             if restore_taints:
                 for offset, saved_taint in enumerate(saved_taints):
-                    page_num, page_off = state.memory._divide_addr(mem_read_addr + offset)
+                    page_num, page_off = state.memory._divide_addr((mem_read_addr + offset) & addr_mask)
                     page_obj = state.memory._get_page(page_num, writing=False)
                     page_obj.symbolic_bitmap.set(page_off, saved_taint)
 
@@ -383,7 +384,10 @@ class SimEngineUnicorn(SuccessorsEngine):
 
     def _save_mem_write_addrs(self, state):
         mem_write_addr = state.solver.eval(state.inspect.attrs.mem_write_address)
-        self._instr_mem_write_addrs.update(range(mem_write_addr, mem_write_addr + state.inspect.attrs.mem_write_length))
+        addr_mask = (1 << state.arch.bits) - 1
+        self._instr_mem_write_addrs.update(
+            (mem_write_addr + offset) & addr_mask for offset in range(state.inspect.attrs.mem_write_length)
+        )
 
     def process_successors(self, successors, **kwargs):
         state = self.state

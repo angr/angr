@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Generator
 from typing import TYPE_CHECKING
 
 import angr
@@ -79,6 +80,31 @@ class CallingConventionSerializer:
         return cc
 
 
+# The number of function records that `reused_function_messages` handles with one message
+RECORDS_PER_MESSAGE = 4096
+
+
+def reused_function_messages() -> Generator[function_pb2.Function]:
+    """
+    Yield empty `Function` messages for reading or writing many function records in a row.
+
+    Use this generator instead of creating a message for each record. The protobuf library calls malloc_trim() each time
+    it has freed a few thousand messages, and holds the GIL during the call. One call takes up to 50 milliseconds when
+    the process uses gigabytes of memory, and CFG recovery of a large binary handles hundreds of thousands of function
+    records. These calls slow down CFG recovery and block all other Python threads, such as the GUI thread of angr
+    management.
+
+    We yield the same message again and again, so the caller must not use a message after getting the next one.
+    A message does not free the memory of its old records when it is cleared, so we replace the message after
+    `RECORDS_PER_MESSAGE` records.
+    """
+    while True:
+        cmsg = function_pb2.Function()
+        for _ in range(RECORDS_PER_MESSAGE):
+            cmsg.Clear()
+            yield cmsg
+
+
 class FunctionParser:
     """
     The implementation of the serialization methods for the <Function> class.
@@ -123,7 +149,8 @@ class FunctionParser:
         info = function._info_data()
         obj.info = json.dumps(info).encode("utf-8") if info else b""
         obj.ran_cca = function.ran_cca
-        obj.previous_names.extend(function.previous_names)
+        if function._has_previous_names:
+            obj.previous_names.extend(function.previous_names)
 
         # signature matched?
         if not function.from_signature:
@@ -288,7 +315,8 @@ class FunctionParser:
                         function_manager.add_key_func_addr(key[3:], cmsg.ea)
         obj._is_default_name = cmsg.is_default_name
         obj._ran_cca = cmsg.ran_cca
-        obj.previous_names = list(cmsg.previous_names)
+        if cmsg.previous_names:
+            obj.previous_names = list(cmsg.previous_names)
 
         # signature matched?
         # set the backing slot directly so that loading a function from LMDB does not mark it dirty or

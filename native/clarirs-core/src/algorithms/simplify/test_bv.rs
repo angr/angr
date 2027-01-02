@@ -1,7 +1,6 @@
 use crate::algorithms::replace::Replacements;
 use crate::prelude::*;
 use num_bigint::BigUint;
-use smallvec::SmallVec;
 
 #[test]
 fn test_neg() -> Result<(), ClarirsError> {
@@ -814,10 +813,7 @@ fn test_byte_reverse() -> Result<(), ClarirsError> {
     // Internal representation (little-endian), it is stored as:
     //   word[0] = 0xFFFFFFFFFFFFFFFF
     //   word[1] = 0x00000000000000EE   (only 8 bits used)
-    let mut words: SmallVec<[u64; 1]> = SmallVec::new();
-    words.push(0xFFFFFFFFFFFFFFFF);
-    words.push(0xEE);
-    let original = BitVec::new(words, 72)?;
+    let original = BitVec::from((BigUint::from(0xEEFFFFFFFFFFFFFFFFu128), 72));
 
     // Input: [EE, FF, FF, FF, FF, FF, FF, FF, FF].
     // After byte reversal: [FF, FF, FF, FF, FF, FF, FF, FF, EE].
@@ -827,10 +823,7 @@ fn test_byte_reverse() -> Result<(), ClarirsError> {
     let reversed = original.reverse_bytes()?;
 
     // Expected words after byte reversal
-    let mut expected_words: SmallVec<[u64; 1]> = SmallVec::new();
-    expected_words.push(0xFFFFFFFFFFFFFFEE);
-    expected_words.push(0x00000000000000FF);
-    let expected = BitVec::new(expected_words, 72)?;
+    let expected = BitVec::from((BigUint::from(0xFFFFFFFFFFFFFFFFEEu128), 72));
 
     assert_eq!(
         reversed, expected,
@@ -1431,5 +1424,25 @@ fn test_rotate_shift_mask_amounts_overflow() -> Result<(), ClarirsError> {
         &ctx.bvv(BitVec::from((0xffu64, 64)))?,
     )?;
     assert_eq!(masked.simplify()?, masked);
+    Ok(())
+}
+
+#[test]
+fn test_rerun_result_is_cached() -> Result<(), ClarirsError> {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let ctx = Context::new();
+    let x = ctx.bvs("x", 64)?;
+    let one = ctx.bvv(BitVec::from((1, 64)))?;
+    let nested_add = ctx.add(ctx.add(&x, &one)?, &one)?;
+    let negated_ite = ctx.ite(ctx.not(ctx.bools("c")?)?, &x, &one)?;
+
+    for expr in [nested_add, negated_ite] {
+        let first = expr.simplify()?;
+        assert!(!Arc::ptr_eq(&first, &expr));
+        assert_eq!(expr.simplified.load(Ordering::Relaxed), first.hash());
+        assert!(Arc::ptr_eq(&first, &expr.simplify()?));
+    }
     Ok(())
 }

@@ -18,6 +18,7 @@ from angr.ailment.expression import (
     Load,
     Phi,
     Reinterpret,
+    Symbol,
     UnaryOp,
     VEXCCallExpression,
     VirtualVariable,
@@ -27,6 +28,7 @@ from angr.ailment.statement import (
     Assignment,
     ConditionalJump,
     DirtyStatement,
+    IncompleteSwitchCaseHeadStatement,
     Jump,
     Label,
     NoOp,
@@ -376,7 +378,7 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
     def _handle_stmt_IncompleteSwitchCaseHeadStatement(self, stmt):
         new_switch_variable = self._expr(stmt.switch_variable)
         if new_switch_variable is not None:
-            return stmt.copy_with(switch_variable=new_switch_variable)
+            return IncompleteSwitchCaseHeadStatement(stmt.idx, new_switch_variable, stmt.case_addrs, **stmt.tags)
         return None
 
     def _handle_expr_String(self, expr):
@@ -537,7 +539,7 @@ class SimEngineDephiRewriting(SimEngineNostmtAIL[None, Expression | None, Statem
         return None
 
     def _handle_expr_Call(self, expr: Call):
-        new_target = self._expr(expr.target) if expr.target is not None and not isinstance(expr.target, str) else None
+        new_target = self._expr(expr.target) if not isinstance(expr.target, Symbol) else None
 
         if new_target is not None:
             return Call(

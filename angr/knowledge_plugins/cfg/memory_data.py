@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterator, Mapping, MutableMapping
 from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
 
 from angr.knowledge_plugins.native_addr import clamp_irange, is_native_addr
 from angr.protos import cfg_pb2
@@ -355,15 +356,16 @@ def _is_addr(addr) -> bool:
 class MemoryDataDict:
     """
     `CFGModel.memory_data`: the address-sorted MemoryData records of a model in a Rust `MemoryDataStore`, with the
-    mapping API of the `SortedDict` it replaces. Values are `MemoryData` views; a view object stays the same for as
-    long as its record exists.
+    mapping API of the `SortedDict` it replaces. Values are `MemoryData` views that are created on access. An address has
+    one view object for as long as the view is referenced.
     """
 
     __slots__ = ("_store", "_views")
 
     def __init__(self, items: Mapping[int, MemoryData] | None = None):
         self._store = MemoryDataStore()
-        self._views: dict[int, MemoryData] = {}
+        # The data is in the store, so we do not keep the views alive
+        self._views: WeakValueDictionary[int, MemoryData] = WeakValueDictionary()
         if items is not None:
             for addr, md in items.items():
                 self[addr] = md
@@ -505,15 +507,14 @@ class MemoryDataDict:
     def __deepcopy__(self, memo) -> MemoryDataDict:
         d = MemoryDataDict()
         d._store = copy.deepcopy(self._store, memo)
-        d._views = {addr: copy.deepcopy(view, memo) for addr, view in self._views.items()}
         return d
 
     def __getstate__(self):
-        return {"store": self._store, "views": self._views}
+        return {"store": self._store}
 
     def __setstate__(self, state):
         self._store = state["store"]
-        self._views = state["views"]
+        self._views = WeakValueDictionary()
 
     def serialize_records(self) -> list:
         """MemoryData protobuf messages of every record, by address."""

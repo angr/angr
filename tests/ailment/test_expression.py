@@ -1,7 +1,6 @@
 # pylint: disable=missing-class-docstring,no-self-use
 from __future__ import annotations
 
-import pickle
 import unittest
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -86,6 +85,8 @@ class TestExpression(unittest.TestCase):
         assert combo.likes(ComboRegister(3, [reg0.copy(), reg1.copy()]))
         assert combo.matches(combo.copy())
         assert hash(combo) == hash(combo)
+        # the width defaults to the total of the registers, and a narrower one can be given
+        assert ComboRegister(5, [reg0, reg1], bits=64).bits == 64
 
         combo_vvar = VirtualVariable(4, 10, 128, VirtualVariableCategory.COMBO_REGISTER, oident=(16, 24))
         reg_param = VirtualVariable(
@@ -255,13 +256,6 @@ class TestExpression(unittest.TestCase):
         assert StackBaseOffset(0, 32, -(2**32) - 8).offset == -8
         assert StackBaseOffset(0, 32, 2**33 + 8).offset == 8
 
-        # The offset setter normalizes as well.
-        sbo = StackBaseOffset(0, 64, -16)
-        sbo.offset = 2**64 - 8
-        assert sbo.offset == -8
-        sbo.offset = -(2**64)
-        assert sbo.offset == 0
-
         # Raw and normalized forms are the same expression.
         assert StackBaseOffset(0, 64, 2**64 - 8) == StackBaseOffset(0, 64, -8)
         assert hash(StackBaseOffset(0, 64, 2**64 - 8)) == hash(StackBaseOffset(0, 64, -8))
@@ -288,19 +282,6 @@ class TestExpression(unittest.TestCase):
         assert UNDETERMINED_SIZE > MAX_ACCESS_SIZE
         assert MAX_POINTSTO_BITS // 8 > MAX_ACCESS_SIZE
         assert UNDETERMINED_SIZE * 8 != MAX_POINTSTO_BITS
-
-    def test_load_bits_setter_updates_size(self):
-        # a Load's size is its bit width; everything that reports a size -- the getter, repr, __eq__, __hash__ and
-        # serialization -- must follow the bits setter.
-        load = Load(0, Const(1, 0x400000, 64), 4, "Iend_LE")
-        load.bits = 64
-
-        assert load.size == 8
-        assert "size=8" in repr(load)
-        assert load == Load(0, Const(1, 0x400000, 64), 8, "Iend_LE")
-        assert hash(load) == hash(Load(0, Const(1, 0x400000, 64), 8, "Iend_LE"))
-        assert load != Load(0, Const(1, 0x400000, 64), 4, "Iend_LE")
-        assert pickle.loads(pickle.dumps(load)).size == 8
 
     def test_const_sign_bit(self):
         # ``Const.sign_bit`` is bit ``bits - 1`` of the value's raw (unsigned
@@ -512,7 +493,7 @@ class TestBinaryOpFloatingPoint(unittest.TestCase):
         assert neg.operands[0].op == BinaryOpKind.LogicalAnd and neg.operands[1] == a
 
         # a leaf that would need a raw Not keeps the whole negation outside
-        call = ailment.expression.Call(8, "f", bits=32)
+        call = ailment.expression.Call(8, ailment.expression.Symbol(None, "f"), bits=32)
         disj = ailment.expression.BinaryOp(9, ailment.expression.BinaryOpKind.LogicalOr, [le, call], False, bits=1)
         neg = ailment.expression.negate(disj, mgr)
         assert isinstance(neg, ailment.expression.UnaryOp) and neg.op == UnaryOpKind.Not and neg.operand == disj

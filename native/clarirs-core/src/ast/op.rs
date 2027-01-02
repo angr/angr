@@ -161,21 +161,21 @@ macro_rules! ast_op_arity {
     ) => {
         impl<'c> AstOp<'c> {
             /// Returns the child AST at the given index, or `None` if out of range.
-            pub fn get_child(&self, index: usize) -> Option<AstRef<'c>> {
+            pub fn get_child_ref(&self, index: usize) -> Option<&AstRef<'c>> {
                 match self {
                     $(AstOp::$leaf(..))|* => None,
                     // N-ary operations index directly into their Vec (O(1))
-                    $(AstOp::$nary(v))|* => v.get(index).cloned(),
-                    $(AstOp::$un(a, ..))|* => (index == 0).then(|| a.clone()),
+                    $(AstOp::$nary(v))|* => v.get(index),
+                    $(AstOp::$un(a, ..))|* => (index == 0).then_some(a),
                     $(AstOp::$bin(a, b, ..))|* => match index {
-                        0 => Some(a.clone()),
-                        1 => Some(b.clone()),
+                        0 => Some(a),
+                        1 => Some(b),
                         _ => None,
                     },
                     $(AstOp::$ter(a, b, c, ..))|* => match index {
-                        0 => Some(a.clone()),
-                        1 => Some(b.clone()),
-                        2 => Some(c.clone()),
+                        0 => Some(a),
+                        1 => Some(b),
+                        2 => Some(c),
                         _ => None,
                     },
                 }
@@ -227,6 +227,10 @@ ast_op_arity! {
 }
 
 impl<'c> AstOp<'c> {
+    pub fn get_child(&self, index: usize) -> Option<AstRef<'c>> {
+        self.get_child_ref(index).cloned()
+    }
+
     pub fn child_iter(&self) -> AstOpChildIter<'_, 'c> {
         AstOpChildIter { op: self, index: 0 }
     }
@@ -599,11 +603,11 @@ pub struct AstOpChildIter<'a, 'c> {
     index: usize,
 }
 
-impl<'c> Iterator for AstOpChildIter<'_, 'c> {
-    type Item = AstRef<'c>;
+impl<'a, 'c> Iterator for AstOpChildIter<'a, 'c> {
+    type Item = &'a AstRef<'c>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let result = self.op.get_child(self.index);
+        let result = self.op.get_child_ref(self.index);
         if result.is_some() {
             self.index += 1;
         }

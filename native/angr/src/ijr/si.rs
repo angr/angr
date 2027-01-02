@@ -252,9 +252,31 @@ pub fn norm_guard(ar: &Arena, g: Id, truth: bool) -> Vec<(Id, u128, u128)> {
 
 pub type Ranges = FxHashMap<Id, (u128, u128)>;
 
+/// For a value `x & mask`, returns x and the mask. We skip the conversions of x that keep the bits in the mask.
+fn masked_source(ar: &Arena, e: Id) -> Option<(Id, u64)> {
+    let Node::Bin {
+        op: BinOp::And,
+        a,
+        b,
+        ..
+    } = ar.get(e)
+    else {
+        return None;
+    };
+    let c = ar.const_val(b)?;
+    let mut x = a;
+    while let Node::Conv { k, wf, a, .. } = ar.get(x)
+        && (k == ConvKind::Trunc || c <= mask(wf as u32))
+    {
+        x = a;
+    }
+    Some((x, c))
+}
+
 /// Propagate range constraints through invertible operations: add a constant, zero/sign extension of
 /// non-negative ranges, and on AMD64 a 32-bit truncation of a 64-bit register (the compiler indexes with the full
-/// register only when its upper half is zero).
+/// register only when its upper half is zero). A constraint on a masked value also holds for the same mask on another
+/// part of the same register.
 pub fn push_down(ar: &Arena, cons: &[(Id, u128, u128)], amd64: bool) -> Ranges {
     fn add(ar: &Arena, out: &mut Ranges, e: Id, lo: u128, hi: u128, amd64: bool) {
         if ar.const_val(e).is_some() {
@@ -271,6 +293,17 @@ pub fn push_down(ar: &Arena, cons: &[(Id, u128, u128)], amd64: bool) -> Ranges {
         let w = ar.width(e);
         let m = mask(w) as u128;
         match ar.get(e) {
+            // `al & 0xf` and `eax & 0xf` are the same value
+            Node::Bin { op: BinOp::And, .. } => {
+                if let Some(source) = masked_source(ar, e) {
+                    for id in 0..ar.len() as Id {
+                        if id != e && masked_source(ar, id) == Some(source) {
+                            let (olo, ohi) = out.get(&id).copied().unwrap_or((lo, hi));
+                            out.insert(id, (lo.max(olo), hi.min(ohi)));
+                        }
+                    }
+                }
+            }
             Node::Bin {
                 op: BinOp::Add,
                 a,
@@ -1026,6 +1059,40 @@ mod tests {
         let lt16 = ar.cmp(CmpKind::Lts, 64, masked, c16);
         let ranges = path_ranges(&ar, &[(lt16, true)], true, &snap, 4096);
         assert_eq!(ranges.get(&masked), Some(&(0, 0xf)));
+    }
+
+    #[test]
+    fn mask_on_two_parts_of_a_register() {
+        // mov eax, r14d; and al, 0xf; cmp al, 0xc; ja default; mov eax, r14d; and eax, 0xf
+        let mut ar = Arena::default();
+        let r14 = ar.reg(128, 64);
+        let r14d = ar.conv(ConvKind::Trunc, 64, 32, r14);
+        let eax = ar.conv(ConvKind::Zext, 32, 64, r14d);
+        let al = ar.conv(ConvKind::Trunc, 64, 8, eax);
+        let f8 = ar.konst(0xf, 8);
+        let masked_al = ar.bin(BinOp::And, 8, al, f8);
+        // the write to `al` keeps the other bits of `rax`
+        let high_mask = ar.konst(!0xff, 64);
+        let high = ar.bin(BinOp::And, 64, eax, high_mask);
+        let low = ar.conv(ConvKind::Zext, 8, 64, masked_al);
+        let rax = ar.bin(BinOp::Or, 64, high, low);
+        let read_al = ar.conv(ConvKind::Trunc, 64, 8, rax);
+        assert_eq!(read_al, masked_al);
+        let read_ax = ar.conv(ConvKind::Trunc, 64, 16, rax);
+        assert_ne!(read_ax, ar.conv(ConvKind::Zext, 8, 16, masked_al));
+
+        let c = ar.konst(0xc, 8);
+        let le = ar.cmp(CmpKind::Leu, 8, read_al, c);
+        let f32 = ar.konst(0xf, 32);
+        let index = ar.bin(BinOp::And, 32, r14d, f32);
+        let wider_mask = ar.konst(0x1f, 32);
+        let other_index = ar.bin(BinOp::And, 32, r14d, wider_mask);
+        let snap = crate::cfg::scan::Snapshot::empty_for_tests();
+        let ranges = path_ranges(&ar, &[(le, true)], true, &snap, 4096);
+        let up_to = |hi| Some(Si { lo: 0, hi, st: 1 });
+        assert_eq!(eval(&ar, &ranges, index), up_to(0xc));
+        // the check does not cover bit 4
+        assert_eq!(eval(&ar, &ranges, other_index), up_to(0x1f));
     }
 
     #[test]

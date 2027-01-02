@@ -6,7 +6,7 @@ stack results under the all-stack ABI0 (386). The body reads their words as ``Ex
 from __future__ import annotations
 
 from angr.ailment import AILBlockViewer
-from angr.ailment.expression import Call, Const, Expression, Extract, VirtualVariable
+from angr.ailment.expression import Call, Const, Expression, Extract, Symbol, VirtualVariable
 from angr.ailment.statement import Assignment
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.enums import Flavors
@@ -75,7 +75,7 @@ def _call_result_type(pass_, vm, call: Call) -> SimType | None:
     if isinstance(proto, SimTypeFunction) and proto.returnty is not None:
         ty = proto.returnty
         return ty.with_arch(pass_.project.arch) if ty._arch is None else ty
-    if isinstance(call.target, str):
+    if isinstance(call.target, Symbol):
         # a builtin (``+``, ``append``, ``[:]``) spelled by the runtime rewriter: typed by its result tag
         name = call.tags.get("go_result_type")
         if isinstance(name, str):

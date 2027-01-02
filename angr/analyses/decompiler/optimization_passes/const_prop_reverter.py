@@ -6,7 +6,7 @@ import logging
 from angr import claripy
 from angr.ailment import Block, Const
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import Call, Convert, Expression, Load, Register
+from angr.ailment.expression import Call, Convert, Load, Register
 from angr.ailment.statement import Assignment, Return, SideEffectStatement, Store
 from angr.analyses.decompiler.structuring import DreamStructurer, SAILRStructurer
 from angr.analyses.decompiler.variable_map import variable_map_of
@@ -166,11 +166,13 @@ class ConstPropOptReverter(OptimizationPass):
         )
 
         for (call0, blk0, call1, blk1, arg_conflicts), _ in self._call_pair_targets:
+            blks = {call0: blk0, call1: blk1}
+            # the arguments of each call that gets a symbolic argument back
+            new_args: dict[Call, list] = {}
             # attempt to do constant resolution for each argument that differs
             for i, args in arg_conflicts.items():
                 a0, a1 = args[:]
                 calls = {a0: call0, a1: call1}
-                blks = {call0: blk0, call1: blk1}
 
                 # we can only resolve two arguments where one is constant and one is symbolic
                 const_arg = None
@@ -217,15 +219,15 @@ class ConstPropOptReverter(OptimizationPass):
 
                 _l.debug("Constant argument at position %d was resolved to symbolic arg %s", i, sym_arg)
                 const_call = calls[const_arg]
-                # Capture the containing block before mutating ``const_call`` below. the in-place ``.args =``
-                # assignment clears ``const_call``'s cached hash and invalidates the ``blks`` dict lookup that's keyed
-                # on it.
-                const_call_blk = blks[const_call]
-                const_arg_i = const_call.args.index(const_arg)
-                const_call.args = (*const_call.args[:const_arg_i], sym_arg, *const_call.args[const_arg_i + 1 :])
-                # Rebuild the containing statement's call expression explicitly so the new args land in the block.
-                self._rewrite_call_in_block(const_call_blk, const_call)
+                new_args.setdefault(const_call, list(const_call.args))[i] = sym_arg
                 self.resolution = True
+
+            # Rebuild the containing statement's call expression explicitly so the new args land in the block.
+            for call, call_args in new_args.items():
+                self._rewrite_call_in_block(
+                    blks[call],
+                    Call(call.idx, call.target, call_args, bits=call.bits, arg_vvars=call.arg_vvars, **call.tags),
+                )
 
     #
     # Handle Similar Returns
@@ -321,10 +323,7 @@ class ConstPropOptReverter(OptimizationPass):
             return
 
         # verify both calls are calls to the same function
-        if isinstance(obj0.target, Expression) and isinstance(obj1.target, Expression):
-            if not obj0.target.likes(obj1.target):
-                return
-        elif obj0.target != obj1.target:
+        if not obj0.target.likes(obj1.target):
             return
 
         call0, call1 = obj0, obj1
@@ -385,7 +384,7 @@ class ConstPropOptReverter(OptimizationPass):
     def _rewrite_call_in_block(self, blk: Block, updated_call: Call) -> None:
         """
         Find the statement in ``blk`` whose call expression has the same ``idx`` as ``updated_call`` and rebuild it
-        with the mutated call.
+        with the updated call.
         """
         target_idx = updated_call.idx
         for i, stmt in enumerate(blk.statements):

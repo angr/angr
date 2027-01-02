@@ -39,7 +39,7 @@ from angr.rustylib.recovery_functions import (
 )
 
 from .function import Function, FunctionInfo, PrototypeSource, _node_key
-from .function_index import FLAG_ALIGNMENT, FLAG_SYSCALL, ChangeCursor, FunctionIndex
+from .function_index import FLAG_ALIGNMENT, FLAG_PLT, FLAG_SYSCALL, ChangeCursor, FunctionIndex
 from .function_manager import FunctionManager, _missing
 
 if TYPE_CHECKING:
@@ -158,7 +158,7 @@ class RecoveryFunction(Function):
         is_syscall = project.simos.is_syscall_addr(addr) if syscall is None else syscall
         store.set_is_syscall(addr, is_syscall)
         store.set_is_simprocedure(addr, is_syscall or project.is_hooked(addr))
-        store.set_is_plt(addr, function_manager.is_plt_cached(addr))
+        store.set_is_plt(addr, function_manager.is_plt_stub_addr(addr))
         store.set_name(addr, self._get_initial_name())
         store.set_binary_name(addr, self._get_initial_binary_name())
         store.set_returning(addr, self._get_initial_returning())
@@ -249,6 +249,10 @@ class RecoveryFunction(Function):
     @is_default_name.setter
     def is_default_name(self, v: bool) -> None:
         self._store.set_is_default_name(self.addr, v)
+
+    @property
+    def _has_previous_names(self) -> bool:  # type: ignore[override]
+        return bool(self._store.previous_names(self.addr))
 
     @property
     def previous_names(self) -> list[str]:  # type: ignore[override]
@@ -753,8 +757,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
 
     def _set_plain_factory(self) -> None:
         """
-        Let the store create functions that have no label and no hook and are not syscalls. They get a view when
-        Python code asks for one.
+        Let the store create functions that are neither hooked nor syscalls. We create the view of each of these
+        functions when Python code requests the function.
         """
         project = self._kb._project
         if self._lazy_views and isinstance(self._index, FunctionIndex):
@@ -818,6 +822,8 @@ class RecoveryFunctionManager(FunctionManager[int]):
             return store.is_alignment(addr)
         if flag == FLAG_SYSCALL:
             return store.is_syscall(addr)
+        if flag == FLAG_PLT:
+            return store.is_plt(addr)
         return store.is_simprocedure(addr)
 
     def _func_size_info(self, addr: int) -> tuple[int, int] | None:

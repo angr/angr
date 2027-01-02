@@ -40,12 +40,12 @@ pub enum BitVecError {
 /// the bitvector.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct BitVec {
-    words: SmallVec<[u64; 1]>,
+    words: SmallVec<u64, 1>,
     length: u32,
 }
 
 impl BitVec {
-    pub fn new(mut words: SmallVec<[u64; 1]>, length: u32) -> Result<Self, BitVecError> {
+    pub fn new(mut words: SmallVec<u64, 1>, length: u32) -> Self {
         // Canonicalize to exactly `expected_words` words: pad with zeros if too
         // few, drop any extras if too many. Keeping this the single point of
         // canonicalization means every constructor and operator that routes
@@ -60,7 +60,7 @@ impl BitVec {
         }
 
         debug_assert_eq!(words.len(), expected_words);
-        Ok(Self { words, length })
+        Self { words, length }
     }
 
     fn compute_final_word_mask(length: u32) -> u64 {
@@ -173,7 +173,7 @@ impl BitVec {
         // 3. Pack the reversed bytes into 64-bit words.
         // (The first 8 bytes become the first word, the next 8 bytes the second word, and so on.)
         let num_words = self.words.len();
-        let mut new_words = SmallVec::<[u64; 1]>::with_capacity(num_words);
+        let mut new_words = SmallVec::<u64, 1>::with_capacity(num_words);
 
         // Initialize with zeros.
         new_words.resize(num_words, 0);
@@ -192,7 +192,7 @@ impl BitVec {
             new_words[last_index] &= mask;
         }
 
-        Self::new(new_words, self.length)
+        Ok(Self::new(new_words, self.length))
     }
 
     // Check if all bits in the BitVec are 1
@@ -353,7 +353,7 @@ impl BitVec {
         for _ in 0..num_words {
             words.push(0);
         }
-        BitVec::new(words, length).expect("BitVec::new should never fail in zeros()")
+        BitVec::new(words, length)
     }
 
     // Creates and returns a BitVec with these one-filled words.

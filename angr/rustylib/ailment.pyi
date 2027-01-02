@@ -270,6 +270,7 @@ class ExpressionKind:
     FunctionLikeMacro: ClassVar[ExpressionKind]
     BasePointerOffset: ClassVar[ExpressionKind]
     StackBaseOffset: ClassVar[ExpressionKind]
+    Symbol: ClassVar[ExpressionKind]
     @property
     def value(self) -> int: ...
     @property
@@ -302,19 +303,13 @@ class StatementKind:
     def _from_int_py(v: int) -> StatementKind: ...
 
 class RoundingMode:
-    RM_NearestTiesEven: ClassVar[RoundingMode]
-    RM_TowardsNegativeInf: ClassVar[RoundingMode]
-    RM_TowardsPositiveInf: ClassVar[RoundingMode]
-    RM_TowardsZero: ClassVar[RoundingMode]
-    RM_NearestTiesAwayFromZero: ClassVar[RoundingMode]
-    @property
-    def value(self) -> int: ...
-    @property
-    def name(self) -> str: ...
-    def __int__(self) -> int: ...
-    def __hash__(self) -> int: ...
-    @staticmethod
-    def _from_int_py(v: int) -> RoundingMode: ...
+    """The built-in rounding mode constants: ``Const`` expressions holding a VEX ``IRRoundingMode`` value."""
+
+    RM_NearestTiesEven: ClassVar[Expression]
+    RM_TowardsNegativeInf: ClassVar[Expression]
+    RM_TowardsPositiveInf: ClassVar[Expression]
+    RM_TowardsZero: ClassVar[Expression]
+    RM_NearestTiesAwayFromZero: ClassVar[Expression]
 
 # ---------------------------------------------------------------------------
 # Expression -- single fat-enum pyclass
@@ -336,23 +331,27 @@ class Expression:
     def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
     # --- Header accessors (common to every variant) --------------------
-    idx: int
-    bits: int
-    depth: int
-    variable_offset: int
+    @property
+    def idx(self) -> int: ...
+    @property
+    def bits(self) -> int: ...
+    @property
+    def depth(self) -> int: ...
+    @property
+    def variable_offset(self) -> int: ...
     @property
     def size(self) -> int: ...
     @property
     def tags(self) -> TagsView: ...
-    @tags.setter
-    def tags(self, value: Any) -> None: ...
+    def with_tags(self, tags: Mapping[str, Any]) -> Self:
+        """A copy that carries ``tags`` in place of its own. Expressions are immutable, tags included; this is how
+        an expression gets different tags."""
     @property
     def kind(self) -> ExpressionKind:
         """Variant discriminator. Python-side metaclass uses this for ``isinstance(load, Load)`` dispatch."""
     @property
     def kind_name(self) -> str:
         """String name of the variant, for repr/debug."""
-    def clear_hash(self) -> None: ...
     # ``variable`` / ``variable_offset`` are side-channel utility accessors
     # shared across the atom-shaped variants; kept on the base rather than
     # duplicated onto each atom.
@@ -381,7 +380,7 @@ class Expression:
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
-    def _new_combo_register(idx: int, registers: Any, **tags: Any) -> Expression: ...
+    def _new_combo_register(idx: int, registers: Any, *, bits: int | None = ..., **tags: Any) -> Expression: ...
     @staticmethod
     def _new_phi(
         idx: int, bits: int, src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]], **tags: Any
@@ -409,7 +408,7 @@ class Expression:
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         **tags: Any,
     ) -> Expression: ...
     @staticmethod
@@ -430,7 +429,7 @@ class Expression:
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -448,6 +447,8 @@ class Expression:
     @staticmethod
     def _new_string_literal(idx: int, data: str, bits: int, **tags: Any) -> Expression: ...
     @staticmethod
+    def _new_symbol(idx: int, name: str, **tags: Any) -> Expression: ...
+    @staticmethod
     def _new_base_pointer_offset(idx: int, bits: int, base: str, offset: Any, **tags: Any) -> Expression: ...
     @staticmethod
     def _new_stack_base_offset(idx: int, bits: int, offset: Any, **tags: Any) -> Expression: ...
@@ -464,7 +465,7 @@ class Expression:
     @staticmethod
     def _new_call(
         idx: int,
-        target: Any,
+        target: Expression,
         args: Any | None = ...,
         bits: int | None = ...,
         arg_vvars: Any | None = ...,
@@ -563,10 +564,9 @@ class Statement:
     peephole_optimized: bool
     """True once a peephole-optimization pass has run this statement to fixpoint, letting later passes skip it.
     Runtime-only: never serialized, ignored by ``__eq__``/``__hash__``/``likes()``, and reset on clone."""
-    def clear_hash(self) -> None: ...
-    def copy_with(self, *, idx: int = ..., tags: Mapping[str, Any] = ...) -> Self:
-        """A copy with the given fields replaced: ``idx``, ``tags`` (all of them) or any constructor field of the
-        variant. Statements are immutable; this is how a changed statement is made."""
+    def with_tags(self, tags: Mapping[str, Any]) -> Self:
+        """A copy that carries ``tags`` in place of its own. Statements are immutable, tags included; this is how
+        a statement gets different tags."""
     # Utility query available on any statement (true only for Assignments
     # whose source is a ``Phi``); kept on the base.
     @property
@@ -593,13 +593,13 @@ class Statement:
         **tags: Any,
     ) -> Statement: ...
     @staticmethod
-    def _new_jump(idx: int, target: Any, target_idx: int = ..., **tags: Any) -> Statement: ...
+    def _new_jump(idx: int, target: Expression, target_idx: int = ..., **tags: Any) -> Statement: ...
     @staticmethod
     def _new_conditional_jump(
         idx: int,
         condition: Expression,
-        true_target: Any | None,
-        false_target: Any | None,
+        true_target: Expression | None,
+        false_target: Expression | None,
         *,
         true_target_idx: int = ...,
         false_target_idx: int = ...,
@@ -715,13 +715,9 @@ class Block:
 # ---------------------------------------------------------------------------
 
 class Manager:
-    """AIL manager: hands out atom indices and holds per-conversion scratch state."""
+    """AIL manager: hands out atom indices and carries the decompiler's VariableMap."""
 
     variable_map: Any | None
-    ins_addr: int | None
-    vex_stmt_idx: int | None
-    tyenv: Any | None
-    block_addr: int | None
     atom_ctr: int
     def __init__(self) -> None: ...
     def next_atom(self) -> int: ...
@@ -778,8 +774,9 @@ class Op(Expression):
 # --- Atom subclasses -------------------------------------------------------
 
 class Const(Atom):
-    value: Any
-    """Const.value (literal)"""
+    @property
+    def value(self) -> Any:
+        """Const.value (literal)"""
     @property
     def value_int(self) -> int:
         """``Const.value_int`` -- the int value (errors on float constants)."""
@@ -807,16 +804,20 @@ class Register(Atom):
     def __init__(self, idx: int | None, reg_offset: int, bits: int, **tags: Any) -> None: ...
 
 class ComboRegister(Atom):
-    registers: list[Expression]
-    """ComboRegister.registers -- list of Register Expression instances."""
-    def __init__(self, idx: int | None, registers: list[Expression], **tags: Any) -> None: ...
+    @property
+    def registers(self) -> list[Expression]:
+        """ComboRegister.registers -- list of Register Expression instances."""
+    def __init__(
+        self, idx: int | None, registers: list[Expression], *, bits: int | None = ..., **tags: Any
+    ) -> None: ...
 
 class IRegister(Atom):
     """A register addressed through a VEX GetI/PutI register array:
     ``array_base + (((ix + array_bias) % array_nElems) << array_shift)``."""
 
-    reg_offset: Expression
-    """IRegister.reg_offset -- the raw index expression (ix)"""
+    @property
+    def reg_offset(self) -> Expression:
+        """IRegister.reg_offset -- the raw index expression (ix)"""
     @property
     def array_base(self) -> int: ...
     @property
@@ -904,7 +905,8 @@ class VirtualVariable(Atom):
 class Phi(Atom):
     """Phi.src_and_vvars  Returns a Python list of ``((src_addr, src_idx), vvar)`` tuples. The ``vvar`` slot is a ``VirtualVariable`` Expression (or ``None``)."""
 
-    src_and_vvars: Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]
+    @property
+    def src_and_vvars(self) -> Sequence[tuple[tuple[int, int] | None, VirtualVariable | None]]: ...
     def __init__(
         self,
         idx: int | None,
@@ -916,10 +918,12 @@ class Phi(Atom):
 # --- Op subclasses ---------------------------------------------------------
 
 class UnaryOp(Op):
-    operand: Expression
-    """UnaryOp.operand"""
-    operands: Any
-    """UnaryOp.operands (single-element list, legacy quirk)"""
+    @property
+    def operand(self) -> Expression:
+        """UnaryOp.operand"""
+    @property
+    def operands(self) -> Any:
+        """UnaryOp.operands (single-element list, legacy quirk)"""
     @property
     def op(self) -> UnaryOpKind:
         """UnaryOp.op"""
@@ -934,8 +938,9 @@ class UnaryOp(Op):
 
 class BinaryOp(Op):
     COMPARISON_NEGATION: ClassVar[dict[BinaryOpKind, BinaryOpKind]]
-    operands: Any
-    """BinaryOp.operands"""
+    @property
+    def operands(self) -> Any:
+        """BinaryOp.operands"""
     @property
     def op(self) -> BinaryOpKind:
         """BinaryOp.op"""
@@ -943,7 +948,7 @@ class BinaryOp(Op):
     def signed(self) -> bool:
         """BinaryOp.signed"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """BinaryOp.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -959,7 +964,7 @@ class BinaryOp(Op):
         signed: bool = ...,
         *,
         bits: int | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         vector_size: int | None = ...,
         **tags: Any,
@@ -968,10 +973,12 @@ class BinaryOp(Op):
 class Convert(Op):
     TYPE_INT: ClassVar[ConvertType]
     TYPE_FP: ClassVar[ConvertType]
-    operand: Expression
-    """Convert.operand"""
-    operands: Any
-    """Convert.operands"""
+    @property
+    def operand(self) -> Expression:
+        """Convert.operand"""
+    @property
+    def operands(self) -> Any:
+        """Convert.operands"""
     @property
     def from_bits(self) -> int:
         """Convert.from_bits"""
@@ -988,7 +995,7 @@ class Convert(Op):
     def to_type(self) -> Any:
         """Convert.to_type"""
     @property
-    def rounding_mode(self) -> RoundingMode | Expression | None:
+    def rounding_mode(self) -> Expression | None:
         """Convert.rounding_mode"""
     @property
     def vector_count(self) -> int | None:
@@ -1002,16 +1009,18 @@ class Convert(Op):
         operand: Expression,
         from_type: ConvertType | None = ...,
         to_type: ConvertType | None = ...,
-        rounding_mode: RoundingMode | Expression | None = ...,
+        rounding_mode: Expression | None = ...,
         vector_count: int | None = ...,
         **tags: Any,
     ) -> None: ...
 
 class Reinterpret(Op):
-    operand: Expression
-    """Reinterpret.operand"""
-    operands: Any
-    """Reinterpret.operands (same single-element wrap for legacy compat)"""
+    @property
+    def operand(self) -> Expression:
+        """Reinterpret.operand"""
+    @property
+    def operands(self) -> Any:
+        """Reinterpret.operands (same single-element wrap for legacy compat)"""
     @property
     def from_bits(self) -> int:
         """Reinterpret.from_bits"""
@@ -1047,25 +1056,30 @@ class Let(Op):
 # --- Expression subclasses -------------------------------------------------
 
 class Array(Expression):
-    elements: Any
-    """Array.elements  Returns a fresh ``list[Expression]`` built from the inner ``Vec<Arc<AilExpression>>`` -- each call mints new ``Py<Expression>`` wrappers, matching the wrapper-minting semantics of ``.operands``."""
+    @property
+    def elements(self) -> Any:
+        """Array.elements  Returns a fresh ``list[Expression]`` built from the inner ``Vec<Arc<AilExpression>>`` -- each call mints new ``Py<Expression>`` wrappers, matching the wrapper-minting semantics of ``.operands``."""
     @property
     def length(self) -> int:
         """Array.length"""
     def __init__(self, idx: int | None, elements: Any, bits: int, **tags: Any) -> None: ...
 
 class BasePointerOffset(Expression):
-    base: Any
-    """BasePointerOffset.base (str)"""
-    offset: Any
-    """BasePointerOffset.offset (int)"""
+    @property
+    def base(self) -> Any:
+        """BasePointerOffset.base (str)"""
+    @property
+    def offset(self) -> Any:
+        """BasePointerOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, base: str, offset: Any, **tags: Any) -> None: ...
 
 class StackBaseOffset(Expression):
-    base: Any
-    """StackBaseOffset.base (== ``"stack_base"``, the legacy contract)"""
-    offset: Any
-    """StackBaseOffset.offset (int)"""
+    @property
+    def base(self) -> Any:
+        """StackBaseOffset.base (== ``"stack_base"``, the legacy contract)"""
+    @property
+    def offset(self) -> Any:
+        """StackBaseOffset.offset (int)"""
     def __init__(self, idx: int | None, bits: int, offset: Any, **tags: Any) -> None: ...
 
 class Call(Expression):
@@ -1074,15 +1088,18 @@ class Call(Expression):
     When used as a standalone statement (not part of an assignment), wrap it in a SideEffectStatement.
     """
 
-    target: Any
-    """Call.target"""
-    args: Any
-    arg_vvars: Any
-    """Call.arg_vvars"""
+    @property
+    def target(self) -> Expression:
+        """Call.target: a ``Symbol`` for a call to a named intrinsic, builtin or SimProcedure"""
+    @property
+    def args(self) -> Any: ...
+    @property
+    def arg_vvars(self) -> Any:
+        """Call.arg_vvars"""
     def __init__(
         self,
         idx: int | None,
-        target: Any,
+        target: Expression,
         args: Any | None = ...,
         bits: int | None = ...,
         arg_vvars: Any | None = ...,
@@ -1090,12 +1107,15 @@ class Call(Expression):
     ) -> None: ...
 
 class DirtyExpression(Expression):
-    callee: str
-    """DirtyExpression.callee"""
-    operands: Any
-    """DirtyExpression.operands"""
-    guard: Expression | None
-    """DirtyExpression.guard"""
+    @property
+    def callee(self) -> str:
+        """DirtyExpression.callee"""
+    @property
+    def operands(self) -> Any:
+        """DirtyExpression.operands"""
+    @property
+    def guard(self) -> Expression | None:
+        """DirtyExpression.guard"""
     @property
     def mfx(self) -> str | None:
         """DirtyExpression.mfx"""
@@ -1120,10 +1140,12 @@ class DirtyExpression(Expression):
     ) -> None: ...
 
 class Extract(Expression):
-    base: Any
-    """Extract.base (Expression)"""
-    offset: Any
-    """Extract.offset (Expression)"""
+    @property
+    def base(self) -> Any:
+        """Extract.base (Expression)"""
+    @property
+    def offset(self) -> Any:
+        """Extract.offset (Expression)"""
     @property
     def endness(self) -> str:
         """Extract.endness"""
@@ -1132,8 +1154,9 @@ class Extract(Expression):
     ) -> None: ...
 
 class FunctionLikeMacro(Expression):
-    args: Any
-    """FunctionLikeMacro.args"""
+    @property
+    def args(self) -> Any:
+        """FunctionLikeMacro.args"""
     @property
     def name(self) -> str:
         """FunctionLikeMacro.name"""
@@ -1151,23 +1174,29 @@ class FunctionLikeMacro(Expression):
     ) -> None: ...
 
 class ITE(Expression):
-    cond: Expression
-    """ITE.cond"""
-    iftrue: Expression
-    """ITE.iftrue"""
-    iffalse: Expression
-    """ITE.iffalse"""
+    @property
+    def cond(self) -> Expression:
+        """ITE.cond"""
+    @property
+    def iftrue(self) -> Expression:
+        """ITE.iftrue"""
+    @property
+    def iffalse(self) -> Expression:
+        """ITE.iffalse"""
     def __init__(
         self, idx: int | None, cond: Expression, iftrue: Expression, iffalse: Expression, **tags: Any
     ) -> None: ...
 
 class Insert(Expression):
-    base: Any
-    """Insert.base (Expression)"""
-    offset: Any
-    """Insert.offset (Expression)"""
-    value: Any
-    """Insert.value (Expression operand)"""
+    @property
+    def base(self) -> Any:
+        """Insert.base (Expression)"""
+    @property
+    def offset(self) -> Any:
+        """Insert.offset (Expression)"""
+    @property
+    def value(self) -> Any:
+        """Insert.value (Expression operand)"""
     @property
     def endness(self) -> str:
         """Insert.endness"""
@@ -1176,10 +1205,12 @@ class Insert(Expression):
     ) -> None: ...
 
 class Load(Expression):
-    addr: Expression
-    """Load.addr"""
-    guard: Expression | None
-    """Load.guard"""
+    @property
+    def addr(self) -> Expression:
+        """Load.addr"""
+    @property
+    def guard(self) -> Expression | None:
+        """Load.guard"""
     @property
     def endness(self) -> str:
         """Load.endness"""
@@ -1210,15 +1241,18 @@ class Macro(Expression):
 class MultiStatementExpression(Expression):
     """For representing comma-separated statements and expression in C."""
 
-    stmts: Any
-    """MultiStatementExpression.stmts -- materializes a fresh ``list[Statement]`` on each read; setter accepts any iterable of ``Statement`` instances."""
-    expr: Expression
-    """MultiStatementExpression.expr"""
+    @property
+    def stmts(self) -> Any:
+        """MultiStatementExpression.stmts -- materializes a fresh ``list[Statement]`` on each read."""
+    @property
+    def expr(self) -> Expression:
+        """MultiStatementExpression.expr"""
     def __init__(self, idx: int | None, stmts: Any, expr: Expression, **tags: Any) -> None: ...
 
 class RustEnum(Expression):
-    fields: Any
-    """RustEnum.fields (list)"""
+    @property
+    def fields(self) -> Any:
+        """RustEnum.fields (list)"""
     @property
     def name(self) -> str:
         """RustEnum.name"""
@@ -1230,9 +1264,21 @@ class StringLiteral(Expression):
         """StringLiteral.data"""
     def __init__(self, idx: int | None, data: str, bits: int, **tags: Any) -> None: ...
 
+class Symbol(Expression):
+    """A named entity with no address, such as an intrinsic or a SimProcedure.
+
+    It is the target of a call that does not go through an address: ``Call(idx, Symbol(None, "memcpy"), args)``.
+    """
+
+    @property
+    def name(self) -> str:
+        """Symbol.name"""
+    def __init__(self, idx: int, name: str, **tags: Any) -> None: ...
+
 class Struct(Expression):
-    fields: Any
-    """Struct.fields (dict)"""
+    @property
+    def fields(self) -> Any:
+        """Struct.fields (dict)"""
     @property
     def name(self) -> str:
         """Struct.name"""
@@ -1247,10 +1293,12 @@ class Struct(Expression):
     def __init__(self, idx: int | None, name: str, fields: Any, field_offsets: Any, bits: int, **tags: Any) -> None: ...
 
 class VEXCCallExpression(Expression):
-    callee: str
-    """VEXCCallExpression.callee"""
-    operands: Any
-    """VEXCCallExpression.operands"""
+    @property
+    def callee(self) -> str:
+        """VEXCCallExpression.callee"""
+    @property
+    def operands(self) -> Any:
+        """VEXCCallExpression.operands"""
     def __init__(self, idx: int | None, callee: str, operands: Any, bits: int, **tags: Any) -> None: ...
 
 # ---------------------------------------------------------------------------
@@ -1272,14 +1320,6 @@ class Assignment(Statement):
     def src(self) -> Expression:
         """Assignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dst: Expression = ...,
-        src: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class WeakAssignment(Statement):
     """An assignment statement that does not create a new variable at its destination; It should be seen as
@@ -1293,14 +1333,6 @@ class WeakAssignment(Statement):
     def src(self) -> Expression:
         """WeakAssignment.src"""
     def __init__(self, idx: int | None, dst: Expression, src: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dst: Expression = ...,
-        src: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Label(Statement):
     """A dummy statement that indicates a label with a name."""
@@ -1308,13 +1340,6 @@ class Label(Statement):
     def name(self) -> str:
         """Label.name"""
     def __init__(self, idx: int | None, name: str, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        name: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Store(Statement):
     """Store statement: ``*addr = data``"""
@@ -1343,36 +1368,17 @@ class Store(Statement):
         guard: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        addr: Expression = ...,
-        data: Expression = ...,
-        size: int = ...,
-        endness: str = ...,
-        guard: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Jump(Statement):
     """Jump statement: goto target"""
 
     @property
-    def target(self) -> Any:
+    def target(self) -> Expression:
         """Jump.target / ConditionalJump callers reach for true_target/false_target (distinct getters below)"""
     @property
     def target_idx(self) -> int:
         """Jump.target_idx"""
     def __init__(self, idx: int | None, target: Any, target_idx: int = ..., **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        target: Any = ...,
-        target_idx: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class ConditionalJump(Statement):
     """if (cond) {true_target} else {false_target}"""
@@ -1381,10 +1387,10 @@ class ConditionalJump(Statement):
     def condition(self) -> Expression:
         """ConditionalJump.condition"""
     @property
-    def true_target(self) -> Any:
+    def true_target(self) -> Expression | None:
         """ConditionalJump.true_target"""
     @property
-    def false_target(self) -> Any:
+    def false_target(self) -> Expression | None:
         """ConditionalJump.false_target"""
     @property
     def true_target_idx(self) -> int:
@@ -1396,24 +1402,13 @@ class ConditionalJump(Statement):
         self,
         idx: int | None,
         condition: Expression,
-        true_target: Any,
-        false_target: Any,
+        true_target: Expression | None,
+        false_target: Expression | None,
         *,
         true_target_idx: int = ...,
         false_target_idx: int = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        condition: Expression = ...,
-        true_target: Any = ...,
-        false_target: Any = ...,
-        true_target_idx: int = ...,
-        false_target_idx: int = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class SideEffectStatement(Statement):
     """A statement wrapping an expression that has side effects (e.g., a function call).
@@ -1440,15 +1435,6 @@ class SideEffectStatement(Statement):
         fp_ret_expr: Expression | None = ...,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        expr: Expression = ...,
-        ret_expr: Expression | None = ...,
-        fp_ret_expr: Expression | None = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class Return(Statement):
     """Return statement: (return expr_a), (return)"""
@@ -1457,13 +1443,6 @@ class Return(Statement):
     def ret_exprs(self) -> Any:
         """Return.ret_exprs"""
     def __init__(self, idx: int | None, ret_exprs: Any, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        ret_exprs: Sequence[Expression] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class CAS(Statement):
     """Atomic compare-and-swap.
@@ -1510,20 +1489,6 @@ class CAS(Statement):
         endness: str,
         **tags: Any,
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        addr: Expression = ...,
-        data_lo: Expression = ...,
-        data_hi: Expression | None = ...,
-        expd_lo: Expression = ...,
-        expd_hi: Expression | None = ...,
-        old_lo: Expression = ...,
-        old_hi: Expression | None = ...,
-        endness: str = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class DirtyStatement(Statement):
     """Wrapper around the original statement, which is usually not convertible (temporarily)."""
@@ -1531,13 +1496,6 @@ class DirtyStatement(Statement):
     def dirty(self) -> Expression:
         """DirtyStatement.dirty"""
     def __init__(self, idx: int | None, dirty: Expression, **tags: Any) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        dirty: Expression = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 class NoOp(Statement):
     """A statement that does nothing. It defines and uses no atoms. It is primarily used as an in-place placeholder for a
@@ -1559,14 +1517,6 @@ class IncompleteSwitchCaseHeadStatement(Statement):
     def __init__(
         self, idx: int | None, switch_variable: Expression, case_addrs: Sequence[SwitchCase], **tags: Any
     ) -> None: ...
-    def copy_with(
-        self,
-        *,
-        idx: int = ...,
-        switch_variable: Expression = ...,
-        case_addrs: Sequence[SwitchCase] = ...,
-        tags: Mapping[str, Any] = ...,
-    ) -> Self: ...
 
 # ---------------------------------------------------------------------------
 # Block-level SSA def/use lists (see native/angr/src/ailment/ssa.rs)

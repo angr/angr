@@ -725,6 +725,7 @@ class State {
 
 		uc_arch arch;
 		uc_mode unicorn_mode;
+		address_t address_mask;
 		bool interrupt_handled;
 		int32_t cgc_random_sysno;
 		uint64_t cgc_random_bbl;
@@ -880,6 +881,10 @@ class State {
 
 		inline simos_t get_simos() const {
 			return simos;
+		}
+
+		inline address_t mask_address(address_t address) const {
+			return address & address_mask;
 		}
 
 		/*

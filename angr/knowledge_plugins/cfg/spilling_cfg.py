@@ -15,12 +15,12 @@ from collections import defaultdict
 from collections.abc import Generator, Iterator
 from typing import TYPE_CHECKING, Literal, TypeGuard, overload
 
-import lmdb
 import networkx
 from archinfo.arch_soot import SootAddressDescriptor
 
 from angr.knowledge_plugins.native_addr import MAX_ADDR, is_native_addr
 from angr.rustylib.cfg.graph import PRESENT_INS_ADDR, PRESENT_JUMPKIND, PRESENT_STMT_IDX, CfgGraph
+from angr.utils.lmdb import lmdb, lmdb_available
 
 from .block_id import BlockID
 from .cfg_node import CFGENode, CFGNode, bytes_mode_of
@@ -786,7 +786,7 @@ class SpillingCFG:
     def _init_paging(self) -> None:
         """Attach the segment backend when a budget is set."""
         g = self._graph
-        if self._segment_budget is None or self._rtdb is None or g.paged:
+        if not lmdb_available or self._segment_budget is None or self._rtdb is None or g.paged:
             return
         g.attach_backend(CFGSegmentStore(self._rtdb), self._segment_budget)
 
@@ -1203,6 +1203,18 @@ class SpillingCFG:
         node_of_id = self._node_of_id
         return [(node_of_id(dst_id), jk) for dst_id, jk in self._graph.out_edges_jumpkinds(idx)]
 
+    def sole_boring_successors(self, addrs: list[int]) -> list[tuple[int, int | None]] | None:
+        """
+        Find the nodes whose only out-edge that is not a fake return is a Boring edge. Each address stands for the
+        first node at the address.
+
+        :return: `(addr, successor address)` for each node that is found, and `(addr, None)` for each address without
+                 a node. None if the nodes of this graph do not have integer addresses.
+        """
+        if self._addr_type != "int":
+            return None
+        return self._graph.sole_boring_successors(addrs)
+
     def predecessors_and_jumpkinds(self, node: CFGNode) -> list[tuple[CFGNode, str | None]]:
         """`(predecessor, jumpkind)` of every in-edge, without building edge-data dicts."""
         idx = self._id_of_node(node)
@@ -1210,6 +1222,18 @@ class SpillingCFG:
             return []
         node_of_id = self._node_of_id
         return [(node_of_id(src_id), jk) for src_id, jk in self._graph.in_edges_jumpkinds(idx)]
+
+    def jump_thunk_addrs(self, target_addr: int, insn_count: int) -> list[int]:
+        """
+        Get the addresses of the blocks that only jump to `target_addr`.
+
+        :param target_addr: The address of the jump target.
+        :param insn_count:  The number of instructions in a block that only has a jump.
+        :return:            The addresses of the blocks.
+        """
+        if self._addr_type != "int":
+            return []
+        return self._graph.jump_thunk_addrs(target_addr, insn_count)
 
     @property
     def in_edges(self) -> _InEdgeView:

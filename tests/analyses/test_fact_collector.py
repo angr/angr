@@ -53,6 +53,36 @@ class TestFactCollector(unittest.TestCase):
         # ret 8
         self.assertEqual(self._collect_shellcode_facts(bytes.fromhex("c20800"), arch="x86").extra_pop, 8)
 
+    def test_fp_return_hints(self):
+        xmm0_offset, xmm0_size = archinfo.ArchAMD64().registers["xmm0"]
+        xmm0_range = xmm0_offset, xmm0_offset + xmm0_size
+
+        # movaps xmm0, xmm1; ret
+        hints = self._collect_shellcode_facts(bytes.fromhex("0f28c1c3")).fp_return_hints(xmm0_range)
+        assert hints is not None
+        assert hints.writer_blocks == {0x400000}
+        assert hints.ret_callees == []
+        assert hints.narrows_float is False
+
+        # mov eax, 1; ret
+        hints = self._collect_shellcode_facts(bytes.fromhex("b801000000c3")).fp_return_hints(xmm0_range)
+        assert hints is not None
+        assert hints.writer_blocks == set()
+        assert hints.narrows_float is False
+
+        # cvtsd2ss xmm0, xmm0; ret
+        hints = self._collect_shellcode_facts(bytes.fromhex("f20f5ac0c3")).fp_return_hints(xmm0_range)
+        assert hints is not None
+        assert hints.writer_blocks == {0x400000}
+        assert hints.narrows_float is True
+
+        # caller: call callee; ret. callee: movaps xmm0, xmm1; ret
+        code = bytes.fromhex("e80b000000c3") + b"\xcc" * 10 + bytes.fromhex("0f28c1c3")
+        hints = self._collect_shellcode_facts(code).fp_return_hints(xmm0_range)
+        assert hints is not None
+        assert hints.writer_blocks == set()
+        assert hints.ret_callees == [0x400010]
+
     def test_retval_from_callee_prototype_of_flavor(self):
         # caller: call callee; ret. callee: mov eax, 1; ret
         code = bytes.fromhex("e80b000000c3") + b"\xcc" * 10 + bytes.fromhex("b801000000c3")

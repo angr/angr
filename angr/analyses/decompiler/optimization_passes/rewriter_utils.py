@@ -99,7 +99,5 @@ def replace_argument_pairs(call: Call, callback) -> Call:
             queue.insert(0, next_arg)
     if changed:
         new_args.extend(queue)
-        new_call = call.copy()
-        new_call.args = new_args
-        return new_call
+        return Call(call.idx, call.target, new_args, bits=call.bits, arg_vvars=call.arg_vvars, **call.tags)
     return call

@@ -119,7 +119,7 @@ class CallSiteMaker:
             self.result_block = self.block
             return
 
-        if isinstance(call_expr.target, str):
+        if isinstance(call_expr.target, Expr.Symbol):
             # custom function calls
             self.result_block = self.block
             return
@@ -426,20 +426,18 @@ class CallSiteMaker:
             ret_type_bits = prototype.returnty.with_arch(self.project.arch).size
             if ret_type_bits is not None:
                 # Narrow the return expression to match the prototype's return type
-                if (
-                    ret_expr is not None
-                    and not isinstance(ret_expr, Expr.VirtualVariable)
-                    and ret_expr.bits > ret_type_bits
-                ):
-                    ret_expr = ret_expr.copy()
-                    ret_expr.bits = ret_type_bits
-                if (
-                    fp_ret_expr is not None
-                    and not isinstance(fp_ret_expr, Expr.VirtualVariable)
-                    and fp_ret_expr.bits > ret_type_bits
-                ):
-                    fp_ret_expr = fp_ret_expr.copy()
-                    fp_ret_expr.bits = ret_type_bits
+                if isinstance(ret_expr, Expr.Register) and ret_expr.bits > ret_type_bits:
+                    ret_expr = Expr.Register(ret_expr.idx, ret_expr.reg_offset, ret_type_bits, **ret_expr.tags)
+                elif isinstance(ret_expr, Expr.ComboRegister) and ret_expr.bits > ret_type_bits:
+                    ret_expr = Expr.ComboRegister(ret_expr.idx, ret_expr.registers, bits=ret_type_bits, **ret_expr.tags)
+                if isinstance(fp_ret_expr, Expr.Register) and fp_ret_expr.bits > ret_type_bits:
+                    fp_ret_expr = Expr.Register(
+                        fp_ret_expr.idx, fp_ret_expr.reg_offset, ret_type_bits, **fp_ret_expr.tags
+                    )
+                elif isinstance(fp_ret_expr, Expr.ComboRegister) and fp_ret_expr.bits > ret_type_bits:
+                    fp_ret_expr = Expr.ComboRegister(
+                        fp_ret_expr.idx, fp_ret_expr.registers, bits=ret_type_bits, **fp_ret_expr.tags
+                    )
 
         tags = call_expr.tags.copy()
         tags.pop("arg_vvars", None)
@@ -465,12 +463,21 @@ class CallSiteMaker:
                 hidden_result = None
         if isinstance(last_stmt, Stmt.Assignment):
             if not new_call.bits:
-                new_call.bits = last_stmt.src.bits
+                new_call = Expr.Call(
+                    call_expr.idx, call_expr.target, args=args, bits=last_stmt.src.bits, arg_vvars=arg_vvars, **tags
+                )
             new_stmt = Stmt.Assignment(last_stmt.idx, last_stmt.dst, new_call, **last_stmt.tags)
         elif stack_result is not None:
             # the callee leaves its result in the caller's frame (Go's ABI0): the call defines that slot
             sp_offset, size = stack_result
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = Expr.Call(
+                call_expr.idx,
+                call_expr.target,
+                args=args,
+                bits=size * self.project.arch.byte_width,
+                arg_vvars=arg_vvars,
+                **tags,
+            )
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 Expr.StackBaseOffset(self._atom_idx(), self.project.arch.bits, sp_offset),
@@ -484,7 +491,14 @@ class CallSiteMaker:
             ptr_loc, size = hidden_result
             if ret_expr is not None:
                 new_stmts.append(Stmt.Assignment(self._atom_idx(), ret_expr, self._reg_expr(ptr_loc, tags), **tags))
-            new_call.bits = size * self.project.arch.byte_width
+            new_call = Expr.Call(
+                call_expr.idx,
+                call_expr.target,
+                args=args,
+                bits=size * self.project.arch.byte_width,
+                arg_vvars=arg_vvars,
+                **tags,
+            )
             new_stmt = Stmt.Store(
                 call_expr.idx,
                 self._reg_expr(ptr_loc, tags),
@@ -496,9 +510,13 @@ class CallSiteMaker:
         else:
             if not new_call.bits:
                 if ret_expr is not None:
-                    new_call.bits = ret_expr.bits
+                    new_call = Expr.Call(
+                        call_expr.idx, call_expr.target, args=args, bits=ret_expr.bits, arg_vvars=arg_vvars, **tags
+                    )
                 elif fp_ret_expr is not None:
-                    new_call.bits = fp_ret_expr.bits
+                    new_call = Expr.Call(
+                        call_expr.idx, call_expr.target, args=args, bits=fp_ret_expr.bits, arg_vvars=arg_vvars, **tags
+                    )
             new_stmt = Stmt.SideEffectStatement(
                 call_expr.idx,
                 new_call,

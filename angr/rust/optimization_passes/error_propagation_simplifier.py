@@ -132,19 +132,31 @@ class ErrorPropagationWalker(SequenceWalker):
                 varid = node.scrutinee.varid
                 original = self.context.varid_to_assignment[varid]
                 assignment = self.context.assignment_updates.get(varid, (original, original))[1]
-                assignment = assignment.copy_with(src=copy_expr_with_tags(assignment.src, propagates_error=True))
+                assignment = Assignment(
+                    assignment.idx,
+                    assignment.dst,
+                    copy_expr_with_tags(assignment.src, propagates_error=True),
+                    **assignment.tags,
+                )
 
                 if new_dst_vvar and self._is_dead_assignment(new_dst_vvar, node, err_node):
                     self.dead_assignments.add(assignment)
                     new_dst_vvar = None
 
                 if new_dst_vvar:
-                    assignment = assignment.copy_with(dst=new_dst_vvar)
+                    assignment = Assignment(assignment.idx, new_dst_vvar, assignment.src, **assignment.tags)
                 self.context.assignment_updates[varid] = original, assignment
                 new_ok_node = super()._handle(ok_node)
                 return new_ok_node or ok_node
             if isinstance(node.scrutinee, Call):
-                node.scrutinee.tags["propagates_error"] = True  # pyright: ignore[reportGeneralTypeIssues]
+                node.scrutinee = Call(
+                    node.scrutinee.idx,
+                    node.scrutinee.target,
+                    node.scrutinee.args,
+                    bits=node.scrutinee.bits,
+                    arg_vvars=node.scrutinee.arg_vvars,
+                    **{**node.scrutinee.tags, "propagates_error": True},
+                )
                 new_ok_node = super()._handle(ok_node)
                 return new_ok_node or ok_node
 

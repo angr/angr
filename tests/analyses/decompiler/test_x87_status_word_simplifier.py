@@ -21,6 +21,7 @@ from angr.ailment.expression import (
     Expression,
     Load,
     Phi,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -127,7 +128,7 @@ class TestX87StatusWordSimplifier(unittest.TestCase):
 
     def test_fxam_in_another_block(self):
         # and ah, 0x45; cmp ah, 1 on the status word of fxam: isnan(a)
-        sw = _binop(BinaryOpKind.Shr, Call(None, "__fxam", args=[self.a], bits=32), Const(None, 8, 8))
+        sw = _binop(BinaryOpKind.Shr, Call(None, Symbol(None, "__fxam"), args=[self.a], bits=32), Const(None, 8, 8))
         blocks = {
             A: [Assignment(None, _vv(1), sw), _jump(B)],
             B: [_cond_jump(_cmp_const(BinaryOpKind.CmpEQ, _masked(_vv(1), 0x45), 0x01))],

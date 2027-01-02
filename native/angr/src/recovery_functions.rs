@@ -10,19 +10,23 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyString};
 use rustc_hash::FxHashMap;
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_core::{ChangeCursor, ChangeLog, FunctionIndex, NetChanges};
 use crate::function_graph::{
     EdgeKind, EndpointKind, FunctionGraph, NodeKind, PRESENT_CONFIRMED, PRESENT_INS_ADDR,
     PRESENT_OUTSIDE, PRESENT_STMT_IDX, PRESENT_TYPE, SiteKind,
 };
+use crate::gil_yield::GilYield;
 use crate::ordered_map::OrderedMap;
 use crate::shared_borrow::SharedBorrow;
 
@@ -60,25 +64,33 @@ pub enum InfoValue {
     Other(Py<PyAny>),
 }
 
-impl InfoValue {
-    pub(crate) fn from_py(obj: &Bound<'_, PyAny>) -> Self {
+impl<'py> FromPyObject<'_, 'py> for InfoValue {
+    type Error = Infallible;
+
+    fn extract(obj: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
         if let Ok(b) = obj.cast::<PyBool>() {
-            return InfoValue::Bool(b.is_true());
+            return Ok(InfoValue::Bool(b.is_true()));
         }
         if let Ok(i) = obj.cast::<PyInt>()
             && let Ok(v) = i.extract::<i64>()
         {
-            return InfoValue::Int(v);
+            return Ok(InfoValue::Int(v));
         }
         if let Ok(s) = obj.cast::<PyString>()
             && let Ok(v) = s.to_str()
         {
-            return InfoValue::Str(v.to_owned());
+            return Ok(InfoValue::Str(v.to_owned()));
         }
-        InfoValue::Other(obj.clone().unbind())
+        Ok(InfoValue::Other(obj.to_owned().unbind()))
     }
+}
 
-    pub(crate) fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+impl<'py> IntoPyObject<'py> for &InfoValue {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
         Ok(match self {
             InfoValue::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
             InfoValue::Int(i) => i.into_pyobject(py)?.into_any(),
@@ -857,7 +869,7 @@ pub struct RecoveryFunctions {
     pub callgraph: CallGraph,
     /// `factory(addr, syscall)` creates a missing function (and its record) on the Python side.
     pub factory: Option<Py<PyAny>>,
-    /// Lets the store create a missing function by itself when nothing but its address determines its record.
+    /// The data for creating missing plain functions without the factory.
     pub plain: Option<PlainFactory>,
     /// Opt-in log of function additions and removals.
     pub changes: ChangeLog,
@@ -867,8 +879,23 @@ pub struct RecoveryFunctions {
     python_calls: AtomicU64,
 }
 
-/// What tells whether a missing function is plain: no label, no hook, not a syscall address, and in an object whose
-/// binary name and PLT stubs the index has cached.
+impl Drop for RecoveryFunctions {
+    fn drop(&mut self) {
+        if self.funcs.len() >= BACKGROUND_DROP_MIN_LEN {
+            drop_in_background((
+                std::mem::take(&mut self.funcs),
+                std::mem::take(&mut self.callgraph),
+                std::mem::take(&mut self.nonreturning),
+                std::mem::take(&mut self.unknown_returning),
+            ));
+        }
+    }
+}
+
+/// The data for creating plain functions.
+///
+/// A plain function is neither hooked nor a syscall, and the index has cached the binary name and the PLT stubs of its
+/// object. We use the label of a plain function as its name.
 pub struct PlainFactory {
     labels: Py<PyAny>,
     hooks: Py<PyAny>,
@@ -1259,12 +1286,18 @@ impl RecoveryFunctions {
                 plain.index.clone_ref(py),
             )
         };
-        if labels.bind(py).contains(addr)?
-            || hooks.bind(py).contains(addr)?
-            || is_syscall_addr.bind(py).call1((addr,))?.is_truthy()?
-        {
+        if hooks.bind(py).contains(addr)? || is_syscall_addr.bind(py).call1((addr,))?.is_truthy()? {
             return Ok(false);
         }
+        let label = labels.bind(py).call_method1(intern!(py, "get"), (addr,))?;
+        let label = if label.is_none() {
+            None
+        } else {
+            let Ok(label) = label.cast_into::<PyString>() else {
+                return Ok(false);
+            };
+            Some(label.to_str()?.to_owned())
+        };
         let mut index = index.bind(py).shared_mut()?;
         let Some(is_plt) = index.plt_cached(addr) else {
             return Ok(false);
@@ -1274,7 +1307,8 @@ impl RecoveryFunctions {
             return Ok(false);
         }
         let binary_name = binary_name.map(str::to_owned);
-        let name = format!("sub_{addr:x}");
+        let is_default_name = label.is_none();
+        let name = label.unwrap_or_else(|| format!("sub_{addr:x}"));
         let binary_name = slf.shared_mut()?.shared_binary_name(binary_name);
         {
             let mut this = slf.shared_mut()?;
@@ -1282,7 +1316,7 @@ impl RecoveryFunctions {
             let rec = this.rec_mut(addr)?;
             rec.is_plt = is_plt;
             rec.name = name.clone();
-            rec.is_default_name = true;
+            rec.is_default_name = is_default_name;
             rec.binary_name = binary_name;
             this.update_returning_sets(addr, None);
         }
@@ -1332,9 +1366,9 @@ impl RecoveryFunctions {
         self.factory = Some(factory);
     }
 
-    /// Lets the store create missing plain functions without the factory. `labels` and `hooks` are the containers of
-    /// labelled and hooked addresses, `is_syscall_addr(addr)` tells syscall addresses, and `index` is the index of
-    /// the function manager.
+    /// Lets the store create missing plain functions without the factory. `labels` is the labels plugin, `hooks` is
+    /// the container of hooked addresses, `is_syscall_addr(addr)` returns whether an address is a syscall, and `index`
+    /// is the index of the function manager.
     pub fn set_plain_factory(
         &mut self,
         labels: Py<PyAny>,
@@ -1392,7 +1426,7 @@ impl RecoveryFunctions {
         rec.returning = returning;
         for (k, v) in info.iter() {
             rec.info
-                .insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
+                .insert(k.cast::<PyString>()?.to_str()?, v.extract()?);
         }
         self.funcs.insert(addr, rec);
         self.changes.record(addr, true);
@@ -1492,15 +1526,28 @@ impl RecoveryFunctions {
 
     /// Drops the graph of every function and the callgraph; all functions then share one empty graph. For a store
     /// that is only read for its addresses and flags from here on.
-    pub fn drop_graphs(&mut self, py: Python<'_>) -> PyResult<()> {
+    pub fn drop_graphs(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
         let empty = FunctionGraph::untracked(py, FunctionGraph::new(0))?;
-        for rec in self.funcs.values_mut() {
-            rec.graph = empty.clone_ref(py);
-            rec.generation += 1;
-            rec.log = Vec::new();
-            rec.log_enabled = false;
+        let mut graphs = Vec::new();
+        let callgraph = {
+            let mut this = slf.shared_mut()?;
+            graphs.reserve_exact(this.funcs.len());
+            for rec in this.funcs.values_mut() {
+                graphs.push(std::mem::replace(&mut rec.graph, empty.clone_ref(py)));
+                rec.generation += 1;
+                rec.log = Vec::new();
+                rec.log_enabled = false;
+            }
+            std::mem::take(&mut this.callgraph)
+        };
+        // We free the graphs after the borrow ends so that other threads can use the store in the meantime
+        py.detach(|| drop(callgraph));
+        let mut gil = GilYield::new(py)?;
+        for graph in graphs {
+            drop(graph);
+            gil.poll(py);
         }
-        self.callgraph = CallGraph::default();
         Ok(())
     }
 
@@ -1625,14 +1672,12 @@ impl RecoveryFunctions {
         self.rec(addr)?
             .info
             .get(key)
-            .map(|v| v.to_py(py).map(Bound::unbind))
+            .map(|v| v.into_pyobject(py).map(Bound::unbind))
             .transpose()
     }
 
-    pub fn info_set(&mut self, addr: u64, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.rec_mut(addr)?
-            .info
-            .insert(key, InfoValue::from_py(value));
+    pub fn info_set(&mut self, addr: u64, key: &str, value: InfoValue) -> PyResult<()> {
+        self.rec_mut(addr)?.info.insert(key, value);
         Ok(())
     }
 
@@ -1661,7 +1706,7 @@ impl RecoveryFunctions {
     pub fn info_dict<'py>(&self, py: Python<'py>, addr: u64) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in self.rec(addr)?.info.iter() {
-            d.set_item(k, v.to_py(py)?)?;
+            d.set_item(k, v)?;
         }
         Ok(d)
     }
@@ -1669,7 +1714,7 @@ impl RecoveryFunctions {
     pub fn info_replace(&mut self, addr: u64, info: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut map = InfoMap::with_capacity(info.len());
         for (k, v) in info.iter() {
-            map.insert(k.cast::<PyString>()?.to_str()?, InfoValue::from_py(&v));
+            map.insert(k.cast::<PyString>()?.to_str()?, v.extract()?);
         }
         self.rec_mut(addr)?.info = map;
         Ok(())

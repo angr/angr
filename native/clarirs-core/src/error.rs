@@ -3,7 +3,7 @@ use std::sync::PoisonError;
 use clarirs_num::BitVecError;
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ClarirsError {
     #[error("Cache lock poisoned")]
     CacheLockPoisoned,

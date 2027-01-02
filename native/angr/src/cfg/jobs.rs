@@ -27,6 +27,7 @@ use crate::cfg::graph::{CfgGraph, FLAG_SYSCALL, FLAG_THUMB};
 use crate::cfg::mirror::HookMirror;
 use crate::cfg::scan::{LoaderSnapshot, Snapshot};
 use crate::function_graph::{FunctionGraph, NodeKind};
+use crate::gil_yield::GilYield;
 use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
 use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{IJK_INVALID, JUMPKIND_NAMES};
@@ -1811,12 +1812,15 @@ impl ScanState {
             return Ok(None);
         }
         let finished = accounting.finished();
-        let store = ctx.store.bind(py).shared()?;
         let mut candidates = Vec::new();
         let mut newly_completed = Vec::new();
+        let mut gil = GilYield::new(py)?;
         for &f in &finished {
+            gil.poll(py);
             if completed.insert(f) {
                 newly_completed.push(f);
+                // Other threads may modify the store while the GIL is released, so this borrow must end before `poll`
+                let store = ctx.store.bind(py).shared()?;
                 if let Some(rec) = store.funcs.get(&f)
                     && let Ok(mut graph) = rec.graph.bind(py).try_borrow_mut()
                 {

@@ -7,8 +7,6 @@ import types
 from collections import defaultdict
 from types import TracebackType
 
-import mulpyplexer
-
 from angr import claripy
 
 from .errors import AngrError, SimError, SimMergeError, SimulationManagerError, SimUnsatError
@@ -33,7 +31,6 @@ class SimulationManager:
     different stashes of states at different rates, then merge them together.
 
     Stashes can be accessed as attributes (i.e. .active).
-    A mulpyplexed stash can be retrieved by prepending the name with `mp_`, e.g. `.mp_active`.
     A single state from the stash can be retrieved by prepending the name with `one_`, e.g. `.one_active`.
 
     Note that you shouldn't usually be constructing SimulationManagers directly - there is a convenient shortcut for
@@ -183,13 +180,7 @@ class SimulationManager:
     one_found: SimState
 
     def __dir__(self):
-        return (
-            list(self.__dict__)
-            + dir(type(self))
-            + list(self._stashes)
-            + ["one_" + stash for stash in self._stashes]
-            + ["mp_" + stash for stash in self._stashes]
-        )
+        return list(self.__dict__) + dir(type(self)) + list(self._stashes) + ["one_" + stash for stash in self._stashes]
 
     @property
     def errored(self) -> list[ErrorRecord]:
@@ -198,16 +189,6 @@ class SimulationManager:
     @property
     def stashes(self) -> defaultdict[str, list[SimState]]:
         return self._stashes
-
-    def mulpyplex(self, *stashes):
-        """
-        Mulpyplex across several stashes.
-
-        :param stashes: the stashes to mulpyplex
-        :return: a mulpyplexed list of states from the stashes in question, in the specified order
-        """
-
-        return mulpyplexer.MP(list(itertools.chain.from_iterable(self._stashes[s] for s in stashes)))
 
     def copy(self, deep=False):  # pylint: disable=arguments-differ
         """
@@ -837,10 +818,6 @@ class SimulationManager:
             return self._stashes[stash]
         if stash == SimulationManager.ALL:
             return list(itertools.chain.from_iterable(self._stashes.values()))
-        if stash == "mp_" + SimulationManager.ALL:
-            return mulpyplexer.MP(self._fetch_states(stash=SimulationManager.ALL))
-        if stash.startswith("mp_"):
-            return mulpyplexer.MP(self._stashes.get(stash[3:], []))
         if stash.startswith("one_"):
             return self._stashes.get(stash[4:], [None])[0]
         raise AttributeError(f"No such stash: {stash}")

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from angr import ailment
 from angr.ailment import AILBlockRewriter, AILBlockViewer, Block, Expression
-from angr.ailment.expression import ITE, Atom, Call, Load, VirtualVariable
+from angr.ailment.expression import ITE, Atom, Call, Load, MultiStatementExpression, VirtualVariable
 from angr.ailment.statement import Assignment, Return, Statement
 from angr.analyses.decompiler.sequence_walker import SequenceWalker
 from angr.analyses.decompiler.structurer_nodes import (
@@ -20,9 +20,6 @@ from angr.analyses.decompiler.structurer_nodes import (
 )
 from angr.utils.ail import is_phi_assignment
 from angr.utils.ssa import VVarUsesCollector
-
-if TYPE_CHECKING:
-    from angr.ailment.expression import MultiStatementExpression
 
 
 class LocationBase:
@@ -504,13 +501,14 @@ class InterferenceChecker(SequenceWalker):
             if (
                 isinstance(stmt, Assignment)
                 and isinstance(stmt.src, ailment.Expr.Call)
-                and not isinstance(stmt.src.target, str)
+                and not isinstance(stmt.src.target, ailment.Expr.Symbol)
             ):
                 the_call = stmt.src
-            elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and not isinstance(stmt.expr.target, str):
+            elif isinstance(stmt, ailment.Stmt.SideEffectStatement) and not isinstance(
+                stmt.expr.target, ailment.Expr.Symbol
+            ):
                 the_call = stmt.expr
             if the_call is not None:
-                assert isinstance(the_call.target, ailment.Expr.Expression)
                 spotter.walk_expression(the_call.target)
                 if the_call.args:
                     for arg in the_call.args:
@@ -659,10 +657,7 @@ class ExpressionReplacer(AILBlockRewriter):
             if not new_statements:
                 # it is no longer a multi-statement expression
                 return new_expr  # type: ignore
-            expr_ = expr.copy()
-            expr_.expr = new_expr
-            expr_.stmts = new_statements
-            return expr_
+            return MultiStatementExpression(expr.idx, new_statements, new_expr, **expr.tags)
         return expr
 
     def _handle_Assignment(self, stmt_idx: int, stmt: Assignment, block: Block | None):

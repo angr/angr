@@ -20,7 +20,9 @@ use pyo3::sync::MutexExt;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefReference};
 use rustc_hash::FxHashMap;
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_graph::FunctionGraph;
+use crate::gil_yield::GilYield;
 use crate::memory_data::MemoryDataStore;
 
 pub const KIND_PYOBJ: u8 = 0;
@@ -375,8 +377,8 @@ impl Inner {
         r
     }
 
-    /// `CFBlanket._mark_unknowns_core` for the region [min_addr, max_addr).
-    fn mark_unknowns(
+    /// The start of `CFBlanket._mark_unknowns_core` for the region [min_addr, max_addr).
+    fn mark_unknowns_begin(
         &mut self,
         py: Python<'_>,
         min_addr: u64,
@@ -384,7 +386,7 @@ impl Inner {
         region: u32,
         want: bool,
         grave: &mut Vec<Src>,
-    ) -> PyResult<()> {
+    ) {
         if !self.floor_key(min_addr).is_some_and(|k| k >= min_addr) {
             let next_addr = match self.ceiling_key(min_addr) {
                 Some(k) if (k as u128) < max_addr => k as u128,
@@ -393,9 +395,23 @@ impl Inner {
             let rec = Self::unknown(region, next_addr - min_addr as u128);
             self.add(py, min_addr, rec, None, want, grave);
         }
+    }
 
-        let mut addr = min_addr as u128;
-        while addr < max_addr {
+    /// Up to `ADD_CHUNK` steps of `CFBlanket._mark_unknowns_core` from the object at `addr`. Returns the address where
+    /// the next call continues.
+    fn mark_unknowns_from(
+        &mut self,
+        py: Python<'_>,
+        mut addr: u128,
+        max_addr: u128,
+        region: u32,
+        want: bool,
+        grave: &mut Vec<Src>,
+    ) -> PyResult<u128> {
+        for _ in 0..ADD_CHUNK {
+            if addr >= max_addr {
+                break;
+            }
             // addr is always a key: see the Python implementation
             let Some(&rec) = self.map.get(&(addr as u64)) else {
                 return Err(PyKeyError::new_err(addr));
@@ -418,7 +434,7 @@ impl Inner {
                 addr = max_addr;
             }
         }
-        Ok(())
+        Ok(addr)
     }
 
     fn purge_cache(&mut self, py: Python<'_>, grave: &mut Vec<Py<PyWeakrefReference>>) {
@@ -529,6 +545,9 @@ fn descs_to_py<'py>(
     Ok((pairs, specs))
 }
 
+/// The number of objects that we add under one lock of the store.
+const ADD_CHUNK: usize = 1024;
+
 /// Adds the time until it is dropped to `CfbStore.t_add`.
 struct AddTimer<'a> {
     store: &'a CfbStore,
@@ -566,6 +585,16 @@ pub struct CfbStore {
     block_type: Py<PyType>,
     md_type: Py<PyType>,
     unknown_type: Py<PyType>,
+}
+
+impl Drop for CfbStore {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.inner.get_mut()
+            && inner.map.len() >= BACKGROUND_DROP_MIN_LEN
+        {
+            drop_in_background(std::mem::take(&mut inner.map));
+        }
+    }
 }
 
 impl CfbStore {
@@ -739,7 +768,9 @@ impl CfbStore {
         want_events: bool,
     ) -> PyResult<()> {
         let mut blocks: Vec<(u64, u32, Option<Py<PyAny>>)> = Vec::new();
+        let mut gil = GilYield::new(py)?;
         for (src, extra) in sources {
+            gil.poll(py);
             if let Ok(graph) = src.cast::<FunctionGraph>() {
                 let graph = graph.borrow();
                 let overrides = extra.cast::<PyDict>().ok();
@@ -774,7 +805,12 @@ impl CfbStore {
         let mut grave = Vec::new();
         {
             let mut s = self.lock(py)?;
-            for (addr, size, bytes) in blocks {
+            for (i, (addr, size, bytes)) in blocks.into_iter().enumerate() {
+                if i % ADD_CHUNK == ADD_CHUNK - 1 && gil.due() {
+                    drop(s);
+                    gil.release(py);
+                    s = self.lock(py)?;
+                }
                 let kind = if bytes.is_some() {
                     KIND_BLOCK_BYTES
                 } else {
@@ -865,15 +901,26 @@ impl CfbStore {
         regions: Vec<(i128, i128, u32)>,
         want_events: bool,
     ) -> PyResult<()> {
-        let mut grave = Vec::new();
-        {
-            let mut s = self.lock(py)?;
-            for (lo, hi, region) in regions {
-                let hi = u128::try_from(hi).unwrap_or(0);
-                s.mark_unknowns(py, to_key(lo)?, hi, region, want_events, &mut grave)?;
+        let mut gil = GilYield::new(py)?;
+        for (lo, hi, region) in regions {
+            let lo = to_key(lo)?;
+            let hi = u128::try_from(hi).unwrap_or(0);
+            let mut grave = Vec::new();
+            self.lock(py)?
+                .mark_unknowns_begin(py, lo, hi, region, want_events, &mut grave);
+            let mut addr = lo as u128;
+            while addr < hi {
+                addr = self.lock(py)?.mark_unknowns_from(
+                    py,
+                    addr,
+                    hi,
+                    region,
+                    want_events,
+                    &mut grave,
+                )?;
+                gil.poll(py);
             }
         }
-        drop(grave);
         Ok(())
     }
 
@@ -902,16 +949,20 @@ impl CfbStore {
                 })
                 .collect()
         };
-        let mut grave = Vec::new();
-        {
-            let mut s = self.lock(py)?;
-            for (addr, size, sort) in recs {
-                let mut rec = Rec::new(KIND_MD, CLASS_MD, size);
-                rec.sort = s.intern_sort(sort.as_deref());
-                s.add(py, addr, rec, None, want_events, &mut grave);
+        let mut gil = GilYield::new(py)?;
+        for chunk in recs.chunks(ADD_CHUNK) {
+            let mut grave = Vec::new();
+            {
+                let mut s = self.lock(py)?;
+                for (addr, size, sort) in chunk {
+                    let mut rec = Rec::new(KIND_MD, CLASS_MD, *size);
+                    rec.sort = s.intern_sort(sort.as_deref());
+                    s.add(py, *addr, rec, None, want_events, &mut grave);
+                }
             }
+            drop(grave);
+            gil.poll(py);
         }
-        drop(grave);
         Ok(())
     }
 

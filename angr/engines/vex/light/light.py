@@ -24,14 +24,16 @@ class VEXMixin(SimEngine):
         self.tmps = None
 
     def __init_handlers(self):
+        # We do not store bound methods, because they create a reference cycle that keeps the block cache alive
+        engine_cls = type(self)
         self._vex_expr_handlers = [None] * pyvex.expr.tag_count
         self._vex_stmt_handlers = [None] * pyvex.stmt.tag_count
         for name, cls in vars(pyvex.expr).items():
             if isinstance(cls, type) and issubclass(cls, pyvex.expr.IRExpr) and cls is not pyvex.expr.IRExpr:
-                self._vex_expr_handlers[cls.tag_int] = getattr(self, "_handle_vex_expr_" + name)
+                self._vex_expr_handlers[cls.tag_int] = getattr(engine_cls, "_handle_vex_expr_" + name)
         for name, cls in vars(pyvex.stmt).items():
             if isinstance(cls, type) and issubclass(cls, pyvex.stmt.IRStmt) and cls is not pyvex.stmt.IRStmt:
-                self._vex_stmt_handlers[cls.tag_int] = getattr(self, "_handle_vex_stmt_" + name)
+                self._vex_stmt_handlers[cls.tag_int] = getattr(engine_cls, "_handle_vex_stmt_" + name)
         assert None not in self._vex_expr_handlers
         assert None not in self._vex_stmt_handlers
 
@@ -48,11 +50,11 @@ class VEXMixin(SimEngine):
 
     def _handle_vex_stmt(self, stmt: pyvex.stmt.IRStmt):
         handler = self._vex_stmt_handlers[stmt.tag_int]
-        handler(stmt)
+        handler(self, stmt)
 
     def _handle_vex_expr(self, expr: pyvex.expr.IRExpr):
         handler = self._vex_expr_handlers[expr.tag_int]
-        result = handler(expr)
+        result = handler(self, expr)
         return self._instrument_vex_expr(result)
 
     def _instrument_vex_expr(self, result):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from angr.ailment import Expr
-from angr.ailment.expression import Call, Convert, VirtualVariable
+from angr.ailment.expression import Call, Convert, Symbol, VirtualVariable
 from angr.analyses.decompiler.variable_map import variable_map_of
 from angr.analyses.decompiler.x87_fsw import evaluate_over_fsw, fsw_predicate
 from angr.engines.vex.claripy.ccall import data
@@ -427,9 +427,9 @@ class X86CCallRewriter(CCallRewriterBase):
                 prototype, returnty_bits = self._win32_tib_prototype(accessor_name)
                 outer_idx = ccall.idx if returnty_bits == ccall.bits else self.ail_manager.next_atom()
                 call_idx = outer_idx if offset == 0 else self.ail_manager.next_atom()
-                call_expr = Call(call_idx, accessor_name, args=[], bits=returnty_bits, **ccall.tags)
+                call_tags = {**ccall.tags, "is_prototype_guessed": False}
+                call_expr = Call(call_idx, Symbol(None, accessor_name), args=[], bits=returnty_bits, **call_tags)
                 variable_map_of(self.ail_manager).set_prototype(call_expr, prototype)
-                call_expr.tags["is_prototype_guessed"] = False
                 if offset in X86_Win32_TIB_Funcs:
                     # fs:[0x18] and fs:[0x30] hold the TEB and PEB self-pointers: the address is &accessor()
                     addr_expr: Expr.Expression = Expr.UnaryOp(

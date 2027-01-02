@@ -13,7 +13,6 @@ from collections.abc import Callable, Generator, Iterator
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 import cle
-import lmdb
 import networkx
 from archinfo.arch_arm import is_arm_arch
 from archinfo.arch_soot import SootMethodDescriptor
@@ -24,15 +23,16 @@ from angr.errors import SimEngineError
 from angr.knowledge_plugins.native_addr import MAX_ADDR, addr_overflow, clamp_irange
 from angr.knowledge_plugins.plugin import KnowledgeBasePlugin
 from angr.protos import function_pb2
-from angr.rustylib import function_record
 from angr.rustylib.function_graph import FunctionGraph, NodeKind
 from angr.rustylib.recovery_functions import CallGraph as NativeCallGraph  # pylint:disable=import-error
+from angr.utils.lmdb import lmdb, lmdb_available
 from angr.utils.smart_cache import SmartLRUCache
 
 from .callgraph import CallGraph
 from .function import Function, FunctionRecord, demangle_function_name
 from .function_index import (
     FLAG_ALIGNMENT,
+    FLAG_PLT,
     FLAG_SIMPROCEDURE,
     FLAG_SYSCALL,
     AnyFunctionIndex,
@@ -42,7 +42,7 @@ from .function_index import (
     make_function_index,
     make_function_index_for_keys,
 )
-from .function_parser import FunctionParser
+from .function_parser import FunctionParser, reused_function_messages
 from .soot_function import SootFunction
 
 if TYPE_CHECKING:
@@ -69,8 +69,15 @@ _missing = object()
 # 5-13% on binaries with 13k-20k functions without lowering its peak RSS: the scan-time store holds every function.
 DEFAULT_FUNCTION_CACHE_LIMIT = 50_000
 
+# The maximum number of meta-only copies of spilled functions in memory
+META_FUNCTION_CACHE_LIMIT = 2_000
+
 # a global flag to disable SpillingFunctionDict usage; mainly for testing purposes
-USE_SPILLING_FUNCTION_DICT = os.environ.get("USE_SPILLING_FUNCTION_DICT", "True").lower() not in ("0", "false", "no")
+USE_SPILLING_FUNCTION_DICT = lmdb_available and os.environ.get("USE_SPILLING_FUNCTION_DICT", "True").lower() not in (
+    "0",
+    "false",
+    "no",
+)
 
 
 class FunctionDictBase[K: (int, SootMethodDescriptor)]:
@@ -318,7 +325,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         self._spilled_keys: set[K] = set()
 
         self._meta_func_cache: LRUCache[K, Function] = SmartLRUCache(
-            maxsize=cache_limit, evict=self._meta_func_cache_evicted
+            maxsize=min(cache_limit, META_FUNCTION_CACHE_LIMIT), evict=self._meta_func_cache_evicted
         )
         self._funcsdb: str | None = None
         self._db_batch_size: int = db_batch_size
@@ -387,7 +394,9 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
             make_function_index_for_keys(state["items"]) if state["items"] else make_function_index(self._key_types)
         )
 
-        self._meta_func_cache = SmartLRUCache(maxsize=self._cache_limit, evict=self._meta_func_cache_evicted)
+        self._meta_func_cache = SmartLRUCache(
+            maxsize=min(self._cache_limit, META_FUNCTION_CACHE_LIMIT), evict=self._meta_func_cache_evicted
+        )
         self._funcsdb = None
         self._eviction_enabled = True
         self._loading_from_lmdb = False
@@ -622,6 +631,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
         spilled function is read from LMDB without being loaded into the cache, and the LRU order is left alone.
         """
         out: list[tuple[FunctionGraph, bool] | None] = []
+        messages = reused_function_messages()
         with self._lock, contextlib.ExitStack() as stack:
             txn = None if self._funcsdb is None else stack.enter_context(self.rtdb.begin_txn(self._funcsdb))
             for addr in addrs:
@@ -633,7 +643,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if value is None:
                     out.append(None)
                     continue
-                cmsg = function_pb2.Function()  # type: ignore  # pylint:disable=no-member
+                cmsg = next(messages)
                 cmsg.ParseFromString(value)
                 if not cmsg.graph_blob:
                     out.append(None)
@@ -647,11 +657,6 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 entry = func._graph, func.is_simprocedure or func.is_syscall or func.is_plt
             graphs.append(entry)
         return graphs
-
-    # The number of the `alignment` field of Function in function.proto.
-    # We use this number to set the field in a stored function without parsing the function.
-    # Remember to update this number if the number of the `alignment` field changes.
-    _ALIGNMENT_FIELD = 14
 
     def mark_alignments(self, addrs: list[K]) -> None:
         """
@@ -673,6 +678,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 self[addr].is_alignment = True
         if not spilled:
             return
+        messages = reused_function_messages()
         while True:
             missing = []
             try:
@@ -683,7 +689,10 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                         if value is None:
                             missing.append(addr)
                         else:
-                            txn.put(key, function_record.set_bool(value, self._ALIGNMENT_FIELD, True))
+                            cmsg = next(messages)
+                            cmsg.ParseFromString(value)
+                            cmsg.alignment = True
+                            txn.put(key, cmsg.SerializeToString())
                 break
             except lmdb.MapFullError:
                 if not self.rtdb.increase_lmdb_map_size():
@@ -786,9 +795,12 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
 
         :return: True if at least one function was successfully evicted, False otherwise.
         """
-        with self._lock:
-            evicted_any = False
-            while self.cached_count > self._cache_limit:
+        evicted_any = False
+        while True:
+            # Other threads can take the lock between two batches
+            with self._lock:
+                if self.cached_count <= self._cache_limit:
+                    break
                 # evict in batches, but keep the most recently used half of the cache: callers may still be holding
                 # on to recently loaded functions (e.g. a small cache_limit with a large batch size would otherwise
                 # evict a function right after loading it)
@@ -796,7 +808,7 @@ class SpillingFunctionDict(UserDict[K, Function], FunctionDictBase[K]):
                 if self._evict_n(n) == 0:
                     break
                 evicted_any = True
-            return evicted_any
+        return evicted_any
 
     def _evict_n(self, n: int) -> int:
         """
@@ -1226,7 +1238,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
                 func.local_block_count(),
                 func.from_signature,
                 func.name,
-                function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
+                function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt),
             )
             if func.tags:
                 self._func_tags[addr] = func.tags
@@ -1328,7 +1340,10 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         with open(filepath, "w", encoding="utf-8") as f:
             f.writelines(f"{src:#x}\tDirectEdge\t{dst:#x}\n" for src, dst in self.callgraph.edges())
 
-    def is_plt_cached(self, addr: int) -> bool:
+    def is_plt_stub_addr(self, addr: int) -> bool:
+        """
+        Whether the loader lists an address as a PLT stub. A new function at a PLT stub address is a PLT function.
+        """
         if addr_overflow(addr):
             return False
         cached = self._index.plt_cached(addr)
@@ -1405,11 +1420,11 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
 
     def set_function_flag(self, addr: K, flag: int, v: bool) -> None:
         """
-        Update one cached flag of a function. Called by the setters of Function.is_syscall, Function.is_simprocedure
-        and Function.is_alignment.
+        Update one cached flag of a function. Called by the setters of Function.is_syscall, Function.is_simprocedure,
+        Function.is_alignment and Function.is_plt.
 
         :param addr:    Address of the function.
-        :param flag:    FLAG_SYSCALL, FLAG_SIMPROCEDURE or FLAG_ALIGNMENT.
+        :param flag:    FLAG_SYSCALL, FLAG_SIMPROCEDURE, FLAG_ALIGNMENT or FLAG_PLT.
         :param v:       The new value of the flag.
         """
         self._index.set_flag(addr, flag, v)
@@ -1425,7 +1440,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func = self._function_map.get(addr, None, meta_only=True)
             if func is None:
                 return False
-            flags = function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment)
+            flags = function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt)
             self._index.set_flags(addr, flags)
         return bool(flags & flag)
 
@@ -1446,6 +1461,12 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
         Whether a function is an alignment function, without loading the Function object.
         """
         return self._flag_cached(addr, FLAG_ALIGNMENT)
+
+    def is_plt_cached(self, addr: K) -> bool:
+        """
+        Whether a function is a PLT function, without loading the Function object.
+        """
+        return self._flag_cached(addr, FLAG_PLT)
 
     def get_binary_name_cached(self, addr: int) -> str | None:
         if addr_overflow(addr):
@@ -1817,7 +1838,7 @@ class FunctionManager[K: (int, SootMethodDescriptor)](KnowledgeBasePlugin, colle
             func.local_block_count(),
             func.from_signature,
             func.name,
-            function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment),
+            function_flags(func.is_syscall, func.is_simprocedure, func.is_alignment, func.is_plt),
         )
 
         self.set_func_tags(addr, func.tags)

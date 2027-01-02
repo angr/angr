@@ -1,6 +1,7 @@
 # pylint:disable=line-too-long,multiple-statements
 from __future__ import annotations
 
+import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -46,6 +47,7 @@ from angr.knowledge_plugins.cfg import CFGENode, CFGModel, CFGNode, IndirectJump
 from angr.knowledge_plugins.cfg.spilling_cfg import block_key_to_addr, block_key_to_size, get_block_key
 from angr.knowledge_plugins.functions.function import Function, FunctionRecord
 from angr.knowledge_plugins.functions.function_manager import FunctionManager
+from angr.knowledge_plugins.functions.function_parser import reused_function_messages
 from angr.knowledge_plugins.functions.recovery import RecoveryFunctionManager
 from angr.knowledge_plugins.functions.soot_function import SootFunction
 from angr.procedures.procedure_dict import SIM_PROCEDURES
@@ -1519,8 +1521,14 @@ class CFGBase(Analysis):
                     end_addr_to_nodes[key_to_find] = delay_slot_nodes
                 else:
                     del end_addr_to_nodes[key_to_find]
+                late_node = smallest_nodes.get(key_to_find)
                 # make sure the smallest node is stored in end_addresses
                 smallest_nodes[key_to_find] = smallest_node
+                if late_node is not None and late_node not in all_nodes and late_node.instruction_addrs:
+                    # We made another node with the same end address before we normalized all_nodes, and it can overlap the
+                    # smallest node. For example, we split the node at 0x4ede60 in mips64/libc.so.6 at 0x4ede68 before we
+                    # compare the nodes at 0x4ede5c and 0x4ede64, which also end at 0x4ede68.
+                    end_addr_to_nodes[key_to_find] += [late_node, smallest_node]
 
                 # corner case
                 # sometimes two overlapping blocks may not end at the instruction. this might happen when one of the
@@ -2392,6 +2400,8 @@ class CFGBase(Analysis):
     _RTDB_RELEASE_CHUNKS = 4
     # after how many functions read from the RuntimeDb a pass over the functions releases its mapped pages
     _RTDB_RELEASE_READS = 1024
+    # after how many starts a traversal of _make_functions_in_rust() reports its progress and may release the GIL
+    _TRAVERSAL_PROGRESS_STARTS = 800
 
     def _functions_builder(self, tmp_functions: FunctionManager) -> FunctionsBuilder | None:  # pylint:disable=unused-argument
         """
@@ -2409,15 +2419,17 @@ class CFGBase(Analysis):
         """
         progress_on = self._show_progressbar or self._progress_callback is not None
         low_priority = self._low_priority
+        progress_starts = self._TRAVERSAL_PROGRESS_STARTS
 
         def _progress(lo: float, hi: float, count: int):
             if not progress_on and not low_priority:
                 return None
 
             def _on_start(i: int) -> None:
-                # what the Python traversal loop does before each start
+                if i % progress_starts:
+                    return
                 if low_priority:
-                    self._release_gil(i, 800, 0.000001)
+                    self._release_gil(i, progress_starts, 0.000001)
                 if progress_on:
                     self._update_progress(lo + (hi - lo) * (i * 1.0 / count))
 
@@ -2428,8 +2440,8 @@ class CFGBase(Analysis):
             tmp_functions.release_graphs()
 
         has_return = self.model._block_addrs_with_return
-        start_keys = [fn.key for fn in sorted(function_nodes, key=lambda n: n.addr)]
-        function_nodes.clear()
+        # `traverse` visits the start keys in the order of their addresses
+        start_keys = [function_nodes.pop().key for _ in range(len(function_nodes))]
         builder.traverse(start_keys, has_return, _progress(50.0, 90.0, len(start_keys)))
         del start_keys
 
@@ -2486,7 +2498,7 @@ class CFGBase(Analysis):
         project = self.project
         records = []
         for addr, graph, syscall, simproc, plt, ret, info in funcs:
-            if fm.is_plt_cached(addr) if plt is None else plt:
+            if fm.is_plt_stub_addr(addr) if plt is None else plt:
                 plt_addrs.add(addr)
             normalized = (
                 prenormalize
@@ -2558,6 +2570,7 @@ class CFGBase(Analysis):
         plt_addrs: set[int] = set()
         func_count = 0
         chunk_count = 0
+        messages = reused_function_messages()
         while (
             chunk := builder.take_records(
                 self._FUNCTION_CHUNK_SIZE,
@@ -2566,15 +2579,37 @@ class CFGBase(Analysis):
                 x87_funcs,
                 prenormalize,
                 fm.get_binary_name_cached,
-                fm.is_plt_cached,
+                fm.is_plt_stub_addr,
             )
         ) is not None:
-            items, addrs, funcs, normalized_addrs, stored_plt_addrs = chunk
+            plain_funcs, funcs = chunk
             del chunk
             records = self._function_records_of_builder(funcs, x87_funcs, prenormalize, plt_addrs)
             del funcs
-            self._prenormalized_func_addrs.update(normalized_addrs)
-            plt_addrs.update(stored_plt_addrs)
+            items = []
+            addrs = []
+            for addr, name, default_name, is_plt, returning, binary_name, normalized, info, graph_blob in plain_funcs:
+                # the same message as FunctionParser.serialize() builds; the other fields have their default values
+                cmsg = next(messages)
+                cmsg.ea = addr
+                cmsg.name = name
+                cmsg.is_default_name = default_name
+                cmsg.is_plt = is_plt
+                if returning is not None:
+                    cmsg.returning = returning
+                if binary_name is not None:
+                    cmsg.binary_name = binary_name
+                cmsg.normalized = normalized
+                if info:
+                    cmsg.info = json.dumps(info).encode("utf-8")
+                cmsg.graph_blob = graph_blob
+                items.append((str(addr).encode("utf-8"), cmsg.SerializeToString()))
+                addrs.append(addr)
+                if normalized:
+                    self._prenormalized_func_addrs.add(addr)
+                if is_plt:
+                    plt_addrs.add(addr)
+            del plain_funcs
             func_count += len(addrs) + len(records)
             fm.bulk_add_stored_functions(
                 items, addrs, records, lambda created: builder.register_records(index, created)

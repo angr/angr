@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 use pyo3::{PyTraverseError, PyVisit};
 use rustc_hash::FxHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,9 +42,10 @@ use crate::cfg::scan::{
     signed_distance,
 };
 use crate::function_graph::NodeKind;
+use crate::gil_yield::GilYield;
 use crate::ijr::chain::{ResolverChain, TimelessScan};
 use crate::memory_data::{InsnDataMap, MemoryDataStore};
-use crate::recovery_functions::{NodeSpec, RecoveryFunctions};
+use crate::recovery_functions::{InfoValue, NodeSpec, RecoveryFunctions};
 use crate::segmentlist::SegmentList;
 use crate::shared_borrow::SharedBorrow;
 use crate::vexlift::{
@@ -150,8 +151,10 @@ struct Ctx<'py> {
     md_store: Bound<'py, MemoryDataStore>,
     xref_store: Bound<'py, XRefStore>,
     insn_to_data: Bound<'py, InsnDataMap>,
-    /// `(time.perf_counter, PROGRESS_NOTIFY_INTERVAL)` when CFGFast reports progress.
-    progress: Option<(Bound<'py, PyAny>, f64)>,
+    /// `PROGRESS_NOTIFY_INTERVAL` when CFGFast reports progress.
+    progress: Option<f64>,
+    /// `kb.propagations`
+    propagations: Bound<'py, PyAny>,
     /// ARM: `_decoding_assumptions`, `_decoding_assumption_relations`, `_function_prologue_addrs`
     arm: Option<ArmCtx<'py>>,
 }
@@ -193,6 +196,8 @@ struct QueueEmpty {
     analyzer: Py<ReturningAnalyzer>,
     /// The `ScanState.take_completed` filter.
     completed_filter: u8,
+    /// Whether a subclass of CFGFast overrides `_discard_constant_propagations`.
+    discard_overridden: bool,
     /// None when CFGFast runs `_queue_empty_seed_stage`.
     seed: Option<SeedStage>,
 }
@@ -440,6 +445,8 @@ pub struct BlockScanner {
     qe: QueueEmptyStats,
     /// Functions whose returning status was decided here. `flush` marks their Python views dirty.
     dirty_views: Vec<u64>,
+    /// When the last call to `_calculate_progress_and_notify` returned. None before the first call.
+    last_progress_call: Option<Instant>,
     /// Nanoseconds spent in: lifting, Python callbacks, flushes.
     t_lift: std::sync::atomic::AtomicU64,
     t_callback: std::sync::atomic::AtomicU64,
@@ -563,15 +570,11 @@ impl BlockScanner {
         let progress = if cfg.getattr(intern!(py, "_show_progressbar"))?.is_truthy()?
             || !cfg.getattr(intern!(py, "_progress_callback"))?.is_none()
         {
-            let interval: f64 = py
-                .import(intern!(py, "angr.analyses.cfg.cfg_fast"))?
-                .getattr("PROGRESS_NOTIFY_INTERVAL")?
-                .extract()?;
-            Some((
-                py.import(intern!(py, "time"))?
-                    .getattr(intern!(py, "perf_counter"))?,
-                interval,
-            ))
+            Some(
+                py.import(intern!(py, "angr.analyses.cfg.cfg_fast"))?
+                    .getattr("PROGRESS_NOTIFY_INTERVAL")?
+                    .extract()?,
+            )
         } else {
             None
         };
@@ -622,6 +625,9 @@ impl BlockScanner {
                 .getattr(intern!(py, "_insn_to_data"))?
                 .cast_into::<InsnDataMap>()?,
             progress,
+            propagations: cfg
+                .getattr(intern!(py, "kb"))?
+                .getattr(intern!(py, "propagations"))?,
             arm: if self.conf.arch == ArchKind::Arm {
                 Some(ArmCtx {
                     assumptions: cfg.getattr(intern!(py, "_decoding_assumptions"))?,
@@ -636,7 +642,12 @@ impl BlockScanner {
 
     /// Hands buffered effects to Python; must run before any Python code that may read them.
     fn flush(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
-        if self.cfb_blocks.as_ref().is_none_or(Vec::is_empty)
+        self.flush_effects(ctx, true)
+    }
+
+    /// Hands buffered effects to Python. The new blocks of the CFBlanket stay buffered when `with_cfb` is false.
+    fn flush_effects(&mut self, ctx: &Ctx<'_>, with_cfb: bool) -> PyResult<()> {
+        if (!with_cfb || self.cfb_blocks.as_ref().is_none_or(Vec::is_empty))
             && self.new_node_addrs.is_empty()
             && self.data_refs.is_empty()
             && self.dirty_views.is_empty()
@@ -644,7 +655,7 @@ impl BlockScanner {
             return Ok(());
         }
         let t0 = Instant::now();
-        let r = self.flush_inner(ctx);
+        let r = self.flush_inner(ctx, with_cfb);
         self.t_flush.fetch_add(
             t0.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -654,9 +665,10 @@ impl BlockScanner {
         self.sync_mirrors(ctx)
     }
 
-    fn flush_inner(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
+    fn flush_inner(&mut self, ctx: &Ctx<'_>, with_cfb: bool) -> PyResult<()> {
         let py = ctx.cfg.py();
-        if let Some(blocks) = &mut self.cfb_blocks
+        if with_cfb
+            && let Some(blocks) = &mut self.cfb_blocks
             && !blocks.is_empty()
         {
             let blocks = std::mem::take(blocks);
@@ -1628,11 +1640,11 @@ impl BlockScanner {
                 == Some(b"\x8b\x1c\x24\xc3".as_slice())
         {
             // __x86.get_pc_thunk.bx: mov ebx, dword ptr [esp]; ret
-            let ebx = pyo3::types::PyString::new(py, "ebx");
-            self.store
-                .bind(py)
-                .shared_mut()?
-                .info_set(func, "get_pc", ebx.as_any())?;
+            self.store.bind(py).shared_mut()?.info_set(
+                func,
+                "get_pc",
+                InfoValue::Str("ebx".to_owned()),
+            )?;
         }
         match self.conf.arch {
             ArchKind::Amd64 | ArchKind::X86 => {
@@ -1696,11 +1708,11 @@ impl BlockScanner {
                         })?
                     }
                 };
-                let v = PyBool::new(py, bp_as_gpr).to_owned();
-                self.store
-                    .bind(py)
-                    .shared_mut()?
-                    .info_set(func, "bp_as_gpr", v.as_any())?;
+                self.store.bind(py).shared_mut()?.info_set(
+                    func,
+                    "bp_as_gpr",
+                    InfoValue::Bool(bp_as_gpr),
+                )?;
                 Ok(())
             }
             ArchKind::Mips => {
@@ -1728,10 +1740,11 @@ impl BlockScanner {
                     };
                     if let Some(v) = gp {
                         let v = v.into_pyobject(py)?;
-                        self.store
-                            .bind(py)
-                            .shared_mut()?
-                            .info_set(func, "gp", v.as_any())?;
+                        self.store.bind(py).shared_mut()?.info_set(
+                            func,
+                            "gp",
+                            v.as_any().extract()?,
+                        )?;
                     }
                     return Ok(());
                 }
@@ -3017,6 +3030,7 @@ impl BlockScanner {
             t_lift: Default::default(),
             t_callback: Default::default(),
             t_flush: Default::default(),
+            last_progress_call: None,
         })
     }
 
@@ -3034,17 +3048,20 @@ impl BlockScanner {
 
     /// Run the queue-empty stages here when `run` is told so. `completed_filter` is the `ScanState.take_completed`
     /// filter. `seed_stage` is `(_use_eh_frame, _use_function_prologues, _force_complete_scan, _force_smart_scan)`,
-    /// or None when CFGFast runs `_queue_empty_seed_stage`.
-    #[pyo3(signature = (analyzer, completed_filter, seed_stage=None))]
+    /// or None when CFGFast runs `_queue_empty_seed_stage`. `discard_overridden` tells whether a subclass of CFGFast
+    /// overrides `_discard_constant_propagations`.
+    #[pyo3(signature = (analyzer, completed_filter, seed_stage=None, discard_overridden=true))]
     fn set_queue_empty(
         &mut self,
         analyzer: Py<ReturningAnalyzer>,
         completed_filter: u8,
         seed_stage: Option<(bool, bool, bool, bool)>,
+        discard_overridden: bool,
     ) {
         self.queue_empty = Some(QueueEmpty {
             analyzer,
             completed_filter,
+            discard_overridden,
             seed: seed_stage.map(|(eh, prologues, complete, smart)| SeedStage {
                 use_eh_frame: eh,
                 use_function_prologues: prologues,
@@ -3210,7 +3227,11 @@ impl BlockScanner {
     /// `CFGFast._make_completed_functions`
     fn make_completed_functions(&mut self, ctx: &Ctx<'_>) -> PyResult<()> {
         let py = ctx.cfg.py();
-        let Some(filter) = self.queue_empty.as_ref().map(|q| q.completed_filter) else {
+        let Some((filter, discard_overridden)) = self
+            .queue_empty
+            .as_ref()
+            .map(|q| (q.completed_filter, q.discard_overridden))
+        else {
             return Ok(());
         };
         let completed = self.scan.bind(py).borrow_mut().take_completed(
@@ -3229,13 +3250,28 @@ impl BlockScanner {
         self.qe.b_newly_completed += newly_completed.len() as u64;
         self.qe.b_candidates += candidates.len() as u64;
         if !newly_completed.is_empty() {
-            self.call_cfg(ctx, |cfg| {
-                cfg.call_method1(
-                    intern!(py, "_discard_constant_propagations"),
-                    (newly_completed,),
-                )
-                .map(drop)
-            })?;
+            let chain_only = !discard_overridden
+                && ctx
+                    .propagations
+                    .call_method0(intern!(py, "is_empty"))?
+                    .extract()?;
+            if chain_only {
+                // There is no propagation result, so we only update the resolver chain
+                if let Some(h) = &self.ijr {
+                    h.chain
+                        .bind(py)
+                        .borrow_mut()
+                        .functions_completed(newly_completed);
+                }
+            } else {
+                self.call_cfg(ctx, |cfg| {
+                    cfg.call_method1(
+                        intern!(py, "_discard_constant_propagations"),
+                        (newly_completed,),
+                    )
+                    .map(drop)
+                })?;
+            }
         }
         for func_addr in candidates {
             self.call_cfg(ctx, |cfg| {
@@ -3512,7 +3548,8 @@ impl BlockScanner {
     /// The force scan of `_queue_empty_seed_stage` up to the address of the next job.
     fn force_scan_addr(&mut self, ctx: &Ctx<'_>, smart: bool) -> PyResult<Option<u64>> {
         let py = ctx.cfg.py();
-        self.flush(ctx)?;
+        // We only need the new memory data here
+        self.flush_effects(ctx, false)?;
         if !self.new_memory_data_addrs.bind(py).is_empty()
             || ctx
                 .cfg
@@ -3568,9 +3605,15 @@ impl BlockScanner {
             return Ok(code);
         }
         let mut processed: u64 = 0;
+        let mut gil = GilYield::new(py)?;
         let result = loop {
             if self.abort.get().0.load(Ordering::Relaxed) {
                 break RUN_SLICE_END;
+            }
+            if gil.due() {
+                self.enter_python(ctx, false)?;
+                gil.release(py);
+                self.leave_python(ctx)?;
             }
             let front = self.scan.bind(py).borrow().queue.front().cloned();
             let rec = match front {
@@ -3608,19 +3651,16 @@ impl BlockScanner {
                 let mut s = self.scan.bind(py).borrow_mut();
                 s.deregister_job(rec.func_addr, &rec);
             }
-            if let Some((perf_counter, interval)) = &ctx.progress {
-                // _calculate_progress_and_notify's own throttle, checked here to save the call
-                let now: f64 = perf_counter.call0()?.extract()?;
-                let last: f64 = ctx
-                    .cfg
-                    .getattr(intern!(py, "_last_progress_notify"))?
-                    .extract()?;
-                if now - last >= *interval {
-                    self.call_cfg(ctx, |cfg| {
-                        cfg.call_method0(intern!(py, "_calculate_progress_and_notify"))
-                            .map(drop)
-                    })?;
-                }
+            if let Some(interval) = ctx.progress
+                && self
+                    .last_progress_call
+                    .is_none_or(|last| last.elapsed().as_secs_f64() >= interval)
+            {
+                self.call_cfg(ctx, |cfg| {
+                    cfg.call_method0(intern!(py, "_calculate_progress_and_notify"))
+                        .map(drop)
+                })?;
+                self.last_progress_call = Some(Instant::now());
             }
             self.scan.bind(py).borrow_mut().pop_front(rec.addr);
             processed += 1;

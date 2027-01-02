@@ -58,6 +58,7 @@ if TYPE_CHECKING:
         StackBaseOffset,
         StringLiteral,
         Struct,
+        Symbol,
         Tmp,
         UnaryOp,
         VEXCCallExpression,
@@ -159,8 +160,8 @@ else:
 
         _kind = EK.ComboRegister
 
-        def __new__(cls, idx, registers, **tags) -> _Expression:  # type: ignore[misc]
-            return _Expression._new_combo_register(idx, registers, **tags)
+        def __new__(cls, idx, registers, *, bits=None, **tags) -> _Expression:  # type: ignore[misc]
+            return _Expression._new_combo_register(idx, registers, bits=bits, **tags)
 
     class IRegister(metaclass=_AilMarkerMeta):
         """Marker for ``Expression`` instances whose variant is ``IRegister``: a register addressed through a VEX
@@ -412,6 +413,16 @@ else:
         def __new__(cls, idx, data, bits, **tags) -> _Expression:  # type: ignore[misc]
             return _Expression._new_string_literal(idx, data, bits, **tags)
 
+    class Symbol(metaclass=_AilMarkerMeta):
+        """Marker for ``Expression`` instances whose variant is ``Symbol``: a named entity with no address, such as an
+        intrinsic or a SimProcedure. It is the target of a call that does not go through an address:
+        ``Call(idx, Symbol(None, "memcpy"), args)``."""
+
+        _kind = EK.Symbol
+
+        def __new__(cls, idx, name, **tags) -> _Expression:  # type: ignore[misc]
+            return _Expression._new_symbol(idx, name, **tags)
+
     class BasePointerOffset(metaclass=_AilMarkerMeta):
         """Marker for ``Expression`` instances whose variant is ``BasePointerOffset``.
 
@@ -621,6 +632,7 @@ if not TYPE_CHECKING:
             BasePointerOffset,
             StackBaseOffset,
             StringLiteral,
+            Symbol,
             Struct,
             RustEnum,
             Array,
@@ -909,6 +921,7 @@ __all__ = [
     "StackBaseOffset",
     "StringLiteral",
     "Struct",
+    "Symbol",
     "Tmp",
     "UnaryOp",
     "UnaryOpKind",

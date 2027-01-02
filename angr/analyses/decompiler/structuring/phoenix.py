@@ -53,6 +53,7 @@ from angr.analyses.decompiler.utils import (
     switch_extract_cmp_bounds_from_condition,
     switch_extract_switch_expr_from_jump_target,
     switch_jumptable_first_case,
+    switch_resolve_indirect_jump,
 )
 from angr.knowledge_plugins.cfg import IndirectJump, IndirectJumpType
 from angr.utils.ail import is_head_controlled_loop_block, is_phi_assignment
@@ -2429,7 +2430,9 @@ class PhoenixStructurer(StructurerBase):
         last_stmt = self.cond_proc.get_last_statement(node.head)
         if not isinstance(last_stmt, Jump):
             return False
-        cmp_expr = switch_extract_switch_expr_from_jump_target(last_stmt.target)
+        cmp_expr = switch_extract_switch_expr_from_jump_target(
+            self._switch_resolve_dispatch_jump(node.head, last_stmt).target
+        )
         if cmp_expr is None:
             return False
         cmp_lb = 0
@@ -2499,6 +2502,24 @@ class PhoenixStructurer(StructurerBase):
 
         return True
 
+    @staticmethod
+    def _switch_resolve_dispatch_jump(node, jump: Jump) -> Jump:
+        """
+        Replace the target variable of the indirect jump at the end of a switch dispatch node with the expression
+        that defines the target variable in the last block of the node.
+        """
+        last_block = last_node(node)
+        if isinstance(last_block, MultiNode):
+            last_block = last_block.nodes[-1]
+        if (
+            isinstance(last_block, Block)
+            and last_block.statements
+            and isinstance(last_block.statements[-1], Jump)
+            and last_block.statements[-1].idx == jump.idx
+        ):
+            return switch_resolve_indirect_jump(last_block, jump)
+        return jump
+
     def _match_acyclic_switch_cases_address_loaded_from_memory_no_ob_check(
         self, node, graph_raw, full_graph_raw
     ) -> bool:
@@ -2517,7 +2538,7 @@ class PhoenixStructurer(StructurerBase):
             return False
 
         # extract the index expression, lower-, and upper-bounds from the last statement
-        index = switch_extract_bitwiseand_jumptable_info(last_stmt)
+        index = switch_extract_bitwiseand_jumptable_info(self._switch_resolve_dispatch_jump(node, last_stmt))
         if not index:
             return False
         index_expr, cmp_lb, cmp_ub = index  # pylint:disable=unused-variable
@@ -2929,6 +2950,39 @@ class PhoenixStructurer(StructurerBase):
         )
         case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
 
+    def _switch_make_end_fallthrough_explicit(
+        self, cases: OrderedDict, node_default, end_node, out_edges: list[tuple[Any, Any]]
+    ) -> None:
+        """
+        Add a jump to the end of the switch-case to each case body that falls through to the successor of the
+        switch-case, so that the case body does not run into the case emitted after it. The last emitted case does
+        not need a jump.
+        """
+        case_nodes: list[SequenceNode] = list(cases.values())
+        if node_default is None:
+            case_nodes = case_nodes[:-1]
+        srcs = {src for src, dst in out_edges if dst is end_node}
+        for case_node in case_nodes:
+            if not case_node.nodes or not any(src.addr == case_node.addr for src in srcs):
+                continue
+            try:
+                last_stmts = self.cond_proc.get_last_statements(case_node)
+            except EmptyBlockNotice:
+                continue
+            if not any(
+                s is None or (isinstance(s, Statement) and not isinstance(s, (Jump, ConditionalJump, Return)))
+                for s in last_stmts
+            ):
+                continue
+            last = case_node.nodes[-1]
+            jump = Jump(
+                self.ail_manager.next_atom(),
+                Const(self.ail_manager.next_atom(), end_node.addr, self.project.arch.bits),
+                target_idx=end_node.idx if isinstance(end_node, (Block, MultiNode)) else 0,
+                ins_addr=last.addr,
+            )
+            case_node.nodes.append(Block(last.addr, 0, statements=[jump]))
+
     def _switch_default_node_needs_stub(self, graph: networkx.DiGraph, head_node, node_a, node_default) -> bool:
         """
         Check if we should create a goto stub node for the default node because we cannot absorb the default node into
@@ -3116,10 +3170,10 @@ class PhoenixStructurer(StructurerBase):
                     all_case_nodes.append(node_default)
                 case_node: SequenceNode = next(nn for nn in all_case_nodes if nn.addr == out_src.addr)
                 try:
-                    case_node_last_stmt = self.cond_proc.get_last_statement(case_node)
+                    case_node_last_stmts = self.cond_proc.get_last_statements(case_node)
                 except EmptyBlockNotice:
-                    case_node_last_stmt = None
-                if not isinstance(case_node_last_stmt, Jump):
+                    case_node_last_stmts = [None]
+                if not all(isinstance(stmt, (Jump, Return)) for stmt in case_node_last_stmts):
                     jump_stmt = Jump(
                         self.ail_manager.next_atom(),
                         Const(self.ail_manager.next_atom(), head.addr, self.project.arch.bits),
@@ -3179,6 +3233,7 @@ class PhoenixStructurer(StructurerBase):
             end_node = out_dst_succ if out_dst_succ is not None else out_dst_succ_fullgraph
             if end_node is not None:
                 switch_end_addr = end_node.addr
+                self._switch_make_end_fallthrough_explicit(cases, node_default, end_node, other_out_edges)
             if out_dst_succ is not None:
                 self._region.add_edge(scnode, out_dst_succ)
                 kept_succs.append(out_dst_succ)
@@ -4631,6 +4686,16 @@ class PhoenixStructurer(StructurerBase):
         non_case_succs = [succ for succ in succs if succ.addr not in jumptable_entries]
         region.add_node(incscnode.head)
         region.remove_node(incscnode, absorbed_into=incscnode.head)
+        if incscnode.cases and non_case_succs:
+            # `remove_node()` moves every out-edge of the unpacked node to the head, which includes the edge to the
+            # successor of the switch-case. Only the case nodes go to this successor, so we remove this edge manually.
+            #
+            # We cannot pass `absorb_out_edges=False` to `remove_node()` instead. The code below only adds the edges to
+            # the visible successors of the unpacked node, so the hidden edges and the marked edges would be lost.
+            # An example is strnunvisx (0x40da10) in tests/x86_64/decbench/libbsd_O2_stripped.so. `case -1` leaves the
+            # loop, and cyclic refinement marks the edge to `case -1` as an outgoing edge of the loop. Without this
+            # edge, we can structure neither the switch-case nor the loop.
+            region.detach_edge(incscnode.head, non_case_succs[0])
         for pred in preds:
             region.add_edge(pred, incscnode.head)
         for succ in succs:

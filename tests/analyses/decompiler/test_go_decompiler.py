@@ -23,6 +23,7 @@ from angr.ailment.expression import (
     Call,
     Const,
     Load,
+    Symbol,
     UnaryOp,
     UnaryOpKind,
     VirtualVariable,
@@ -791,7 +792,7 @@ class TestResultPairEvidence(unittest.TestCase):
             0x10,
             16,
             statements=[
-                Assignment(0, combo, Call(13, "f", [], bits=128), ins_addr=0x10),
+                Assignment(0, combo, Call(13, Symbol(None, "f"), [], bits=128), ins_addr=0x10),
                 nil_check,
                 Assignment(2, x, deref8, ins_addr=0x10),
             ],

@@ -17,10 +17,9 @@ test_location = os.path.join(bin_location, "tests")
 # pylint: disable=no-self-use
 class TestArgcSym(unittest.TestCase):
     def _verify_results(self, pg, sargc, length=400):
-        argcs = pg.mp_found.solver.eval(sargc)
-        strs = pg.mp_found.solver.eval(pg.mp_found.memory.load(pg.mp_found.regs.sp, length), cast_to=bytes)
-
-        for a, s in zip(argcs.mp_items, strs.mp_items):
+        for state in pg.found:
+            a = state.solver.eval(sargc)
+            s = state.solver.eval(state.memory.load(state.regs.sp, length), cast_to=bytes)
             assert a in (0, 1, 2)
             assert b"Good man" in s if a == 1 else b"Very Good man" if a == 2 else True
 

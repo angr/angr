@@ -1,46 +1,30 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
-use crate::prelude::*;
+use crate::{cache::GenericCache, prelude::*};
 
 use super::walk::walk;
 
 #[expect(clippy::mutable_key_type)]
 pub fn collect_vars<'c>(ast: &AstRef<'c>) -> Result<HashSet<AstRef<'c>>, ClarirsError> {
     let mut vars: HashSet<AstRef<'c>> = HashSet::new();
-    let mut interesting: BTreeSet<InternedString> = ast.variables().clone();
+    let mut names: HashSet<InternedString> = HashSet::new();
 
     walk(
         ast.clone(),
         |node| {
-            if interesting.is_empty() {
-                // We have all the variables we need
+            if names.len() == ast.variables().len() || !node.symbolic() {
                 return Ok(Some(()));
             }
-
-            if !node.symbolic() {
-                // Variables are always symbolic
-                return Ok(Some(()));
+            if node.depth() == 1
+                && let Some(name) = node.variables().iter().next()
+                && names.insert(name.clone())
+            {
+                vars.insert(node.clone());
             }
-
-            let intersect: Vec<InternedString> = node
-                .variables()
-                .intersection(&interesting)
-                .cloned()
-                .collect();
-
-            match intersect.len() {
-                0 => Ok(Some(())),
-                1 if node.depth() == 1 => {
-                    // We found a variable
-                    vars.insert(node.clone());
-                    interesting.remove(&intersect[0]);
-                    Ok(None)
-                }
-                _ => Ok(None),
-            }
+            Ok(None)
         },
         |_, _| Ok(()),
-        &(),
+        &GenericCache::default(),
     )?;
 
     Ok(vars)

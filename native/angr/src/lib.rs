@@ -1,15 +1,17 @@
 pub mod ailment;
 pub mod automaton;
+pub(crate) mod background_drop;
 pub mod cfb_store;
 pub mod cfg;
 pub mod claripy;
 pub mod fact_collector;
 pub mod function_core;
 pub mod function_graph;
-pub mod function_record;
-pub mod function_record_encode;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fuzzer;
+pub(crate) mod gil_yield;
 pub mod graph_utils;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod icicle;
 pub mod ijr;
 pub mod memory_data;
@@ -20,6 +22,7 @@ pub mod shared_borrow;
 pub mod variable_recovery_ssa;
 pub mod vexir;
 pub mod vexlift;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod winemu;
 pub mod x86_frame;
 pub mod x87;
@@ -47,9 +50,12 @@ pub(crate) fn import_submodule<'py>(
 
 #[pymodule]
 fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    import_submodule(m.py(), m, "angr.rustylib", "fuzzer", fuzzer::fuzzer)?;
-    import_submodule(m.py(), m, "angr.rustylib", "icicle", icicle::icicle)?;
-    import_submodule(m.py(), m, "angr.rustylib", "winemu", winemu::winemu)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        import_submodule(m.py(), m, "angr.rustylib", "fuzzer", fuzzer::fuzzer)?;
+        import_submodule(m.py(), m, "angr.rustylib", "icicle", icicle::icicle)?;
+        import_submodule(m.py(), m, "angr.rustylib", "winemu", winemu::winemu)?;
+    }
     import_submodule(
         m.py(),
         m,
@@ -116,13 +122,6 @@ fn rustylib(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "angr.rustylib",
         "memory_data",
         memory_data::memory_data,
-    )?;
-    import_submodule(
-        m.py(),
-        m,
-        "angr.rustylib",
-        "function_record",
-        function_record::function_record,
     )?;
     import_submodule(m.py(), m, "angr.rustylib", "xrefs", xrefs::xrefs)?;
     import_submodule(m.py(), m, "angr.rustylib", "cfb", cfb_store::cfb)?;

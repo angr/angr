@@ -22,6 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PySet, PyTuple, PyType};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_graph::FunctionGraph;
 use crate::recovery_functions::RecoveryFunctions;
 use crate::shared_borrow::SharedBorrow;
@@ -277,6 +278,13 @@ impl FunctionCore {
         };
         // We free the old graph and create the exception after the borrow is released
         old.map(drop).map_err(|e| e.into_pyerr(slf.py()))
+    }
+
+    #[getter]
+    fn _has_previous_names(&self, py: Python<'_>) -> bool {
+        self.previous_names
+            .as_ref()
+            .is_some_and(|l| !l.bind(py).is_empty())
     }
 
     #[getter]
@@ -832,6 +840,21 @@ pub struct FunctionIndex {
     changes: ChangeLog,
 }
 
+impl Drop for FunctionIndex {
+    fn drop(&mut self) {
+        if self.names.len() >= BACKGROUND_DROP_MIN_LEN {
+            drop_in_background((
+                std::mem::take(&mut self.names),
+                std::mem::take(&mut self.name_to_addrs),
+                std::mem::take(&mut self.old_name_to_addrs),
+                std::mem::take(&mut self.addrs),
+                std::mem::take(&mut self.nonreturning),
+                std::mem::take(&mut self.unknown_returning),
+            ));
+        }
+    }
+}
+
 fn set_of<'py>(
     py: Python<'py>,
     items: impl IntoIterator<Item = u64>,
@@ -1337,10 +1360,6 @@ pub fn function_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FunctionCore>()?;
     m.add_class::<FunctionIndex>()?;
     m.add_function(wrap_pyfunction!(new_change_epoch, m)?)?;
-    m.add_function(wrap_pyfunction!(
-        crate::function_record_encode::encode_function_record,
-        m
-    )?)?;
     Ok(())
 }
 

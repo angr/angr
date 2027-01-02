@@ -13,23 +13,23 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
 use crate::ailment::ail_expr::{AilExpression, ExprInner, Expression, PhiEntry};
-use crate::ailment::ail_stmt::{AilStatement, Statement, StmtHeader, StmtInner};
+use crate::ailment::ail_stmt::{AilStatement, Statement, StmtInner};
 use crate::ailment::block::Block;
 use crate::ailment::const_value::ConstValue;
 use crate::ailment::ops::AilUnaryOp;
-use crate::ailment::spropagator::{ResultAndReason, Stop, Walk, int_equals_float, walk_stmt};
+use crate::ailment::spropagator::{ResultAndReason, Stop, Walk, walk_stmt};
 
 /// A statement of the block under construction.
 enum Current<'py> {
     /// A statement that no replacement changed.
-    Original(Bound<'py, Statement>, PyRef<'py, Statement>),
+    Original(Bound<'py, Statement>),
     Rebuilt(Statement),
 }
 
 impl Current<'_> {
     fn statement(&self) -> &Statement {
         match self {
-            Current::Original(_, s) => s,
+            Current::Original(s) => s.get(),
             Current::Rebuilt(s) => s,
         }
     }
@@ -43,9 +43,8 @@ impl Current<'_> {
 struct Item<'py> {
     /// Index of the replacements dict of the location that the replacement belongs to.
     group: usize,
-    old_obj: Bound<'py, Expression>,
-    old: PyRef<'py, Expression>,
-    new: PyRef<'py, Expression>,
+    old: Bound<'py, Expression>,
+    new: Bound<'py, Expression>,
 }
 
 /// Python `len(str(...))`.
@@ -70,19 +69,6 @@ fn has_reference_to_vvar(stmt: &AilStatement, varid: i64) -> bool {
     })
 }
 
-/// Python `a == b` for the values of two constants.
-fn const_values_equal(a: &ConstValue, b: &ConstValue) -> bool {
-    match (a, b) {
-        (ConstValue::Int(x), ConstValue::Int(y)) => x == y,
-        (ConstValue::BigInt(x), ConstValue::BigInt(y)) => x == y,
-        (ConstValue::Float(x), ConstValue::Float(y)) => x == y,
-        (ConstValue::Int(x), ConstValue::Float(y)) | (ConstValue::Float(y), ConstValue::Int(x)) => {
-            int_equals_float(*x, *y)
-        }
-        _ => false,
-    }
-}
-
 /// Port of `BlockSimplifier._phi_collapses_to_const`.
 fn phi_collapses_to_const(
     src_and_vvars: &[PhiEntry],
@@ -92,15 +78,13 @@ fn phi_collapses_to_const(
     let ExprInner::Const { value } = &constant.inner else {
         return Ok(false);
     };
-    let mut const_by_varid: HashMap<i64, PyRef<'_, Expression>> = HashMap::new();
+    let mut const_by_varid: HashMap<i64, Bound<'_, Expression>> = HashMap::new();
     for (k, v) in repls.iter() {
         let (Ok(k), Ok(v)) = (k.cast_into::<Expression>(), v.cast_into::<Expression>()) else {
             return Err(Stop::Unsupported("a replacement is not an Expression"));
         };
-        let k = k.borrow();
-        let v = v.borrow();
-        if let ExprInner::VirtualVariable { varid, .. } = &k.expr.inner
-            && matches!(v.expr.inner, ExprInner::Const { .. })
+        if let ExprInner::VirtualVariable { varid, .. } = &k.get().expr.inner
+            && matches!(v.get().expr.inner, ExprInner::Const { .. })
         {
             const_by_varid.insert(*varid, v);
         }
@@ -113,10 +97,11 @@ fn phi_collapses_to_const(
         let Some(c) = const_by_varid.get(varid) else {
             return Ok(false);
         };
-        let ExprInner::Const { value: c_value } = &c.expr.inner else {
+        let c = &c.get().expr;
+        let ExprInner::Const { value: c_value } = &c.inner else {
             return Ok(false);
         };
-        if !c.expr.likes(constant) || !const_values_equal(c_value, value) {
+        if !c.likes(constant) || c_value != value {
             return Ok(false);
         }
     }
@@ -124,13 +109,14 @@ fn phi_collapses_to_const(
 }
 
 fn assignment(stmt: &AilStatement, dst: &Arc<AilExpression>, src: AilExpression) -> Statement {
-    Statement::wrap(AilStatement {
-        header: StmtHeader::new(stmt.header.idx, stmt.header.tags.clone()),
-        inner: StmtInner::Assignment {
+    Statement::wrap(AilStatement::new(
+        stmt.idx,
+        stmt.tags.clone(),
+        StmtInner::Assignment {
             dst: dst.clone(),
             src: Arc::new(src),
         },
-    })
+    ))
 }
 
 /// Apply the replacements of `SPropagator` to a block.
@@ -213,8 +199,7 @@ fn run<'py>(
         let Ok(s) = item.cast_into::<Statement>() else {
             return Err(Stop::Unsupported("a statement is not a Statement"));
         };
-        let r = s.borrow();
-        stmts.push(Current::Original(s, r));
+        stmts.push(Current::Original(s));
     }
 
     // the replacements of each statement, in the order of the first replacement of each statement
@@ -240,12 +225,10 @@ fn run<'py>(
             else {
                 return Err(Stop::Unsupported("a replacement is not an Expression"));
             };
-            let old_ref = old.borrow();
             by_stmt.entry(stmt_idx).or_default().push(Item {
                 group: groups.len(),
-                old_obj: old,
-                old: old_ref,
-                new: new.borrow(),
+                old,
+                new,
             });
         }
         groups.push(repls);
@@ -258,7 +241,7 @@ fn run<'py>(
     let mut saturated: HashSet<usize> = HashSet::new();
     let reject = |item: &Item<'py>| -> PyResult<()> {
         match limit_rejections {
-            Some(rejections) => rejections.append((&codelocs[item.group], &item.old_obj)),
+            Some(rejections) => rejections.append((&codelocs[item.group], &item.old)),
             None => Ok(()),
         }
     };
@@ -293,8 +276,8 @@ fn run<'py>(
                 }
                 break;
             }
-            let old = &item.old.expr;
-            let new = item.new.expr.deep_copy_ail(ail_manager)?;
+            let old = &item.old.get().expr;
+            let new = item.new.get().expr.deep_copy_ail(ail_manager)?;
             let stmt = stmts[stmt_idx].stmt();
             let side_effect = match &stmt.inner {
                 StmtInner::SideEffectStatement {
@@ -305,11 +288,7 @@ fn run<'py>(
                 _ => None,
             };
             let new_is_gp = match (&new.inner, gp) {
-                (ExprInner::Const { value }, Some(gp)) => match value {
-                    ConstValue::Int(v) => *v == gp,
-                    ConstValue::Float(f) => int_equals_float(gp, *f),
-                    ConstValue::BigInt(_) => false,
-                },
+                (ExprInner::Const { value }, Some(gp)) => *value == ConstValue::Int(gp),
                 _ => false,
             };
             if !replace_loads
@@ -335,14 +314,15 @@ fn run<'py>(
                 if !new_is_call {
                     return Err(Stop::Unsupported("the replacement of a call is not a call"));
                 }
-                new_stmt = Some(Statement::wrap(AilStatement {
-                    header: StmtHeader::new(stmt.header.idx, stmt.header.tags.clone()),
-                    inner: StmtInner::SideEffectStatement {
+                new_stmt = Some(Statement::wrap(AilStatement::new(
+                    stmt.idx,
+                    stmt.tags.clone(),
+                    StmtInner::SideEffectStatement {
                         expr: Arc::new(new.clone()),
                         ret_expr: ret_expr.clone(),
                         fp_ret_expr: fp_ret_expr.clone(),
                     },
-                }));
+                )));
             } else if !replace_registers && matches!(old.inner, ExprInner::Register { .. }) {
                 new_stmt = None;
             } else if let ExprInner::VirtualVariable { varid, .. } = &old.inner
@@ -372,35 +352,36 @@ fn run<'py>(
                     stmts[stmt_idx] = Current::Rebuilt(s);
                     break;
                 } else {
-                    let (mut r, new_src) = src.replace_ail(old, &new);
-                    if r && let Some(max) = max_expr_depth
-                        && new.header.depth > 1
-                        && new_src.header.depth >= old.header.depth
-                        && new_src.header.depth as i64 > max
+                    let mut new_src = src.replace_ail(old, &new);
+                    if let Some(s) = &new_src
+                        && let Some(max) = max_expr_depth
+                        && new.depth > 1
+                        && s.depth >= old.depth
+                        && s.depth as i64 > max
                     {
                         // a replacement that is too deep is not applied, to prevent exponential blowup
-                        r = false;
+                        new_src = None;
                         reject(item)?;
                     }
-                    new_stmt = r.then(|| assignment(stmt, dst, new_src));
+                    new_stmt = new_src.map(|s| assignment(stmt, dst, s));
                 }
             } else {
-                let (mut r, rebuilt) = stmt.replace_ail_stmt(old, &new);
-                let rebuilt = Statement::wrap(rebuilt);
-                if r && let Some(max) = max_expr_depth
-                    && new.header.depth > 1
+                let mut rebuilt = stmt.replace_ail_stmt(old, &new).map(Statement::wrap);
+                if let Some(r) = &rebuilt
+                    && let Some(max) = max_expr_depth
+                    && new.depth > 1
                 {
                     let (Ok(new_depth), Ok(depth)) =
-                        (rebuilt.depth(), stmts[stmt_idx].statement().depth())
+                        (r.depth(), stmts[stmt_idx].statement().depth())
                     else {
                         return Err(Stop::Unsupported("a statement has no depth"));
                     };
                     if new_depth >= depth && new_depth as i64 > max - 1 {
-                        r = false;
+                        rebuilt = None;
                         reject(item)?;
                     }
                 }
-                new_stmt = r.then_some(rebuilt);
+                new_stmt = rebuilt;
             }
 
             let Some(new_stmt) = new_stmt else {
@@ -430,7 +411,7 @@ fn run<'py>(
     let new_statements = PyList::empty(py);
     for s in stmts {
         match s {
-            Current::Original(obj, _) => new_statements.append(obj)?,
+            Current::Original(obj) => new_statements.append(obj)?,
             Current::Rebuilt(s) => new_statements.append(Bound::new(py, s)?)?,
         }
     }
@@ -445,15 +426,12 @@ fn run<'py>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ailment::ail_expr::{ExprHeader, OIdent};
+    use crate::ailment::ail_expr::OIdent;
     use crate::ailment::enums::VirtualVariableCategory;
     use crate::ailment::tags::Tags;
 
     fn expr(depth: u32, inner: ExprInner) -> AilExpression {
-        AilExpression {
-            header: ExprHeader::new(0, depth, 32, Tags::default()),
-            inner,
-        }
+        AilExpression::new(0, depth, 32, Tags::default(), inner)
     }
 
     fn vvar(varid: i64) -> AilExpression {
@@ -479,10 +457,13 @@ mod tests {
     }
 
     fn ret(e: AilExpression) -> AilStatement {
-        AilStatement {
-            header: StmtHeader::new(0, Tags::default()),
-            inner: StmtInner::Return { ret_exprs: vec![e] },
-        }
+        AilStatement::new(
+            0,
+            Tags::default(),
+            StmtInner::Return {
+                ret_exprs: vec![Arc::new(e)],
+            },
+        )
     }
 
     #[test]
@@ -496,22 +477,6 @@ mod tests {
         assert!(!has_reference_to_vvar(
             &ret(unary(AilUnaryOp::Not, vvar(3))),
             3
-        ));
-    }
-
-    #[test]
-    fn constant_values_compare_like_python() {
-        assert!(const_values_equal(
-            &ConstValue::Int(2),
-            &ConstValue::Float(2.0)
-        ));
-        assert!(!const_values_equal(
-            &ConstValue::Int(2),
-            &ConstValue::Float(2.5)
-        ));
-        assert!(!const_values_equal(
-            &ConstValue::Float(f64::NAN),
-            &ConstValue::Float(f64::NAN)
         ));
     }
 

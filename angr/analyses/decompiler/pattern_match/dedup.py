@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from angr.ailment import Block
 from angr.ailment.block_walker import AILBlockRewriter, AILBlockViewer, AILBlockWalker
-from angr.ailment.expression import Call, Const, Phi, VirtualVariable, VirtualVariableCategory
+from angr.ailment.expression import Call, Const, Phi, Symbol, VirtualVariable, VirtualVariableCategory
 from angr.ailment.statement import Assignment, ConditionalJump, Jump, Return, Statement
 from angr.analyses.analysis import AnalysesHub, Analysis
 from angr.analyses.outliner import Outliner
@@ -705,7 +705,7 @@ class PatternDeduplicator(Analysis):
             args.sort(key=lambda a: order.get(getattr(a, "varid", -1), len(order)))
             new_call = Call(
                 call.idx,
-                name,
+                Symbol(None, name),
                 args=args + list(extra_args),
                 bits=call.bits,
                 **call.tags,

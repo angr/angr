@@ -127,9 +127,9 @@ class SimplifierAILEngine(
         return stmt
 
     def _handle_stmt_SideEffectStatement(self, stmt):
-        target = (
-            self._expr(stmt.expr.target) if isinstance(stmt.expr.target, ailment.Expr.Expression) else stmt.expr.target
-        )
+        target = stmt.expr.target
+        if not isinstance(target, ailment.Expr.Symbol):
+            target = self._expr(target)
 
         new_args = None
 
@@ -162,7 +162,7 @@ class SimplifierAILEngine(
                 new_retexprs.append(new_retexpr)
 
             if new_retexprs != stmt.ret_exprs:
-                return stmt.copy_with(ret_exprs=new_retexprs)
+                return ailment.Stmt.Return(stmt.idx, new_retexprs, **stmt.tags)
         return stmt
 
     def _handle_stmt_DirtyStatement(self, stmt):
@@ -211,9 +211,16 @@ class SimplifierAILEngine(
         # resolve constant indices to concrete Registers.
         reg_offset = self._expr(expr.reg_offset)
         if reg_offset is not expr.reg_offset:
-            new_expr = expr.copy()
-            new_expr.reg_offset = reg_offset
-            return new_expr
+            return ailment.Expr.IRegister(
+                expr.idx,
+                reg_offset,
+                expr.bits,
+                array_base=expr.array_base,
+                array_bias=expr.array_bias,
+                array_nElems=expr.array_nElems,
+                array_shift=expr.array_shift,
+                **expr.tags,
+            )
         return expr
 
     @ail_binop_handler

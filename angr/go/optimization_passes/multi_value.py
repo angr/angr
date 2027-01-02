@@ -4,7 +4,7 @@ import logging
 from typing import cast
 
 from angr.ailment import AILBlockViewer, Block
-from angr.ailment.expression import Call, ComboRegister, Const, Expression, Register, Tmp
+from angr.ailment.expression import Call, ComboRegister, Const, Expression, Register, Symbol, Tmp
 from angr.ailment.statement import Assignment, Return, SideEffectStatement
 from angr.analyses.decompiler.optimization_passes.combo_register_rewriter import ComboRegisterRewriter
 from angr.analyses.decompiler.optimization_passes.optimization_pass import OptimizationPass, OptimizationPassStage
@@ -314,7 +314,7 @@ class GoCallResultBinder(OptimizationPass):
             )
             # GoRetExprRewriter builds the combo from the widened prototype
             return None
-        if isinstance(call.target, str) or count == 0:
+        if isinstance(call.target, Symbol) or count == 0:
             return None
         return self._bind_indirect(stmt, count, bools)
 

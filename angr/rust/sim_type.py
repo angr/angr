@@ -634,7 +634,9 @@ class RustSimTypeBottom(RustSimType, SimTypeBottom):
         return 0
 
     def repr(self, name=None, full=0, memo=None, indent: int | None = 0):
-        return "BOT"
+        if not name:
+            return "BOT"
+        return f"{name}: BOT"
 
     def _with_arch(self, arch, *, memo: dict[str, SimType]) -> Self:  # pylint: disable=unused-argument
         return self
@@ -782,10 +784,13 @@ class RustSimEnum(RustSimType, SimType):
         return out
 
     def repr(self, name=None, full=0, memo=None, indent: int | None = 0):
-        return self.name
+        # c_repr(name=...) must embed the name: the C backend splits its output on it
+        if not name:
+            return self.name
+        return f"{name}: {self.name}"
 
     def __repr__(self):
-        return self.repr()
+        return self.name
 
     def get_variant(self, discriminant) -> EnumVariant | None:
         for variant in self.variants:
@@ -896,12 +901,6 @@ class RustSimTypeOption(RustSimEnum):
         out._size = self._size
         return out
 
-    def repr(self, name=None, full=0, memo=None, indent: int | None = 0):
-        return self.name
-
-    def __repr__(self):
-        return self.repr()
-
     def to_json(self, fields=None, memo=None):
         if memo is None:
             memo = {}
@@ -992,12 +991,6 @@ class RustSimTypeResult(RustSimEnum):
         out.variants = [variant.with_arch(arch, memo=memo) for variant in out.variants]
         out._size = self._size
         return out
-
-    def repr(self, name=None, full=0, memo=None, indent: int | None = 0):
-        return self.name
-
-    def __repr__(self):
-        return self.repr()
 
     def to_json(self, fields=None, memo=None):
         if memo is None:

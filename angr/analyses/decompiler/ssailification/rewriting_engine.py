@@ -26,6 +26,7 @@ from angr.ailment.expression import (
     Register,
     Reinterpret,
     StackBaseOffset,
+    Symbol,
     Tmp,
     UnaryOp,
     UnaryOpKind,
@@ -179,7 +180,7 @@ class SimEngineSSARewriting(
             tags.pop("extra_defs", None)
         if clobber_tag:
             tags["clobber_defs"] = clobber_tag
-        return stmt.copy_with(tags=tags) if tags != stmt.tags else stmt
+        return stmt.with_tags(tags) if tags != stmt.tags else stmt
 
     def _handle_expr_VirtualVariable(self, expr):
         return None
@@ -311,9 +312,9 @@ class SimEngineSSARewriting(
             if self.project.kb.functions.contains_addr(addr):
                 return self.project.kb.functions.get_by_addr(addr, meta_only=True)
             return None
-        if isinstance(target, str):
+        if isinstance(target, Symbol):
             try:
-                return self.project.kb.functions[target]
+                return self.project.kb.functions[target.name]
             except KeyError:
                 return None
         return None
@@ -547,7 +548,7 @@ class SimEngineSSARewriting(
                 else:
                     new_args.append(arg)
 
-        new_target = self._expr(expr.target) if not isinstance(expr.target, str) else None
+        new_target = self._expr(expr.target) if not isinstance(expr.target, Symbol) else None
         if new_target is not None or new_args is not None:
             # The new call reuses expr.idx, so its VariableMap entry (calling_convention/prototype) stays valid.
             return Call(
@@ -624,9 +625,11 @@ class SimEngineSSARewriting(
             self.def_to_udef.pop(expr, None)
 
         vvar = self._expr_to_vvar(expr, True)
-        refers = UnaryOp(expr.idx, UnaryOpKind.Reference, vvar, bits=expr.bits, **expr.tags)
+        tags = expr.tags.copy()
         if expr in self.def_to_udef:
-            refers.tags["extra_def"] = True
+            tags["extra_def"] = True
+        refers = UnaryOp(expr.idx, UnaryOpKind.Reference, vvar, bits=expr.bits, **tags)
+        if expr in self.def_to_udef:
             self._extra_defs.append(vvar.varid)
         if vvar.stack_offset == expr.offset:
             return refers

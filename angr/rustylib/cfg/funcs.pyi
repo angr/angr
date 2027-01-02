@@ -111,24 +111,21 @@ class FunctionsBuilder:
         is_plt_of: Callable[[int], bool],
     ) -> (
         tuple[
-            list[tuple[bytes, bytes]],
-            list[int],
+            list[tuple[int, str, bool, bool, bool | None, str | None, bool, dict[str, Any] | None, bytes]],
             list[tuple[int, FunctionGraph, bool, bool, bool | None, bool | None, dict[str, Any] | None]],
-            list[int],
-            list[int],
         ]
         | None
     ):
         """
         Like take_functions(), but the functions that are not hooked, not syscalls, and only have bool, int and str
-        info values are returned as serialized records: (records as (LMDB key, serialized function), their addresses,
-        the other functions as take_functions() returns them, the addresses of the records that are normalized, the
-        addresses of the records that are PLT stubs). None when all are taken.
+        info values are returned as the fields of their records: (those functions as (address, name, is_default_name,
+        is_plt, returning, binary_name, normalized, info, serialized graph), the other functions as take_functions()
+        returns them). None when all are taken.
 
         The first call indexes the key functions of all info copies in ``index``. ``labels`` is ``dict(kb.labels)``
         and ``x87_funcs`` the dict of update_node_functions(). With ``prenormalize``, a record without blocks sharing
         an end address is stored as normalized. ``binary_name_of`` and ``is_plt_of`` are
-        FunctionManager.get_binary_name_cached and FunctionManager.is_plt_cached.
+        FunctionManager.get_binary_name_cached and FunctionManager.is_plt_stub_addr.
 
         register_records() must be called before the next call.
         """

@@ -6,9 +6,8 @@ use pyo3::prelude::*;
 use super::blade::{BladeParams, DEFAULT_STATEMENT, SliceLoc, blade};
 use super::effects::Effect;
 use super::{Decision, Effects, JumpSite, Outcome, ResolveCx, Resolver};
-use crate::ailment::vex_ffi::IEND_BE;
-use crate::ailment::vex_ffi::JumpKind;
-use crate::vexir::{Expr, Stmt, VexIrsb, op_name};
+use crate::ailment::vex_ffi::{ICO_U32, IEND_BE, JumpKind};
+use crate::vexir::{Expr, ExprId, Stmt, VexIrsb, op_name};
 use crate::vexlift::jumpkind;
 
 pub struct ArmElfFastResolver {
@@ -29,6 +28,14 @@ const PARAMS: BladeParams = BladeParams {
     include_imarks: true,
     control_dependence: false,
 };
+
+/// The value of a 32-bit integer constant expression.
+fn u32_value(block: &VexIrsb, id: ExprId) -> Option<u64> {
+    match block.expr(id) {
+        Some(Expr::Const(c)) if c.tag == ICO_U32 => c.int_value(),
+        _ => None,
+    }
+}
 
 impl ArmElfFastResolver {
     fn load(
@@ -55,10 +62,9 @@ impl ArmElfFastResolver {
         let Some(Expr::Load { end, addr, .. }) = block.expr(data) else {
             return Ok(Outcome::Unresolved);
         };
-        let Some(Expr::Const(c)) = block.expr(*addr) else {
+        let Some(load_addr) = u32_value(block, *addr) else {
             return Ok(Outcome::Unresolved);
         };
-        let load_addr = c.int_value().ok_or("const")?;
         let load_size = block.result_bits(data) / 8;
         let Some(next) = first_succ else {
             return Err("no_successor");
@@ -94,7 +100,7 @@ impl ArmElfFastResolver {
         first_succ: Option<SliceLoc>,
         fx: &mut Effects,
     ) -> Result<Outcome, &'static str> {
-        let Some(Expr::Const(c)) = block.expr(data) else {
+        let Some(base) = u32_value(block, data) else {
             return Ok(Outcome::Unresolved);
         };
         match cx.arch.register_names.get(&offset) {
@@ -102,23 +108,19 @@ impl ArmElfFastResolver {
             Some(_) => return Ok(Outcome::Unresolved),
             None => return Err("register_name"),
         }
-        let mut load_addr = c.int_value().ok_or("const")? as u128;
+        let mut load_addr = base as u128;
         let load_size = block.result_bits(data) / 8;
         let mut count = 0;
         for s in &block.stmts {
             if let Stmt::WrTmp { data: d, .. } = s
                 && let Some(Expr::Binop { op, args }) = block.expr(*d)
-                && op_name(*op).contains("Add")
+                && op_name(*op) == "Iop_Add32"
             {
-                // next_stmt.constants[0]: the first constant operand
-                let k = args.iter().find_map(|&a| match block.expr(a) {
-                    Some(Expr::Const(k)) => Some(k),
-                    _ => None,
-                });
-                let Some(k) = k else {
-                    return Err("no_constant");
+                // the immediate of an ARM add or load is always the second operand
+                let Some(imm) = u32_value(block, args[1]) else {
+                    return Ok(Outcome::Unresolved);
                 };
-                load_addr += k.int_value().ok_or("const")? as u128;
+                load_addr += imm as u128;
                 count += 1;
             }
         }

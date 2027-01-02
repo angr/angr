@@ -12,6 +12,7 @@ from angr.ailment.expression import (
     Expression,
     Register,
     StackBaseOffset,
+    Symbol,
     UnaryOp,
     VirtualVariable,
 )
@@ -234,11 +235,11 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
         variable_map_of(self.manager).set_custom_string(str_const)
         if len(data) == len(text) + 2 and all(text[i : i + 2] != b"\x00\x00" for i in range(0, len(text), 2)):
             # exactly one terminator, and no earlier null character
-            call = Call(self.manager.next_atom(), "wcscpy", args=[dst, str_const], **tags)
+            call = Call(self.manager.next_atom(), Symbol(None, "wcscpy"), args=[dst, str_const], **tags)
             prototype = SimTypeFunction([wstr_type_out, wstr_type], wstr_type)
         else:
             count = Const(self.manager.next_atom(), len(data) // 2, self.project.arch.bits)
-            call = Call(self.manager.next_atom(), "wcsncpy", args=[dst, str_const, count], **tags)
+            call = Call(self.manager.next_atom(), Symbol(None, "wcsncpy"), args=[dst, str_const, count], **tags)
             prototype = SimTypeFunction([wstr_type_out, wstr_type, SimTypeLong(signed=False)], wstr_type)
         variable_map_of(self.manager).set_prototype(call, prototype.with_arch(self.project.arch))
         return call
@@ -629,8 +630,8 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
     def is_inlined_wcscpy(self, stmt):
         return (
             isinstance(stmt, SideEffectStatement)
-            and isinstance(stmt.expr.target, str)
-            and stmt.expr.target == "wcscpy"
+            and isinstance(stmt.expr.target, Symbol)
+            and stmt.expr.target.name == "wcscpy"
             and stmt.expr.args is not None
             and len(stmt.expr.args) == 2
             and isinstance(stmt.expr.args[1], Const)
@@ -640,8 +641,8 @@ class InlinedWcscpySimplifier(InlinedStringCopySimplifierBase):
     def is_inlined_wcsncpy(self, stmt):
         return (
             isinstance(stmt, SideEffectStatement)
-            and isinstance(stmt.expr.target, str)
-            and stmt.expr.target == "wcsncpy"
+            and isinstance(stmt.expr.target, Symbol)
+            and stmt.expr.target.name == "wcsncpy"
             and stmt.expr.args is not None
             and len(stmt.expr.args) == 3
             and isinstance(stmt.expr.args[1], Const)

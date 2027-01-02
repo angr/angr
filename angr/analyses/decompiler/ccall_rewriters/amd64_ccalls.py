@@ -479,7 +479,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
 
                         cfadd_call = Expr.Call(
                             ccall.idx,
-                            "__CFADD__",
+                            Expr.Symbol(None, "__CFADD__"),
                             args=[dep_1, dep_2],
                             bits=ccall.bits,
                             **ccall.tags,
@@ -574,7 +574,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
 
                         cfadd_call = Expr.Call(
                             self.ail_manager.next_atom(),
-                            "__CFADD__",
+                            Expr.Symbol(None, "__CFADD__"),
                             args=[dep_1, dep_2],
                             bits=ccall.bits,
                             **ccall.tags,
@@ -1015,7 +1015,7 @@ class AMD64CCallRewriter(CCallRewriterBase):
         # returns a 0/1 flag; for the negated condition (CondNO) compare it to 0.
         call = Expr.Call(
             ccall.idx,
-            name,
+            Expr.Symbol(None, name),
             args=[dep_1, dep_2],
             bits=ccall.bits,
             **ccall.tags,

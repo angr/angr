@@ -143,6 +143,7 @@ class UnwrapOutliner(OptimizationPass, CFAMixin, SRDAMixin, DFAMixin, CFGTransfo
                             idx=last_stmt.idx,
                             target=StringLiteral(self.manager.next_atom(), unwrap_func_name, self.project.arch.bits),
                             args=[cmp_vvar],
+                            bits=dst_vvar.bits,
                             ret_expr=None,
                             **last_stmt.tags,
                         )
@@ -151,7 +152,6 @@ class UnwrapOutliner(OptimizationPass, CFAMixin, SRDAMixin, DFAMixin, CFGTransfo
                         ).with_arch(self.project.arch)
                         replacement_prototype.returnty = variant.type.with_arch(self.project.arch)
                         vm.set_prototype(replacement, replacement_prototype)
-                        replacement.bits = dst_vvar.bits
                         if second_block is not None:
                             second_block.statements[-1] = Assignment(
                                 self.manager.next_atom(), dst_vvar, replacement, **last_stmt.tags

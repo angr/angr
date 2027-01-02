@@ -135,7 +135,11 @@ class FindCallsTo(AILBlockViewer):
         # if I try to make this more readable, pre-commit changes it back to this nonsense...
         # pylint: disable=too-many-boolean-expressions
         if (
-            (isinstance(self.target, str) and stmt.expr.target == self.target)
+            (
+                isinstance(self.target, str)
+                and isinstance(stmt.expr.target, ailment.expression.Symbol)
+                and stmt.expr.target.name == self.target
+            )
             or (
                 isinstance(self.target, int)
                 and isinstance(stmt.expr.target, ailment.expression.Const)
@@ -161,7 +165,11 @@ class FindCallsTo(AILBlockViewer):
         stmt: ailment.Statement | None,
         block: ailment.Block | None,
     ):
-        if (isinstance(self.target, str) and expr.target == self.target) or (
+        if (
+            isinstance(self.target, str)
+            and isinstance(expr.target, ailment.expression.Symbol)
+            and expr.target.name == self.target
+        ) or (
             isinstance(self.target, int)
             and isinstance(expr.target, ailment.expression.Const)
             and expr.target.value == self.target

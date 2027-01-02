@@ -73,9 +73,7 @@ class ComboRegisterRewriter(OptimizationPass, SRDAMixin):
             ):
                 vvar = first_offset_to_vvar[expr.operand.reg_offset]
                 if vvar.reg_vvars and expr.operand.varid == vvar.reg_vvars[0].varid:
-                    result = expr.copy()
-                    result.operand = vvar
-                    return result
+                    return UnaryOp(expr.idx, expr.op, vvar, bits=expr.bits, **expr.tags)
             return expr
 
         rewriter = CallRewriter(handle_Call)
