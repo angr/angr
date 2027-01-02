@@ -8,4 +8,5 @@ Build-in Analyses
    backward_slice
    identifier
    decompiler
+   movfuscator
    unpacker

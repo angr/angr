@@ -17,7 +17,7 @@ from .complete_calling_conventions import CompleteCallingConventionsAnalysis
 from .congruency_check import CongruencyCheck
 from .data_dep import DataDependencyGraphAnalysis
 from .ddg import DDG
-from .decompiler import BinaryDecompiler, Decompiler
+from .decompiler import BinaryDecompiler, Decompiler, MovfuscatorDecompiler
 from .disassembly import Disassembly
 from .dominance_frontier import DominanceFrontier
 from .fcp import FastConstantPropagation
@@ -90,6 +90,7 @@ __all__ = (
     "LoopAnalysis",
     "LoopFinder",
     "LoopUnroller",
+    "MovfuscatorDecompiler",
     "PackingDetector",
     "PatchFinderAnalysis",
     "Pathfinder",
