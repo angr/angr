@@ -294,7 +294,7 @@ class SimProcedure:
                     inst.use_state_arguments = True
                     assert inst.cc is not None
                     assert inst.prototype is not None
-                    inst.arg_session = inst.cc.arg_session(inst.prototype.returnty)
+                    inst.arg_session = inst.cc.arg_session(inst.prototype.returnty, variadic=inst.prototype.variadic)
                     sim_args = [
                         inst.cc.next_arg(inst.arg_session, ty).get_value(inst.state) for ty in inst.prototype.args
                     ]
@@ -412,7 +412,7 @@ class SimProcedure:
     def set_args(self, args):
         assert self.cc is not None
         assert self.prototype is not None
-        arg_session = self.cc.arg_session(self.prototype.returnty)
+        arg_session = self.cc.arg_session(self.prototype.returnty, variadic=self.prototype.variadic)
         for arg, ty in zip(args, self.prototype.args):
             self.cc.next_arg(arg_session, ty).set_value(self.state, arg)
 
