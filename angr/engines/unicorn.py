@@ -41,7 +41,6 @@ class SimEngineUnicorn(SuccessorsEngine):
         self._stop_block_addrs_cache = set()
         # Stop reasons to track and not switch to native interface for those basic blocks
         self._stop_reasons_to_track = StopReason.unsupported_reasons | {
-            StopReason.STOP_STOPPOINT,
             StopReason.STOP_ERROR,
             StopReason.STOP_NODECODE,
             StopReason.STOP_SYSCALL,
@@ -107,7 +106,8 @@ class SimEngineUnicorn(SuccessorsEngine):
             return False
         if unicorn.countdown_stop_point > 0:
             l.info("not enough blocks since stop point (%d more)", unicorn.countdown_stop_point)
-        elif o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn.check_registers():
+            return False
+        if o.UNICORN_SYM_REGS_SUPPORT not in state.options and not unicorn.check_registers():
             l.info("failed register check")
             return False
 
