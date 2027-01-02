@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import uuid
 import weakref
 from collections import defaultdict
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 # directory holds a shared flock on this file; the process that acquires an exclusive lock during cleanup is the
 # last process and can safely remove the directory.
 PIN_FILENAME = "angr_rtdb.pin"
+# The minimum number of seconds between two checks of `MainThreadGilYield`
+GIL_CHECK_INTERVAL = 0.001
 # All live RuntimeDb instances in this process.
 _live_rtdbs: weakref.WeakValueDictionary[int, RuntimeDb] = weakref.WeakValueDictionary()
 _rtdb_counter = itertools.count()
@@ -128,6 +131,42 @@ class RuntimeDbForkCondom:
             self.rtdb = None
 
 
+class MainThreadGilYield:
+    """
+    Let the main thread take the GIL while another thread reads many records. py-lmdb releases the GIL for less than a
+    microsecond in each read, and each release restarts the switch interval of a waiting thread, so the waiting thread
+    may never ask for the GIL. We sleep briefly so that the main thread can take the GIL.
+
+    We only sleep if the main thread has used CPU time since the last check to avoid sleeping while the main thread is
+    idle. A thread that waits for the GIL uses CPU time because it wakes up at each release.
+    """
+
+    __slots__ = ("_checked_at", "_clock", "_cpu_time", "_main_tid")
+
+    def __init__(self) -> None:
+        main_tid = threading.main_thread().ident
+        assert main_tid is not None
+        self._main_tid = main_tid
+        self._checked_at = 0.0
+        self._cpu_time = 0.0
+        # The CPU clock of the main thread. None if we cannot read the CPU time of another thread on this platform.
+        self._clock: int | None = time.pthread_getcpuclockid(main_tid) if sys.platform == "linux" else None
+
+    def check(self, tid: int) -> None:
+        """
+        Sleep briefly if the main thread has used CPU time since the last check.
+
+        :param tid: The id of the calling thread.
+        """
+        now = time.perf_counter()
+        if now - self._checked_at < GIL_CHECK_INTERVAL or tid == self._main_tid or self._clock is None:
+            return
+        self._checked_at = now
+        if time.clock_gettime(self._clock) != self._cpu_time:
+            time.sleep(0.000001)
+            self._cpu_time = time.clock_gettime(self._clock)
+
+
 class RuntimeDbTransaction:
     """
     A context manager of an LMDB transaction that tells its RuntimeDb when the transaction is closed.
@@ -163,6 +202,7 @@ class RuntimeDbTransaction:
                     rtdb._txn_gate.notify_all()
             if self._write:
                 rtdb._write_lock.release()
+            rtdb._gil_yield.check(tid)
 
 
 class RuntimeDb(KnowledgeBasePlugin):
@@ -200,6 +240,7 @@ class RuntimeDb(KnowledgeBasePlugin):
         # - _lmdb_path, which is the path for the currently opened LMDB
         # - _pin_fd, which is a process-local file descriptor
         # - the transaction gate, which holds a lock and the transaction counts of this process
+        # - _gil_yield, which holds the CPU clock of the main thread of this process
         #
         # Spilling dicts flush their data to memory before pickling, so dropping the
         # live LMDB state is safe: a fresh environment will be created lazily on next use.
@@ -216,6 +257,7 @@ class RuntimeDb(KnowledgeBasePlugin):
             "_txn_gate",
             "_resizing",
             "_write_lock",
+            "_gil_yield",
         ):
             state.pop(key, None)
         return state
@@ -242,6 +284,8 @@ class RuntimeDb(KnowledgeBasePlugin):
         self._resizing = False
         # Held by the thread that has a write transaction
         self._write_lock = threading.RLock()
+        # We create it again in a forked child process because the child process has its own main thread
+        self._gil_yield = MainThreadGilYield()
 
     def _init_lmdb(self):
         if not lmdb_available:
