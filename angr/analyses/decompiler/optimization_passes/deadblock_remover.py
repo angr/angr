@@ -51,6 +51,22 @@ class DeadblockRemover(OptimizationPass):
 
         dead_edges = self._find_dead_edges(cond_proc, acyclic_graph)
         unreachable = {blk for blk, cond in cond_proc.reaching_conditions.items() if claripy.is_false(cond)}
+        if unreachable and acyclic_graph is not self._graph:
+            # the reaching conditions do not cover the back edges that to_acyclic_graph removed. keep the blocks behind
+            # them, and only remove the impossible jumps that made these blocks look unreachable
+            behind_back_edges = self._find_blocks_behind_back_edges(cond_proc, acyclic_graph, unreachable)
+            unreachable -= behind_back_edges
+            dead_edges += [
+                (src, dst)
+                for (src, dst), cond in cond_proc.edge_conditions.items()
+                if dst in behind_back_edges
+                and src not in unreachable
+                and claripy.is_false(cond)
+                and all(src is not other_src for other_src, _ in dead_edges)
+                and self._graph.out_degree(src) == 2
+                and isinstance(src.statements[-1], ConditionalJump)
+                and not any(self._is_jumptable_dispatch(succ) for succ in self._graph.successors(src))
+            ]
         if not dead_edges and not unreachable:
             return False, None
 
@@ -90,6 +106,39 @@ class DeadblockRemover(OptimizationPass):
                     dead_edges.append((src, succ))
                     break
         return dead_edges
+
+    def _find_blocks_behind_back_edges(
+        self, cond_proc: ConditionProcessor, acyclic_graph: networkx.DiGraph, unreachable: set
+    ) -> set:
+        """
+        Find the blocks in ``unreachable`` that the other blocks reach through a back edge, e.g. the top of a loop that
+        is first entered in its middle: ``goto middle; do { top: ...; middle: ...; } while (cond);``.
+        """
+        assert self._graph is not None
+
+        def _is_possible(src, dst) -> bool:
+            cond = cond_proc.edge_conditions.get((src, dst))
+            if cond is None:
+                cond = cond_proc.recover_edge_condition(self._graph, src, dst)
+            return not claripy.is_false(cond)
+
+        queue = [
+            dst
+            for src, dst in self._graph.edges
+            if src not in unreachable
+            and dst in unreachable
+            and not acyclic_graph.has_edge(src, dst)
+            and _is_possible(src, dst)
+        ]
+        found = set()
+        while queue:
+            blk = queue.pop()
+            if blk not in found:
+                found.add(blk)
+                queue += [
+                    succ for succ in self._graph.successors(blk) if succ in unreachable and _is_possible(blk, succ)
+                ]
+        return found
 
     def _is_jumptable_dispatch(self, node) -> bool:
         if self._jumptable_addrs is None:
