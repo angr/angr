@@ -9,6 +9,7 @@ import re
 import unittest
 
 import angr
+from angr.analyses import Decompiler
 from angr.analyses.decompiler.optimization_passes import LoweredSwitchSimplifier
 from angr.analyses.decompiler.presets import DECOMPILATION_PRESETS
 from tests.common import bin_location, load_project_with_scoped_cfg
@@ -153,6 +154,22 @@ class TestLoweredSwitchSimplifier(unittest.TestCase):
             assert not dec.errors
             assert dec.codegen is not None and dec.codegen.text is not None
             assert "switch (" not in dec.codegen.text
+
+    def test_go_binary_for_windows(self):
+        # the Go compiler lowers a switch statement the same way whatever operating system it builds for, so the pass
+        # runs on a Windows build of a Go program as it does on a Linux build. runtime.(*synctestBubble).changegstatus
+        # has two switches, on oldval and on newval; _Gwaiting is 4, _Gdead and _Gdeadextra are 6 and 11.
+        bin_path = os.path.join(test_location, "x86_64", "windows", "langdetect_go.exe")
+        proj, cfg = load_project_with_scoped_cfg(bin_path, 0x140060900, project_kwargs={"auto_load_libs": False})
+        assert proj.simos.name == "Win32" and proj.is_go_binary
+
+        dec = proj.analyses[Decompiler].prep(fail_fast=True)(cfg.functions[0x140060900], cfg=cfg.model, flavor="go")
+
+        assert not dec.errors
+        assert dec.codegen is not None and dec.codegen.text is not None
+        text = dec.codegen.text
+        assert "switch oldval {" in text and "switch newval {" in text, text
+        assert text.count("case 6, 11:") == 2 and text.count("case 4:") == 2, text
 
 
 if __name__ == "__main__":
