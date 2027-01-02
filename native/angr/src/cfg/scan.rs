@@ -13,6 +13,7 @@
 //! `bx lr`, the off-by-one count of `_scan_for_repeating_bytes` with `repeating_byte=None`, ...) are kept on
 //! purpose so that the recovered CFG stays byte-identical.
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::segmentlist::SegmentList;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -795,6 +796,20 @@ pub struct LoaderSnapshot {
 
 fn symbol_tuple(s: Option<&SymbolInfo>) -> Option<(u64, u64, bool, Option<String>)> {
     s.map(SymbolInfo::as_tuple)
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let symbols: Vec<Vec<SymbolInfo>> = self
+            .objects
+            .iter_mut()
+            .map(|o| std::mem::take(&mut o.symbols))
+            .filter(|s| s.len() >= BACKGROUND_DROP_MIN_LEN)
+            .collect();
+        if !symbols.is_empty() {
+            drop_in_background(symbols);
+        }
+    }
 }
 
 #[pymethods]

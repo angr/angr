@@ -20,6 +20,7 @@ use pyo3::sync::MutexExt;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefReference};
 use rustc_hash::FxHashMap;
 
+use crate::background_drop::{BACKGROUND_DROP_MIN_LEN, drop_in_background};
 use crate::function_graph::FunctionGraph;
 use crate::memory_data::MemoryDataStore;
 
@@ -566,6 +567,16 @@ pub struct CfbStore {
     block_type: Py<PyType>,
     md_type: Py<PyType>,
     unknown_type: Py<PyType>,
+}
+
+impl Drop for CfbStore {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.inner.get_mut()
+            && inner.map.len() >= BACKGROUND_DROP_MIN_LEN
+        {
+            drop_in_background(std::mem::take(&mut inner.map));
+        }
+    }
 }
 
 impl CfbStore {
