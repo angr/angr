@@ -171,13 +171,11 @@ class CompleteCallingConventionsAnalysis(Analysis):
         for func_addr in reversed(sorted_funcs):
             if self._target_functions is not None and func_addr not in self._target_functions:
                 continue
+            if functions.is_alignment_cached(func_addr):
+                continue
 
             func = functions.get_by_addr(func_addr, meta_only=True)
             if (func.calling_convention is None or func.get_prototype(self._flavor) is None) or self._force:
-                if func.is_alignment:
-                    # skip all alignments
-                    continue
-
                 if self._skip_signature_matched_functions and func.from_signature:
                     # this function matches against a known library function. skip it.
                     continue
