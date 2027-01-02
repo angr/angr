@@ -247,7 +247,11 @@ class SimOS:
         return self.state_entry(**kwargs)
 
     def state_call(self, addr, *args, **kwargs):
-        cc = kwargs.pop("cc", default_cc(self.arch.name, platform=self.name)(self.project.arch))  # type: ignore
+        cc = kwargs.pop("cc", None)
+        if cc is None:
+            cc_cls = default_cc(self.arch.name, platform=self.name, project=self.project)
+            assert cc_cls is not None
+            cc = cc_cls(self.project.arch)
         state = kwargs.pop("base_state", None)
         toc = kwargs.pop("toc", None)
 

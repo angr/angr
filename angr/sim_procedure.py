@@ -15,6 +15,7 @@ from angr import sim_options as o
 from angr.calling_conventions import (
     DEFAULT_CC,
     ArgSession,
+    SimCCPowerPC64,
     SimTypeChar,
     SimTypeFunction,
     SimTypeNum,
@@ -114,6 +115,7 @@ class SimProcedure:
     """
 
     state: SimState
+    library_fallback_cc: angr.SimCC | None = None
 
     def __init__(
         self,
@@ -196,6 +198,14 @@ class SimProcedure:
             " (stub)" if self.is_stub else "",
         )
 
+    def resolve_library_cc(self, project):
+        """Specialize an architecture-only library fallback once the project's ABI is known."""
+        # An explicit override may have the same type as the original fallback.
+        if self.cc is self.library_fallback_cc and type(self.cc) is SimCCPowerPC64:
+            cc_cls = default_cc(self.cc.arch.name, project=project)
+            if cc_cls is not None and cc_cls is not type(self.cc):
+                self.cc = cc_cls(self.cc.arch)
+
     def execute(self, state, successors=None, arguments=None, ret_to=None):
         """
         Call this method with a SimState and a SimSuccessors to execute the procedure.
@@ -210,6 +220,7 @@ class SimProcedure:
             self.arch = state.arch
         if self.project is None:
             self.project = state.project
+        self.resolve_library_cc(self.project)
         if self.cc is None:
             if self.arch.name in DEFAULT_CC:
                 cc_cls = default_cc(
@@ -217,6 +228,7 @@ class SimProcedure:
                     platform=(
                         self.project.simos.name if self.project is not None and self.project.simos is not None else None
                     ),
+                    project=self.project,
                 )
                 assert cc_cls is not None
                 self.cc = cc_cls(self.arch)
