@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from angr import sim_type
 from angr.sim_type import SimType, TypeRef
-from angr.utils.types import type_collections_for_lib
+from angr.utils.types import resolve_pointer_alias, type_collections_for_lib
 
 from . import typeconsts
 from .typeconsts import TypeConstant
@@ -509,7 +509,14 @@ class TypeTranslator:
         elem_type = self._simtype2tc(st.elem_type)
         return typeconsts.Array(elem_type, count=st.length, name=st.label)
 
-    def _translate_SimTypePointer(self, st: sim_type.SimTypePointer) -> typeconsts.Pointer32 | typeconsts.Pointer64:
+    def _translate_SimTypePointer(self, st: sim_type.SimTypePointer) -> typeconsts.TypeConstant:
+        if isinstance(st.pts_to, sim_type.SimTypeRef):
+            # a pointer to a struct tag that a loaded type collection names, such as HWND for struct HWND__ *
+            real_type = resolve_pointer_alias(st, type_collections_for_lib(None))
+            if real_type is not None:
+                if self.arch is not None:
+                    real_type = real_type.with_arch(self.arch)
+                return self._simtype2tc(real_type)
         base = self._simtype2tc(st.pts_to)
         if self.arch.bits == 32:
             return typeconsts.Pointer32(base, name=st.label)

@@ -37,9 +37,15 @@ from angr.sim_type import (
     SimTypeWideChar,
     SimUnion,
     TypeRef,
+    parse_cpp_file,
 )
 from angr.utils.library import convert_cppproto_to_py, convert_cproto_to_py
-from angr.utils.types import dereference_simtype, replace_pointer_pts_to
+from angr.utils.types import (
+    dereference_simtype,
+    find_type_refs,
+    replace_pointer_pts_to,
+    type_collections_for_lib,
+)
 
 
 class TestTypes(unittest.TestCase):
@@ -738,6 +744,113 @@ class TestTypes(unittest.TestCase):
         assert isinstance(proto, SimTypeCppFunction)
         assert isinstance(proto.args[-1], SimTypePointer)
         assert isinstance(proto.args[-1].pts_to, SimTypeFunction)
+
+    def test_win32_struct_tags_resolve_to_typedef_names(self):
+        # The Windows SDK declares ``typedef struct tagRECT {...} RECT;`` and MSVC mangling records the tag, while the
+        # win32 type collection names the struct RECT.
+        angr.procedures.definitions.load_win32_type_collections()
+        win32 = angr.SIM_TYPE_COLLECTIONS["win32"]
+        for tag, name in [
+            ("tagRECT", "RECT"),
+            ("_SYSTEMTIME", "SYSTEMTIME"),
+            ("_RTL_CRITICAL_SECTION", "CRITICAL_SECTION"),
+            ("_RTL_SRWLOCK", "SRWLOCK"),
+            ("_GUID", "Guid"),
+            ("tagDEC", "DECIMAL"),
+            ("sockaddr", "SOCKADDR"),
+            ("addrinfo", "ADDRINFOA"),
+        ]:
+            assert tag in win32
+            assert win32.get(tag) is win32.get(name)
+        # DECLARE_HANDLE(HWND) declares struct HWND__, and commctrl.h declares typedef struct _TREEITEM *HTREEITEM;
+        for tag, name in [("HWND__", "HWND"), ("_TREEITEM", "HTREEITEM")]:
+            assert win32.get_pointer_alias(tag) is win32.get(name)
+        assert "tagNO_SUCH_STRUCT" not in win32
+        with self.assertRaises(AngrMissingTypeError):
+            win32.get("tagNO_SUCH_STRUCT")
+
+    def test_type_collection_alias_never_shadows_a_defined_name(self):
+        tc = angr.procedures.definitions.SimTypeCollection()
+        rect = SimStruct({"left": SimTypeInt()}, name="RECT")
+        other = SimStruct({"x": SimTypeInt()}, name="tagRECT")
+        tc.add("RECT", rect)
+        tc.add("tagRECT", other)
+        tc.add_alias("RECT", "tagRECT", "_RECT")
+        assert tc.get("tagRECT") is other
+        assert tc.get("_RECT") is rect
+
+    def test_msvc_struct_tag_argument_gets_its_size(self):
+        # public: void __thiscall CWidget::Move(struct tagRECT, bool)
+        angr.procedures.definitions.load_win32_type_collections()
+        demangled = pydemumble.demangle("?Move@CWidget@@QAEXUtagRECT@@_N@Z")
+        decls, _ = parse_cpp_file(demangled)
+        assert decls is not None and len(decls) == 1
+        proto = next(iter(decls.values())).with_arch(archinfo.ArchX86())
+        assert isinstance(proto, SimTypeFunction)
+        assert isinstance(proto.args[1], SimTypeRef)
+
+        proto = dereference_simtype(proto, type_collections_for_lib(None))
+        assert isinstance(proto, SimTypeFunction)
+        rect = proto.args[1]
+        assert isinstance(rect, SimStruct)
+        assert rect.name == "RECT"
+        assert list(rect.fields) == ["left", "top", "right", "bottom"]
+        assert rect.size == 128
+
+        # the RECT takes 16 bytes of the stack, so the bool comes after it
+        locs = angr.calling_conventions.SimCCMicrosoftThiscall(archinfo.ArchX86()).arg_locs(proto)
+        assert isinstance(locs[2], angr.calling_conventions.SimStackArg)
+        assert locs[2].stack_offset == 0x14
+
+    def test_msvc_handle_tag_pointer_is_the_handle_type(self):
+        # DECLARE_HANDLE(HWND) declares struct HWND__ and typedef struct HWND__ *HWND;
+        # public: void __thiscall CWidget::Show(struct HWND__ *)
+        angr.procedures.definitions.load_win32_type_collections()
+        demangled = pydemumble.demangle("?Show@CWidget@@QAEXPAUHWND__@@@Z")
+        decls, _ = parse_cpp_file(demangled)
+        assert decls is not None and len(decls) == 1
+        proto = next(iter(decls.values())).with_arch(archinfo.ArchX86())
+        assert isinstance(proto, SimTypeFunction)
+        assert isinstance(proto.args[1], SimTypePointer) and isinstance(proto.args[1].pts_to, SimTypeRef)
+
+        proto = dereference_simtype(proto, type_collections_for_lib(None))
+        assert isinstance(proto, SimTypeFunction)
+        hwnd = proto.args[1]
+        assert isinstance(hwnd, SimTypePointer)
+        assert hwnd.label == "HWND"
+        assert not find_type_refs(proto)
+
+    def test_msvc_struct_tag_behind_a_reference_resolves(self):
+        # public: void __thiscall CWidget::Draw(struct tagRECT const &), the usual way MSVC code passes a RECT
+        angr.procedures.definitions.load_win32_type_collections()
+        demangled = pydemumble.demangle("?Draw@CWidget@@QAEXABUtagRECT@@@Z")
+        decls, _ = parse_cpp_file(demangled)
+        assert decls is not None and len(decls) == 1
+        proto = next(iter(decls.values())).with_arch(archinfo.ArchX86())
+        assert isinstance(proto, SimTypeFunction)
+        assert isinstance(proto.args[1], SimTypeReference) and isinstance(proto.args[1].refs, SimTypeRef)
+
+        proto = dereference_simtype(proto, type_collections_for_lib(None))
+        assert isinstance(proto, SimTypeFunction)
+        ref = proto.args[1]
+        assert isinstance(ref, SimTypeReference)
+        assert isinstance(ref.refs, SimStruct) and ref.refs.name == "RECT"
+        assert ref.size == 32
+
+    def test_typehoon_translates_win32_struct_and_handle_tags(self):
+        angr.procedures.definitions.load_win32_type_collections()
+        from angr.analyses.typehoon import typeconsts  # pylint:disable=import-outside-toplevel
+        from angr.analyses.typehoon.translator import TypeTranslator  # pylint:disable=import-outside-toplevel
+
+        translator = TypeTranslator(archinfo.ArchX86())
+        with self.assertNoLogs("angr.analyses.typehoon.translator", level="ERROR"):
+            rect = translator.simtype2tc(SimTypeRef("tagRECT", SimStruct))
+            hwnd = translator.simtype2tc(SimTypePointer(SimTypeRef("HWND__", SimStruct)))
+        assert isinstance(rect, typeconsts.Struct)
+        assert rect.name == "RECT"
+        assert sorted(rect.fields) == [0, 4, 8, 12]
+        assert isinstance(hwnd, typeconsts.Pointer32)
+        assert hwnd.name == "HWND"
 
     def test_replace_pointer_pts_to(self):
         struct = SimStruct({"a": SimTypeInt()}, name="s")
