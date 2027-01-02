@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from angr.ailment import AILBlockRewriter, AILBlockViewer, BinaryOpKind, Block
+from angr.ailment.block_walker import _ExprHandled
 from angr.ailment.expression import BinaryOp, Const, Expression, MultiStatementExpression, Phi, VirtualVariable, negate
 from angr.ailment.statement import (
     Assignment,
@@ -132,11 +133,11 @@ class _Substitution(AILBlockRewriter):
         self.vvars = vvars
         self.patterns = patterns
 
-    def _handle_expr(self, expr_idx, expr, stmt_idx, stmt, block):
+    def _enter_expr(self, expr_idx, expr, stmt_idx, stmt, block):
         for pattern, replacement in self.patterns:
             if expr.bits == replacement.bits and expr.likes(pattern):
-                return replacement
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+                return _ExprHandled(replacement)
+        return expr
 
     def _handle_VirtualVariable(self, expr_idx, expr: VirtualVariable, stmt_idx, stmt, block):  # type: ignore
         replacement = self.vvars.get(expr.varid)

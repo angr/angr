@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from angr.ailment import Block
 from angr.ailment.block_walker import AILBlockViewer
-from angr.ailment.expression import Expression, Register
+from angr.ailment.expression import BinaryOp, Expression, Register
 from angr.ailment.statement import Statement
 
 if TYPE_CHECKING:
-    from angr.ailment.expression import BinaryOp, UnaryOp
+    from angr.ailment.expression import UnaryOp
 
 
 class SingleExpressionCounter(AILBlockViewer):
@@ -24,12 +24,12 @@ class SingleExpressionCounter(AILBlockViewer):
         self.count = 0
         self.walk_statement(stmt)
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None
-    ) -> Any:
+    ) -> Expression:
         if expr == self.subexpr:
             self.count += 1
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
 
 class RegisterExpressionCounter(AILBlockViewer):
@@ -67,10 +67,10 @@ class OperatorCounter(AILBlockViewer):
         else:
             raise TypeError(f"Unsupported argument type {type(expr_or_stmt)}")
 
-    def _handle_BinaryOp(self, expr_idx: int, expr: BinaryOp, stmt_idx: int, stmt: Statement, block: Block | None):
-        if expr.op in self.operators:
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement, block: Block | None):
+        if isinstance(expr, BinaryOp) and expr.op in self.operators:
             self.count += 1
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
     def _handle_UnaryOp(self, expr_idx: int, expr: UnaryOp, stmt_idx: int, stmt: Statement, block: Block | None):
         if expr.op in self.operators:

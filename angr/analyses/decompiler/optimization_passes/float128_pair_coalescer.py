@@ -4,7 +4,7 @@ import struct
 from typing import TYPE_CHECKING, Any
 
 from angr.ailment.block import Block
-from angr.ailment.block_walker import AILBlockViewer
+from angr.ailment.block_walker import AILBlockViewer, _ExprHandled
 from angr.ailment.expression import (
     FLOAT_OPS,
     BinaryOp,
@@ -124,7 +124,7 @@ class _ConcatCollector(AILBlockViewer):
                     self.stored_pairs.add((hi.varid, lo.varid))
         return super().walk(block)
 
-    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt, block):
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt, block):
         for op in _fp128_operands(expr):
             if isinstance(op, BinaryOp) and op.op == BinaryOpKind.Concat:
                 hi, lo = op.operands
@@ -133,7 +133,7 @@ class _ConcatCollector(AILBlockViewer):
                         self.pairs.add((hi.varid, lo.varid))
                 elif isinstance(hi, Const) and isinstance(lo, Const):
                     self.has_const_concat = True
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
 
 def _store_pair_halves(s0: Statement | None, s1: Statement | None) -> tuple[Expression, Expression] | None:
@@ -192,15 +192,26 @@ class _PairRewriter(AILBlockRewriter):
         self._manager = manager
         self.changed = False
 
-    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
         if isinstance(expr, BinaryOp) and expr.op == BinaryOpKind.Concat and expr.bits == 128:
             hi, lo = expr.operands
             if isinstance(hi, VirtualVariable) and isinstance(lo, VirtualVariable):
                 vvar = self._pair_vvars.get((hi.varid, lo.varid))
                 if vvar is not None:
                     self.changed = True
-                    return _renumbered(vvar, self._manager)
-        new_expr = super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+                    return _ExprHandled(_renumbered(vvar, self._manager))
+        return expr
+
+    def _leave_expr(
+        self,
+        expr_idx: int,
+        expr: Expression,
+        result: Expression,
+        stmt_idx: int,
+        stmt: Statement | None,
+        block: Block | None,
+    ):
+        new_expr = result
         target = new_expr if new_expr is not None else expr
         if _fp128_operands(target):
             folded = self._fold_const_operands(target)
@@ -610,17 +621,19 @@ class _VVarWidener(AILBlockRewriter):
         self._manager = manager
         self.changed = False
 
-    def _handle_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
+    def _enter_expr(self, expr_idx: int, expr: Expression, stmt_idx: int, stmt: Statement | None, block: Block | None):
         if isinstance(expr, VirtualVariable) and expr.varid in self._widened and expr.bits != 128:
             self.changed = True
             wide = self._widened[expr.varid]
-            return VirtualVariable(
-                self._manager.next_atom(),
-                wide.varid,
-                wide.bits,
-                wide.category,
-                oident=wide.oident,
-                reg_vvars=wide.reg_vvars,
-                **expr.tags,
+            return _ExprHandled(
+                VirtualVariable(
+                    self._manager.next_atom(),
+                    wide.varid,
+                    wide.bits,
+                    wide.category,
+                    oident=wide.oident,
+                    reg_vvars=wide.reg_vvars,
+                    **expr.tags,
+                )
             )
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        return expr

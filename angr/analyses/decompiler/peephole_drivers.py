@@ -95,11 +95,17 @@ class _PeepholeExprsWalker(ailment.AILBlockRewriter):
         self._stmt_fixpoint &= outer_fixpoint
         return new_stmt
 
-    def _handle_expr(
-        self, expr_idx: int, expr: ailment.Expr.Expression, stmt_idx: int, stmt: ailment.Stmt.Statement | None, block
+    def _leave_expr(
+        self,
+        expr_idx: int,
+        expr: ailment.Expr.Expression,
+        result: ailment.Expr.Expression,
+        stmt_idx: int,
+        stmt: ailment.Stmt.Statement | None,
+        block,
     ) -> ailment.Expression:
-        # process the expr
-        expr = super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        # the expr is processed; now optimize the result
+        expr = result
         old_expr = expr
 
         redo = True

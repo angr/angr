@@ -1243,15 +1243,16 @@ class ImpurityFinder(AILBlockViewer):
     def _handle_MultiStatementExpression(self, expr_idx, expr, stmt_idx, stmt, block):
         self.impure = True
 
-    def _handle_BinaryOp(self, expr_idx, expr: ailment.Expr.BinaryOp, stmt_idx, stmt, block):
+    def _enter_expr(self, expr_idx, expr, stmt_idx, stmt, block):
         if (
-            not self.allow_loads
+            isinstance(expr, ailment.Expr.BinaryOp)
+            and not self.allow_loads
             and expr.op not in _HOISTABLE_OPS
             and expr.op not in ailment.Expr.BinaryOp.COMPARISON_NEGATION
         ):
             # divisions may trap
             self.impure = True
-        return super()._handle_BinaryOp(expr_idx, expr, stmt_idx, stmt, block)
+        return expr
 
 
 def is_pure(expr: ailment.Expr.Expression, allow_loads: bool) -> bool:
@@ -1274,12 +1275,11 @@ class _PeepholeExprWalker(ailment.AILBlockRewriter):
 
         super().__init__(*args, **kwargs)
 
-    def _handle_expr(
+    def _enter_expr(
         self, expr_idx: int, expr: ailment.Expr.Expression, stmt_idx: int, stmt: ailment.Stmt.Statement | None, block
     ) -> ailment.Expression:
-        expr = peephole_optimize_expr_shallow(expr, self.expr_opts)
-        # continue to process the expr
-        return super()._handle_expr(expr_idx, expr, stmt_idx, stmt, block)
+        # optimize the expr, then continue to process it
+        return peephole_optimize_expr_shallow(expr, self.expr_opts)
 
 
 def peephole_optimize_expr_shallow(
