@@ -2826,32 +2826,6 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
                 if self.model.graph.has_edge(src_node, dst_node):
                     self.model.graph.remove_edge(src_node, dst_node)
 
-    def _trivial_jump_target(self, addr: int) -> int | None:
-        """
-        If the function at ``addr`` consists of a single instruction that unconditionally and directly jumps
-        somewhere (i.e. it "simply jumps to another function and does nothing else"), return the jump target
-        address; otherwise None. On MIPS, the function also has the delay slot of the jump.
-        """
-        num_insns = 2 if self.project.arch.branch_delay_slot else 1
-        summary = self._lift_exit_summary(addr)
-        if summary is not None:
-            _, instructions, jumpkind, target = summary
-            return target if instructions == num_insns and jumpkind == "Ijk_Boring" else None
-        try:
-            block = self.project.factory.block(addr)
-            # accessing .instructions / .vex triggers lazy lifting, which may raise -- keep it inside the try
-            if block.instructions != num_insns:
-                return None
-            vex = block.vex
-        except (SimMemoryError, SimTranslationError, SimEngineError):
-            return None
-        if vex.jumpkind != "Ijk_Boring":
-            return None
-        next_expr = vex.next
-        if isinstance(next_expr, pyvex.expr.Const):
-            return next_expr.con.value
-        return None
-
     def _absorb_eh_frame_chunks(self) -> None:
         """
         Cold parts (.text.unlikely) get their own FDEs but are chunks of the function that jumps into them, not
@@ -2953,54 +2927,33 @@ class CFGFast(ForwardAnalysis[CFGNode, CFGNode, CFGJob, int, CFGJob], CFGBase): 
 
     def _propagate_key_func_info_to_jump_thunks(self) -> None:
         """
-        Copy the ``info`` metadata of every key function onto any function that is a trivial jump thunk to it.
+        Copy the `info` metadata of every key function to the trivial jump thunks to the function.
+
+        A trivial jump thunk is a function whose only block is a jump to another function. The target of the jump may
+        come from memory, so import stubs are also trivial jump thunks.
         """
         functions = self.kb.functions
-
-        # Seed from the cached key-function address map (no Function deserialization).
-        key_func_addrs: set[int] = set()
-        for addrs in functions.get_key_func_type_and_addrs().values():
-            key_func_addrs |= addrs
+        key_func_addrs: set[int] = set().union(*functions.get_key_func_type_and_addrs().values())
         if not key_func_addrs:
             return
 
-        # Only single-block functions can be a trivial single-instruction jump thunk. Pull their addresses from the
-        # cached block-count map instead of materializing every Function.
         single_block_addrs = functions.get_func_addr_with_block_count(1)
-        if not single_block_addrs:
-            return
-
-        max_insns = 2 if self.project.arch.branch_delay_slot else 1
-        # Fixpoint: a thunk that inherits key-function markers can itself be the target of another thunk.
-        targets: dict[int, int | None] = {}
-        changed = True
-        rounds = 0
-        while changed and rounds < 8:
-            changed = False
-            rounds += 1
-            for func_addr in single_block_addrs:
-                if func_addr in key_func_addrs:
+        # The block of a jump thunk also has the delay slot of the jump on architectures with delay slots
+        insn_count = 2 if self.project.arch.branch_delay_slot else 1
+        queue = list(key_func_addrs)
+        while queue:
+            target_addr = queue.pop()
+            for thunk_addr in self.model.graph.jump_thunk_addrs(target_addr, insn_count):
+                if thunk_addr in key_func_addrs or thunk_addr not in single_block_addrs:
                     continue
-                if func_addr in targets:
-                    target = targets[func_addr]
-                else:
-                    # the natural block holds at least the instructions of the CFG node at its address, so a node
-                    # with more instructions than a jump and its delay slot rules out a single-jump block
-                    node = self.model.get_any_node(func_addr)
-                    if node is not None and len(node.instruction_addrs) > max_insns:
-                        target = None
-                    else:
-                        target = self._trivial_jump_target(func_addr)
-                    targets[func_addr] = target
-                if target is None or target not in key_func_addrs:
-                    continue
-                src_info = functions.get_by_addr(target, meta_only=True).info
-                func = functions.get_by_addr(func_addr)
-                for key, value in src_info.items():
+                target_info = functions.get_by_addr(target_addr, meta_only=True).info
+                func = functions.get_by_addr(thunk_addr)
+                for key, value in target_info.items():
                     if key not in func.info:
                         func.info[key] = value
-                key_func_addrs.add(func_addr)
-                changed = True
+                # A jump thunk may be the target of other jump thunks
+                key_func_addrs.add(thunk_addr)
+                queue.append(thunk_addr)
 
     def _post_analysis(self):
         self.stage = "Analysis (Stage 2)"
