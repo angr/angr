@@ -295,6 +295,20 @@ impl<'c> Z3Solver<'c> {
         })
     }
 
+    fn satisfiable_with_asserted(&self, extra: &AstRef<'c>) -> Result<bool, ClarirsError> {
+        let extra = extra.to_z3()?;
+        self.with_cached_solver(|z3_solver| {
+            z3_solver.push()?;
+            let verdict = z3_solver.assert(&extra).and_then(|()| z3_solver.check());
+            z3_solver.pop()?;
+            match verdict? {
+                Z3_L_TRUE => Ok(true),
+                Z3_L_FALSE => Ok(false),
+                _ => Err(ClarirsError::SolverUnknown(z3_solver.reason_unknown())),
+            }
+        })
+    }
+
     /// Drop this solver's cached z3 solver, forcing a rebuild on next use.
     /// Required whenever the assertion set changes other than by appending.
     fn invalidate_cache(&self) {
@@ -525,16 +539,15 @@ impl<'c> Solver<'c> for Z3Solver<'c> {
         Ok(expr.concrete() && expr.is_false())
     }
 
+    // Asserted in a pushed scope rather than passed as an assumption like
+    // `satisfiable_with_extra`: z3 diverges on some assumed string terms
+    // (e.g. a negated `StrIsDigit`) that it decides at once when asserted.
     fn has_true(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
-        let mut solver = self.clone();
-        solver.add(expr)?;
-        solver.satisfiable()
+        self.satisfiable_with_asserted(expr)
     }
 
     fn has_false(&mut self, expr: &AstRef<'c>) -> Result<bool, ClarirsError> {
-        let mut solver = self.clone();
-        solver.add(&self.context().not(expr)?)?;
-        solver.satisfiable()
+        self.satisfiable_with_asserted(&self.context().not(expr)?)
     }
 
     fn min_unsigned(&mut self, expr: &AstRef<'c>) -> Result<AstRef<'c>, ClarirsError> {
@@ -633,6 +646,66 @@ mod tests {
         assert!(!solver.satisfiable_with_extra(&[ctx.eq_(&x, &k(200)?)?])?);
         let v = solver.eval(&x)?;
         assert!(solver.satisfiable_with_extra(&[ctx.eq_(&x, &v)?])?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_true_has_false() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let x = ctx.bvs("x", 8)?;
+        let k = |v: u64| ctx.bvv(BitVec::from((v, 8)));
+        let is_digit = ctx.str_is_digit(ctx.strings("s")?)?;
+
+        for unsat_core in [false, true] {
+            let mut solver = Z3Solver::new_with_options(&ctx, None, unsat_core);
+            assert!(solver.has_true(&is_digit)?);
+            assert!(solver.has_false(&is_digit)?);
+
+            solver.add(&ctx.ult(&x, &k(10)?)?)?;
+            assert!(solver.has_true(&ctx.true_()?)?);
+            assert!(!solver.has_false(&ctx.true_()?)?);
+            let maybe = ctx.eq_(&x, &k(7)?)?;
+            assert!(solver.has_true(&maybe)?);
+            assert!(solver.has_false(&maybe)?);
+            let never = ctx.eq_(&x, &k(200)?)?;
+            assert!(!solver.has_true(&never)?);
+            assert!(solver.has_false(&never)?);
+            assert!(solver.has_true(&is_digit)?);
+            assert!(solver.has_false(&is_digit)?);
+            assert_eq!(solver.constraints()?.len(), 1);
+            assert!(solver.satisfiable()?);
+
+            solver.add(&ctx.ugt(&x, &k(10)?)?)?;
+            assert!(!solver.has_true(&maybe)?);
+            assert!(!solver.has_false(&maybe)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_true_has_false_reuse_cached_solver() -> Result<(), ClarirsError> {
+        let ctx = Context::new();
+        let mut solver = Z3Solver::new(&ctx);
+        let x = ctx.bvs("x", 8)?;
+        let k = |v: u64| ctx.bvv(BitVec::from((v, 8)));
+        let cached = |solver: &Z3Solver| {
+            SOLVER_CACHE.with(|cell| {
+                let map = cell.borrow();
+                let own = map.get(&solver.cache_id).map(|c| (*c.solver, c.asserted));
+                (map.len(), own)
+            })
+        };
+
+        solver.add(&ctx.ugt(&x, &k(5)?)?)?;
+        assert!(solver.has_true(&ctx.eq_(&x, &k(7)?)?)?);
+        let (entries, own) = cached(&solver);
+        let (z3_solver, asserted) = own.unwrap();
+        assert_eq!(asserted, 1);
+
+        solver.add(&ctx.ult(&x, &k(10)?)?)?;
+        assert!(!solver.has_false(&ctx.ult(&x, &k(10)?)?)?);
+        assert!(!solver.has_true(&ctx.eq_(&x, &k(3)?)?)?);
+        assert_eq!(cached(&solver), (entries, Some((z3_solver, 2))));
         Ok(())
     }
 
